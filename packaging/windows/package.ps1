@@ -1,0 +1,38 @@
+param(
+    [Parameter(Mandatory)][ValidateSet('zip', 'msi')][string]$Format,
+    [Parameter(Mandatory)][string]$Payload,
+    [Parameter(Mandatory)][string]$OutputPrefix,
+    [Parameter(Mandatory)][ValidateSet('x64', 'arm64')][string]$Arch,
+    [Parameter(Mandatory)][string]$Version
+)
+$ErrorActionPreference = 'Stop'
+
+$Payload = (Resolve-Path -LiteralPath $Payload).Path
+$OutputPrefix = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPrefix)
+
+$TempDir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString()))
+try {
+    $Output = Join-Path $TempDir.FullName "Snaptern.$Format"
+    if ($Format -eq 'zip') {
+        [System.IO.Compression.ZipFile]::CreateFromDirectory($Payload, $Output)
+    } else {
+        # Windows Installer uses a numeric major.minor.patch version.
+        $MsiVersion = ($Version -split '[-+]', 2)[0]
+        if ($MsiVersion -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Invalid MSI version: $MsiVersion"
+        }
+        $Parts = $MsiVersion.Split('.')
+        if ([int]$Parts[0] -gt 255 -or [int]$Parts[1] -gt 255 -or [int]$Parts[2] -gt 65535) {
+            throw "Version exceeds MSI limits: $MsiVersion"
+        }
+
+        $Wix = Join-Path $env:RUNNER_TEMP 'snaptern-wix/wix.exe'
+        & $Wix build "$PSScriptRoot/Snaptern.wxs" -arch $Arch -d "Version=$MsiVersion" -bindpath "Payload=$Payload" -out $Output
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+        }
+    }
+    Move-Item -LiteralPath $Output -Destination "$OutputPrefix.$Format"
+} finally {
+    Remove-Item -LiteralPath $TempDir.FullName -Recurse -Force
+}

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Snaptern
+Comment=Capture and edit screenshots and screen recordings
+Exec=snaptern
+Icon=com.magusoft.snaptern
+Terminal=false
+Categories=Graphics;Utility;

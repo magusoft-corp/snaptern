@@ -1,0 +1,13 @@
+Snaptern Lite model sources (Apache License 2.0)
+
+PP-OCRv5 mobile text detector, PaddlePaddle
+https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/tree/e6f4fa85f00e168c862bc462aebca69eef9b3d3d
+
+PP-OCRv5 English and Latin recognizers and dictionaries, PaddlePaddle
+ONNX export by monkt
+https://huggingface.co/monkt/paddleocr-onnx/tree/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65
+
+U²-Netp, Xuebin Qin and contributors
+https://github.com/xuebinqin/U-2-Net
+ONNX distribution by rembg
+https://github.com/danielgatis/rembg/releases/tag/v0.0.0

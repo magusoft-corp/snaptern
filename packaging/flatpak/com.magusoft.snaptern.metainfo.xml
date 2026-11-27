@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.magusoft.snaptern</id>
+  <name>Snaptern</name>
+  <summary>Capture and edit screenshots and screen recordings</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="com.magusoft">
+    <name>Magusoft</name>
+  </developer>
+  <description>
+    <p>Capture areas, windows and screens, then annotate and edit the results in Snaptern. Screen recording and on-device text recognition are available offline.</p>
+  </description>
+  <launchable type="desktop-id">com.magusoft.snaptern.desktop</launchable>
+  <url type="homepage">https://github.com/magusoft-corp/snaptern</url>
+  <content_rating type="oars-1.1"/>
+</component>

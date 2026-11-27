@@ -1,0 +1,128 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_BUILD_JOBS: 6
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install system dependencies
+        run: scripts/install-linux-deps.sh
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Licenses, dependency bans and advisories
+        if: ${{ !cancelled() }}
+        run: |
+          source scripts/download-verified.sh
+          version=0.22.2
+          tool=cargo-deny-$version-x86_64-unknown-linux-musl
+          download_verified \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$version/$tool.tar.gz" \
+            "$RUNNER_TEMP/cargo-deny.tar.gz" \
+            9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
+          tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" -C "$RUNNER_TEMP" "$tool/cargo-deny"
+          "$RUNNER_TEMP/$tool/cargo-deny" deny --locked check licenses bans advisories
+
+  build-test:
+    name: Build and test (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      NATIVE_TARGET: ${{ matrix.target }}
+      RUSTUP_TOOLCHAIN: stable-${{ matrix.target }}
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install system dependencies
+        if: runner.os == 'Linux'
+        run: scripts/install-linux-deps.sh
+      - name: Install native Rust
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc -vV | grep -Fx "host: $NATIVE_TARGET"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Fetch native test runtimes
+        run: |
+          runtime="$RUNNER_TEMP/snaptern-runtime"
+          scripts/fetch-ffmpeg.sh "$NATIVE_TARGET" "$runtime"
+          scripts/fetch-onnxruntime.sh "$NATIVE_TARGET" "$runtime"
+          scripts/fetch-models.sh lite "$runtime/models"
+          case "$RUNNER_OS" in
+            Windows)
+              runtime=$(cygpath -am "$runtime")
+              suffix=.exe
+              ort=onnxruntime.dll
+              ;;
+            macOS) suffix=; ort=libonnxruntime.dylib ;;
+            Linux) suffix=; ort=libonnxruntime.so ;;
+          esac
+          {
+            echo "SNAPTERN_FFMPEG=$runtime/ffmpeg$suffix"
+            echo "SNAPTERN_FFPROBE=$runtime/ffprobe$suffix"
+            echo "SNAPTERN_MODELS=$runtime/models"
+            echo "ORT_DYLIB_PATH=$runtime/$ort"
+          } >> "$GITHUB_ENV"
+      - name: Test workspace (Linux)
+        if: runner.os == 'Linux'
+        run: env -u WAYLAND_DISPLAY xvfb-run -a cargo test --locked --workspace
+      - name: Test workspace (macOS and Windows)
+        if: runner.os != 'Linux'
+        run: cargo test --locked --workspace
+      - name: Build Linux app
+        id: app
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: cargo build --locked --release -p snaptern
+      - name: Budgets
+        if: ${{ !cancelled() && steps.app.outcome == 'success' && matrix.target == 'x86_64-unknown-linux-gnu' }}
+        run: env -u WAYLAND_DISPLAY xvfb-run -a scripts/check-startup-budget.sh target/release/snaptern
+      - name: Render reference screenshots
+        if: ${{ !cancelled() && steps.app.outcome == 'success' }}
+        run: |
+          env -u WAYLAND_DISPLAY xvfb-run -a target/release/snaptern --screenshots out/
+          compgen -G 'out/*.png' >/dev/null
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.app.outcome == 'success' }}
+        with:
+          name: screenshots-${{ matrix.target }}
+          path: out/*.png
+          if-no-files-found: error

@@ -1,0 +1,33 @@
+app-id: com.magusoft.snaptern
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: snaptern
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+
+modules:
+  - name: snaptern
+    buildsystem: simple
+    build-commands:
+      - install -d /app/bin /app/libexec/snaptern
+      - cp -a bundle/. /app/libexec/snaptern/
+      - ln -s /app/libexec/snaptern/snaptern /app/bin/snaptern
+      - install -Dm644 com.magusoft.snaptern.desktop /app/share/applications/com.magusoft.snaptern.desktop
+      - install -Dm644 com.magusoft.snaptern.metainfo.xml /app/share/metainfo/com.magusoft.snaptern.metainfo.xml
+      - install -Dm644 snaptern-256.png /app/share/icons/hicolor/256x256/apps/com.magusoft.snaptern.png
+    sources:
+      # Extract the matching native Linux tar.gz into bundle/ before building.
+      - type: dir
+        path: bundle
+        dest: bundle
+      - type: file
+        path: ../linux/com.magusoft.snaptern.desktop
+      - type: file
+        path: com.magusoft.snaptern.metainfo.xml
+      - type: file
+        path: ../../assets/icons/snaptern-256.png
