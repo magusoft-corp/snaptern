@@ -459,6 +459,27 @@ impl EditorWin {
                 }
             }
         });
+        // Drop image files onto the window to combine them on the canvas.
+        {
+            use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
+            let weak = weak();
+            w.window().on_winit_window_event(move |_, ev| {
+                let Some(this) = weak.upgrade() else {
+                    return EventResult::Propagate;
+                };
+                match ev {
+                    winit::event::WindowEvent::DroppedFile(path) => {
+                        this.insert_image_file(path);
+                        EventResult::PreventDefault
+                    }
+                    winit::event::WindowEvent::PinchGesture { delta, .. } => {
+                        this.pinch(*delta as f32);
+                        EventResult::PreventDefault
+                    }
+                    _ => EventResult::Propagate,
+                }
+            });
+        }
         w.window().on_close_requested({
             let weak = weak();
             move || {
@@ -1077,6 +1098,17 @@ impl EditorWin {
         true
     }
 
+    /// Trackpad pinch: zoom around the pointer.
+    fn pinch(self: &Rc<Self>, delta: f32) {
+        let (x, y) = self.hover.get();
+        {
+            let mut view = self.view.borrow_mut();
+            let z = view.zoom * (1.0 + delta).clamp(0.5, 2.0);
+            view.zoom_at(z, x, y);
+        }
+        self.schedule();
+    }
+
     fn key(self: &Rc<Self>, text: &str, cmd: bool, shift: bool, alt: bool, _repeat: bool) -> bool {
         use slint::platform::Key;
         let is = |k: Key| text == SharedString::from(k).as_str();
@@ -1481,7 +1513,7 @@ impl EditorWin {
         }
     }
 
-    fn insert_image_dialog(&self) {
+    fn insert_image_dialog(self: &Rc<Self>) {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Insert Image")
             .add_filter(
@@ -1492,10 +1524,15 @@ impl EditorWin {
         else {
             return;
         };
-        match crate::imaging::load(&path) {
+        self.insert_image_file(&path);
+    }
+
+    fn insert_image_file(self: &Rc<Self>, path: &Path) {
+        match crate::imaging::load(path) {
             Ok(img) => {
                 self.ed.borrow_mut().insert_image(img);
                 self.view.borrow_mut().manual = false;
+                self.schedule();
             }
             Err(e) => self.toast(&format!("Couldn't open image: {e}")),
         }
