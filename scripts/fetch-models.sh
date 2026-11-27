@@ -16,7 +16,7 @@ digest() {
 fetch() {
     local name=$1 sha=$2 url=$3
     if [[ -f "$dest/$name" && $(digest "$dest/$name") == "$sha" ]]; then return; fi
-    curl --fail --location --retry 3 --output "$temp/$name" "$url"
+    curl --fail --location --silent --show-error --retry 3 --output "$temp/$name" "$url"
     if [[ $(digest "$temp/$name") != "$sha" ]]; then echo "SHA-256 mismatch for $name" >&2; exit 1; fi
     mv -f "$temp/$name" "$dest/$name"
 }
@@ -37,4 +37,16 @@ if [[ $bundle == full ]]; then
     recognizer korean 322f140154c820fcb83c3d24cfe42c9ec70dd1a1834163306a7338136e4f1eaa a88071c68c01707489baa79ebe0405b7beb5cca229f4fc94cc3ef992328802d7
     fetch birefnet-lite.onnx d39b897ceb16ae654c1731f3dba0cf9b368d9cae74b5a57459b455cc8bfec402 \
         https://huggingface.co/onnx-community/BiRefNet_lite-ONNX/resolve/de15b22ba131738a16dff04aab8bdf8dc32e3ac1/onnx/model_fp16.onnx
+fi
+
+mkdir -p "$temp/licenses" "$dest/licenses"
+fetch licenses/PaddleOCR.txt 3840c5c0c61c294264d2dd77b8777be6ddd90121ef4e0e64abcd22edea581d6e \
+    https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/b9da97bea9db53ea5cbb1c32bf5c53b9d09be7b1/LICENSE
+fetch licenses/U-2-Net.txt c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 \
+    https://raw.githubusercontent.com/xuebinqin/U-2-Net/89d9a2e60d4e114de742feb17ea62445f1c9f4e5/LICENSE
+fetch licenses/rembg.txt 90a3215072968fd304669c5389f04f1274a587abdd0507d99dead0f5511f8999 \
+    https://raw.githubusercontent.com/danielgatis/rembg/7fb6683169d588f653281d53c3c258838194c950/LICENSE.txt
+if [[ $bundle == full ]]; then
+    fetch licenses/BiRefNet.txt 92a7089e0915fc32bc40067560b398f1e6a7a5958abd7d04eda393629a5acefb \
+        https://raw.githubusercontent.com/ZhengPeng7/BiRefNet/2713d1293ce8a923d5878f1f30177b78770bf24c/LICENSE
 fi

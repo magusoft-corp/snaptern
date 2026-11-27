@@ -59,6 +59,7 @@ fn recognize_fixtures_and_1080p() {
     for (row, fixture) in [&en, &sk, &en, &sk, &en, &sk].into_iter().enumerate() {
         imageops::overlay(&mut page, fixture, 110, 80 + row as i64 * 85);
     }
+    release_models();
     for run in 0..4 {
         let start = Instant::now();
         let lines = recognize_text(&page).unwrap();
@@ -75,21 +76,37 @@ fn recognize_fixtures_and_1080p() {
 
 #[test]
 fn optional_recognizers() {
-    for (lang, name) in [("en", "english"), ("ja", "chinese"), ("ko", "korean")] {
+    let cases: [(&str, &str, &[u8], &str); 3] = [
+        (
+            "en",
+            "english",
+            include_bytes!("fixtures/english.png"),
+            "Project notes and meeting schedule",
+        ),
+        (
+            "ja",
+            "chinese",
+            include_bytes!("fixtures/japanese.png"),
+            "会議の予定を確認します",
+        ),
+        (
+            "ko",
+            "korean",
+            include_bytes!("fixtures/korean.png"),
+            "회의 일정을 확인합니다",
+        ),
+    ];
+    for (lang, name, bytes, expected) in cases {
         if !installed(&["det.onnx", &format!("{name}.onnx"), &format!("{name}.txt")]) {
             continue;
         }
-        let lines = recognize_text_with(
-            &english(),
-            &OcrOptions {
-                languages: vec![lang.into()],
-            },
-        )
-        .unwrap();
-        assert_read(
-            &lines_to_text(&lines, true),
-            "Project notes and meeting schedule",
-        );
+        let image = image::load_from_memory(bytes).unwrap().to_rgba8();
+        let mut languages = vec![lang.to_owned()];
+        if lang != "en" {
+            languages.push("latin".into());
+        }
+        let lines = recognize_text_with(&image, &OcrOptions { languages }).unwrap();
+        assert_read(&lines_to_text(&lines, true), expected);
     }
 }
 
@@ -125,5 +142,24 @@ fn segment_1080p() {
             assert!((145..=180).contains(&center[3]), "{name} center {center:?}");
         }
         release_models();
+    }
+}
+
+#[test]
+fn latin_dictionary_covers_slovak_and_czech() {
+    let Some(path) = model_dirs()
+        .iter()
+        .map(|dir| dir.join("latin.txt"))
+        .find(|path| path.is_file())
+    else {
+        eprintln!("skipped: missing Latin dictionary");
+        return;
+    };
+    let dictionary = std::fs::read_to_string(path).unwrap();
+    for letter in "á č ď é ě í ľ ĺ ň ó ô ŕ ř š ť ú ů ý ž".split_whitespace() {
+        assert!(
+            dictionary.lines().any(|entry| entry == letter),
+            "missing {letter}"
+        );
     }
 }

@@ -87,7 +87,10 @@ pub fn runtime_path() -> Option<PathBuf> {
                 .join(filename),
         );
     }
-    paths.into_iter().find(|p| p.is_file())
+    paths
+        .into_iter()
+        .find(|p| p.is_file())
+        .and_then(|p| p.canonicalize().ok())
 }
 
 #[derive(Default)]
@@ -120,10 +123,14 @@ impl Models {
                 // Full-resolution segmentation has large temporary feature maps.
                 // Returning them to the allocator avoids caching GiBs between edits.
                 if path.ends_with("birefnet-lite.onnx") {
-                    builder = builder.with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])?
+                    builder = builder
+                        .with_execution_providers([ort::ep::CPU::default()
+                            .with_arena_allocator(false)
+                            .build()])?
                         .with_memory_pattern(false)?;
                 }
-                let session = builder.commit_from_file(path)
+                let session = builder
+                    .commit_from_file(path)
                     .map_err(|e| MlError::Other(format!("{}: {e}", path.display())))?;
                 Ok(entry.insert(session))
             }

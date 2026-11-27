@@ -85,24 +85,10 @@ pub fn decode_qr(image: &RgbaImage) -> Vec<QrCode> {
         .into_iter()
         .filter_map(|grid| {
             let (_, text) = grid.decode().ok()?;
-            let xs = grid
-                .bounds
-                .map(|p| p.x.clamp(0, image.width() as i32) as f32);
-            let ys = grid
-                .bounds
-                .map(|p| p.y.clamp(0, image.height() as i32) as f32);
-            let (x, y) = (
-                xs.into_iter().fold(f32::INFINITY, f32::min),
-                ys.into_iter().fold(f32::INFINITY, f32::min),
-            );
+            let corners = grid.bounds.map(|p| (p.x as f32, p.y as f32));
             Some(QrCode {
                 text,
-                bbox: Rect::new(
-                    x,
-                    y,
-                    xs.into_iter().fold(x, f32::max) - x,
-                    ys.into_iter().fold(y, f32::max) - y,
-                ),
+                bbox: pixel_bounds(corners, image.dimensions()),
             })
         })
         .collect()
@@ -112,4 +98,17 @@ impl<R> From<ort::Error<R>> for MlError {
     fn from(value: ort::Error<R>) -> Self {
         Self::Other(value.to_string())
     }
+}
+
+fn pixel_bounds(points: [(f32, f32); 4], size: (u32, u32)) -> Rect {
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let (mut left, mut top, mut right, mut bottom) = (w, h, 0f32, 0f32);
+    for (px, py) in points {
+        let (x, y) = (px.clamp(0., w), py.clamp(0., h));
+        left = left.min(x);
+        right = right.max(x);
+        top = top.min(y);
+        bottom = bottom.max(y);
+    }
+    Rect::new(left, top, right - left, bottom - top)
 }

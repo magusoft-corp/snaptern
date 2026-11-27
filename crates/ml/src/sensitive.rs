@@ -10,14 +10,14 @@ static URL: LazyLock<Regex> =
     LazyLock::new(|| regex(r#"(?i)\b(?:https?://|ftp://|www\.)[^\s<>"']+"#));
 static EMAIL: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)\b[A-Z0-9._%+\-]+@[A-Z0-9\-]+(?:\.[A-Z0-9\-]+)*\.[A-Z]{2,}\b"));
-static CARD: LazyLock<Regex> = LazyLock::new(|| regex(r"\b[0-9](?:[ -]?[0-9]){12,18}\b"));
+static CARD: LazyLock<Regex> = LazyLock::new(|| regex(r"\b[0-9](?:[ -]?[0-9]){12,}\b"));
 static IBAN: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"\b(?i:[a-z]{2})[0-9]{2}(?:[ ]?[A-Za-z0-9]){11,30}"));
+    LazyLock::new(|| regex(r"\b[A-Za-z]{2}[0-9]{2}(?:[ ]?[A-Za-z0-9]){11,30}"));
 static IPV4: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b"));
 static IPV6: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)[a-f0-9:]*:[a-f0-9:]+(?:\.[0-9]+){0,3}"));
 static PHONE: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"(?:\+[0-9]{1,3}[ .-]?)?(?:\([0-9]{1,5}\)[ .-]?)?[0-9](?:[ .-]?[0-9]){5,14}[0-9]\b")
+    regex(r"(?:\+[0-9]{1,3}[ .-]?)?(?:\([0-9]{1,5}\)[ .-]?)?[0-9](?:[ .-]?[0-9]){5,}[0-9]\b")
 });
 
 fn luhn(value: &str) -> bool {
@@ -90,7 +90,15 @@ pub fn find_sensitive(lines: &[TextLine]) -> Vec<SensitiveMatch> {
             (SensitiveKind::CardNumber, &*CARD),
             (SensitiveKind::Phone, &*PHONE),
         ] {
-            for m in pattern.find_iter(text) {
+            let mut cursor = 0;
+            while let Some(m) = pattern.find_at(text, cursor) {
+                cursor = m.end();
+                // Resume at the end of a higher-priority match when a numeric
+                // candidate spans that match and the next identifier.
+                if let Some((range, _)) = found.iter().find(|(r, _)| r.contains(&m.start())) {
+                    cursor = range.end;
+                    continue;
+                }
                 let mut value = m.as_str();
                 match kind {
                     SensitiveKind::Url => {
@@ -135,6 +143,7 @@ pub fn find_sensitive(lines: &[TextLine]) -> Vec<SensitiveMatch> {
                     .iter()
                     .any(|(r, _)| r.start < range.end && range.start < r.end)
                 {
+                    cursor = range.end;
                     found.push((range, kind));
                 }
             }
@@ -158,9 +167,8 @@ mod tests {
         assert!(!luhn("4111 1111 1111 1112"));
         assert!(iban("SK31 1200 0000 1987 4263 7541"));
         assert!(!iban("SK31 1200 0000 1987 4263 7542"));
-        let text = "Ľú č@example.sk"; // The prefix has multibyte characters.
         let line = TextLine {
-            text: text.replace("č@", "a@"),
+            text: "Ľú a@example.sk".into(),
             bbox: Rect::new(4., 5., 150., 10.),
             confidence: 1.,
         };
@@ -170,7 +178,16 @@ mod tests {
     }
     #[test]
     fn detects_whole_identifiers_without_nested_hits() {
-        let line=TextLine {text:"https://site.eu/a, a@site.eu +421 905 123 456, (415) 555-0123, 4111 1111 1111 1111, SK31 1200 0000 1987 4263 7541 paid, 192.168.1.1 and [2001:db8::1] or ::1".into(),bbox:Rect::default(),confidence:1.};
+        let line = TextLine {
+            text: concat!(
+                "https://site.eu/a, a@site.eu +421 905 123 456, (415) 555-0123, ",
+                "4111 1111 1111 1111, SK31 1200 0000 1987 4263 7541 paid, ",
+                "192.168.1.1 and [2001:db8::1] or ::1"
+            )
+            .into(),
+            bbox: Rect::default(),
+            confidence: 1.,
+        };
         let hits = find_sensitive(&[line]);
         assert_eq!(
             hits.iter().map(|m| m.kind).collect::<Vec<_>>(),
@@ -187,5 +204,28 @@ mod tests {
             ]
         );
         assert_eq!(hits[5].text, "SK31 1200 0000 1987 4263 7541");
+    }
+    #[test]
+    fn rejects_invalid_checksums_and_recovers_adjacent_matches() {
+        let line = TextLine {
+            text: concat!(
+                "4111 1111 1111 1112, SK31 1200 0000 1987 4263 7542; ",
+                "SK31 1200 0000 1987 4263 7541 DE89 3704 0044 0532 0130 00; ",
+                "10.0.0.1 555-1234"
+            )
+            .into(),
+            bbox: Rect::default(),
+            confidence: 1.,
+        };
+        let hits = find_sensitive(&[line]);
+        assert_eq!(
+            hits.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+            [
+                "SK31 1200 0000 1987 4263 7541",
+                "DE89 3704 0044 0532 0130 00",
+                "10.0.0.1",
+                "555-1234"
+            ]
+        );
     }
 }

@@ -147,15 +147,15 @@ fn boxes(map: &[f32], w: u32, h: u32, iw: u32, ih: u32) -> Vec<Crop> {
         let mut origin = (tl - (u + v) * pad).component_mul(&scale);
         let mut across = (across + u * (2. * pad)).component_mul(&scale);
         let mut down = (down + v * (2. * pad)).component_mul(&scale);
-        let bbox = extent(
-            &[
+        let bbox = crate::pixel_bounds(
+            [
                 origin,
                 origin + across,
                 origin + down,
                 origin + across + down,
-            ],
-            iw as f32,
-            ih as f32,
+            ]
+            .map(|p| (p.x, p.y)),
+            (iw, ih),
         );
         if down.norm() > across.norm() * 1.5 {
             origin += across;
@@ -169,18 +169,6 @@ fn boxes(map: &[f32], w: u32, h: u32, iw: u32, ih: u32) -> Vec<Crop> {
         });
     }
     found
-}
-
-fn extent(points: &[V; 4], w: f32, h: f32) -> Rect {
-    let (mut left, mut top, mut right, mut bottom) = (w, h, 0f32, 0f32);
-    for p in points {
-        let (x, y) = (p.x.clamp(0., w), p.y.clamp(0., h));
-        left = left.min(x);
-        right = right.max(x);
-        top = top.min(y);
-        bottom = bottom.max(y);
-    }
-    Rect::new(left, top, right - left, bottom - top)
 }
 
 #[cfg(test)]

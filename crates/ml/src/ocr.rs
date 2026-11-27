@@ -67,6 +67,9 @@ pub fn recognize_text_with(
     let recognizers = recognizers(options)?;
     runtime::with_models(|models| {
         let mut crops = detection::detect(models.session(&detector)?, image)?;
+        if crops.is_empty() {
+            return Ok(Vec::new());
+        }
         // Similar aspect ratios in each batch reduce padding and convolution work.
         crops.sort_by_key(|crop| crop.width_at(48));
         let mut lines: Vec<_> = crops

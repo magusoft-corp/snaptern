@@ -16,24 +16,43 @@ pub(crate) fn reading_order(lines: &mut [TextLine]) {
     }
 }
 
-/// A vertical gap of at least one line height starts a new paragraph.
+/// In joined text, follow adjacent row fragments and vertically aligned lines.
+/// Keep distant columns and paragraphs separated by a blank line.
 pub fn lines_to_text(lines: &[TextLine], join_lines: bool) -> String {
-    let mut text = String::new();
-    for (i, line) in lines.iter().enumerate() {
-        if i > 0 {
-            let prev = lines[i - 1].bbox;
-            let gap = line.bbox.y - prev.bottom();
-            text.push_str(if !join_lines {
-                "\n"
-            } else if gap >= prev.height.min(line.bbox.height).max(1.) {
-                "\n\n"
-            } else {
-                " "
-            });
-        }
-        text.push_str(&line.text);
+    if !join_lines {
+        return lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
     }
-    text
+    let mut blocks: Vec<(snaptern_core::Rect, String)> = Vec::new();
+    for line in lines {
+        let next = line.bbox;
+        let block = blocks.iter_mut().rev().find(|(last, _)| {
+            let height = last.height.min(next.height).max(1.);
+            let horizontal_gap = (last.x - next.right()).max(next.x - last.right());
+            let vertical_gap = next.y - last.bottom();
+            next.bottom() >= last.y && vertical_gap < height && horizontal_gap <= 2. * height
+        });
+        if let Some((last, text)) = block {
+            text.push(' ');
+            text.push_str(&line.text);
+            // Retain the whole row extent for matching the next line of this block.
+            *last = if (next.y - last.y).abs() <= last.height.min(next.height) * 0.5 {
+                last.union(&next)
+            } else {
+                next
+            };
+        } else {
+            blocks.push((next, line.text.clone()));
+        }
+    }
+    blocks
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 #[cfg(test)]
@@ -56,5 +75,20 @@ mod tests {
         reading_order(&mut lines);
         assert_eq!(lines_to_text(&lines, true), "first second third\n\nfourth");
         assert_eq!(lines_to_text(&lines, false), "first\nsecond\nthird\nfourth");
+    }
+    #[test]
+    fn joined_text_keeps_columns_separate() {
+        let lines = [
+            ("A", 0., 0.),
+            ("C", 200., 0.),
+            ("B", 0., 14.),
+            ("D", 200., 14.),
+        ]
+        .map(|(s, x, y)| TextLine {
+            text: s.into(),
+            bbox: Rect::new(x, y, 30., 10.),
+            confidence: 1.,
+        });
+        assert_eq!(lines_to_text(&lines, true), "A B\n\nC D");
     }
 }
