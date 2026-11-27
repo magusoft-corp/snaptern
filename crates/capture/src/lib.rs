@@ -5,6 +5,7 @@
 //! `xcap` on macOS and Windows. Recording runs a bundled FFmpeg subprocess
 //! (`x11grab`, `avfoundation`, `ddagrab`/`gdigrab`, or PipeWire frames piped as rawvideo).
 
+#[cfg(target_os = "linux")]
 mod convert;
 mod record;
 mod shadow;

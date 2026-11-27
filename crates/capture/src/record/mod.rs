@@ -6,14 +6,17 @@
 
 mod args;
 pub(crate) mod cursor;
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+// Parsers for every platform are kept (and unit-tested) everywhere; each OS uses one.
+#[allow(dead_code)]
 mod devices;
 mod encoder;
 #[cfg(target_os = "linux")]
 mod wayland_cast;
 
 use crate::{CaptureError, RecordConfig, RecordTarget};
-use args::{AudioInput, Crop, VideoInput};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use args::Crop;
+use args::{AudioInput, VideoInput};
 use cursor::{CursorMapping, Tracker};
 use snaptern_media::MediaError;
 use snaptern_media::process::FfmpegProcess;
@@ -452,32 +455,41 @@ fn outside() -> CaptureError {
 
 #[allow(unused_variables)]
 fn audio_inputs(config: &RecordConfig, warnings: &mut Vec<String>) -> Vec<AudioInput> {
-    let mut out = Vec::new();
+    if config.system_audio && !system_audio_supported() {
+        warnings.push("system audio recording is not available on this platform".into());
+    }
     #[cfg(target_os = "linux")]
     {
+        let mut out = Vec::new();
         if config.microphone {
             out.push(AudioInput::Pulse("default".into()));
         }
         if config.system_audio {
             out.push(AudioInput::Pulse("@DEFAULT_MONITOR@".into()));
         }
+        out
     }
     #[cfg(target_os = "windows")]
     {
-        if config.microphone {
-            match devices::parse_dshow_audio(&devices::list_devices("dshow"))
-                .into_iter()
-                .next()
-            {
-                Some(name) => out.push(AudioInput::Dshow(name)),
-                None => warnings.push("no microphone found".into()),
+        if !config.microphone {
+            return Vec::new();
+        }
+        match devices::parse_dshow_audio(&devices::list_devices("dshow"))
+            .into_iter()
+            .next()
+        {
+            Some(name) => vec![AudioInput::Dshow(name)],
+            None => {
+                warnings.push("no microphone found".into());
+                Vec::new()
             }
         }
     }
-    if config.system_audio && !system_audio_supported() {
-        warnings.push("system audio recording is not available on this platform".into());
+    // macOS: the microphone is part of the avfoundation input itself.
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        Vec::new()
     }
-    out
 }
 
 #[allow(unused_variables)]
