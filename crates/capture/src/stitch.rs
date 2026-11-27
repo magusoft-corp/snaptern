@@ -213,7 +213,7 @@ fn find_overlap(a: &Frame, b: &Frame, top: usize, m: usize, blocks: usize) -> Op
     // Smallest shift (largest overlap) wins ties: candidates are scanned in increasing `d`
     // and only a strictly lower cost replaces the best.
     let mut best: Option<(usize, f32)> = None;
-    let mut consider = |d: usize, best: &mut Option<(usize, f32)>| {
+    let consider = |d: usize, best: &mut Option<(usize, f32)>| {
         let limit = best.map_or(MATCH_MAX, |(_, c)| c);
         let c = cost(d, limit);
         if c < limit || (best.is_none() && c <= MATCH_MAX) {
