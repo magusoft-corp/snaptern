@@ -4,28 +4,23 @@
              UpgradeCode="56754A22-4A53-47B9-B24C-39E3E990B088" Scope="perMachine">
         <MajorUpgrade DowngradeErrorMessage="A newer version of Snaptern is already installed." />
         <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
-        <Icon Id="SnapternIcon" SourceFile="!(bindpath.Payload)\snaptern.ico" />
-        <Property Id="ARPPRODUCTICON" Value="SnapternIcon" />
+        <Icon Id="Snaptern.exe" SourceFile="!(bindpath.Payload)\snaptern.ico" />
+        <Property Id="ARPPRODUCTICON" Value="Snaptern.exe" />
 
+        <StandardDirectory Id="ProgramMenuFolder" />
         <StandardDirectory Id="ProgramFiles64Folder">
             <Directory Id="INSTALLFOLDER" Name="Snaptern">
                 <Component Id="SnapternExecutable">
-                    <File Id="SnapternExe" Source="!(bindpath.Payload)\snaptern.exe" KeyPath="yes" />
+                    <File Id="SnapternExe" Source="!(bindpath.Payload)\snaptern.exe" KeyPath="yes">
+                        <Shortcut Id="SnapternShortcut" Name="Snaptern" Directory="ProgramMenuFolder"
+                                  Advertise="yes" WorkingDirectory="INSTALLFOLDER" Icon="Snaptern.exe" />
+                    </File>
                 </Component>
             </Directory>
-        </StandardDirectory>
-        <StandardDirectory Id="ProgramMenuFolder">
-            <Component Id="StartMenuShortcut">
-                <Shortcut Id="SnapternShortcut" Name="Snaptern" Target="[#SnapternExe]"
-                          WorkingDirectory="INSTALLFOLDER" Icon="SnapternIcon" />
-                <RegistryValue Root="HKLM" Key="Software\Magusoft\Snaptern" Name="Installed"
-                               Type="integer" Value="1" KeyPath="yes" />
-            </Component>
         </StandardDirectory>
 
         <Feature Id="SnapternFeature" Title="Snaptern">
             <ComponentRef Id="SnapternExecutable" />
-            <ComponentRef Id="StartMenuShortcut" />
             <Files Directory="INSTALLFOLDER" Include="!(bindpath.Payload)\**">
                 <Exclude Files="!(bindpath.Payload)\snaptern.exe" />
             </Files>

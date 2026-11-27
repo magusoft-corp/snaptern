@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
+    branches: [master]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,11 +21,24 @@ jobs:
   lint:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
+      - name: Workflows and shell scripts
+        run: |
+          source scripts/download-verified.sh
+          download_verified \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            "$RUNNER_TEMP/actionlint.tar.gz" \
+            8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+          shellcheck -x scripts/*.sh packaging/*.sh packaging/*/*.sh packaging/linux/AppRun
       - name: Install system dependencies
+        if: ${{ !cancelled() }}
         run: scripts/install-linux-deps.sh
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all -- --check
@@ -70,7 +85,7 @@ jobs:
       RUSTUP_TOOLCHAIN: stable-${{ matrix.target }}
       MACOSX_DEPLOYMENT_TARGET: '13.0'
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Install system dependencies
         if: runner.os == 'Linux'
         run: scripts/install-linux-deps.sh
@@ -85,6 +100,7 @@ jobs:
         run: |
           runtime="$RUNNER_TEMP/snaptern-runtime"
           scripts/fetch-ffmpeg.sh "$NATIVE_TARGET" "$runtime"
+          scripts/verify-ffmpeg.sh "$NATIVE_TARGET" "$runtime"
           scripts/fetch-onnxruntime.sh "$NATIVE_TARGET" "$runtime"
           scripts/fetch-models.sh lite "$runtime/models"
           case "$RUNNER_OS" in
@@ -102,27 +118,30 @@ jobs:
             echo "SNAPTERN_MODELS=$runtime/models"
             echo "ORT_DYLIB_PATH=$runtime/$ort"
           } >> "$GITHUB_ENV"
-      - name: Test workspace (Linux)
-        if: runner.os == 'Linux'
-        run: env -u WAYLAND_DISPLAY xvfb-run -a cargo test --locked --workspace
-      - name: Test workspace (macOS and Windows)
-        if: runner.os != 'Linux'
-        run: cargo test --locked --workspace
-      - name: Build Linux app
+      - name: Build app
         id: app
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        run: cargo build --locked --release -p snaptern
-      - name: Budgets
-        if: ${{ !cancelled() && steps.app.outcome == 'success' && matrix.target == 'x86_64-unknown-linux-gnu' }}
-        run: env -u WAYLAND_DISPLAY xvfb-run -a scripts/check-startup-budget.sh target/release/snaptern
-      - name: Render reference screenshots
+        run: cargo build --locked -p snaptern
+      - name: Render screenshots
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         run: |
-          env -u WAYLAND_DISPLAY xvfb-run -a target/release/snaptern --screenshots out/
+          target/debug/snaptern --screenshots out/
           compgen -G 'out/*.png' >/dev/null
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         with:
           name: screenshots-${{ matrix.target }}
           path: out/*.png
           if-no-files-found: error
+      - name: Test workspace (Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: env -u WAYLAND_DISPLAY xvfb-run -a cargo test --locked --workspace
+      - name: Test workspace (macOS and Windows)
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
+        run: cargo test --locked --workspace
+      - name: Build release app
+        id: release
+        if: ${{ !cancelled() && matrix.target == 'x86_64-unknown-linux-gnu' }}
+        run: cargo build --locked --release -p snaptern
+      - name: Startup and memory budgets
+        if: ${{ !cancelled() && steps.release.outcome == 'success' }}
+        run: env -u WAYLAND_DISPLAY xvfb-run -a scripts/check-startup-budget.sh target/release/snaptern 5

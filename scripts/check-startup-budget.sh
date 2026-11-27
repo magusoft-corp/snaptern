@@ -1,32 +1,62 @@
 #!/usr/bin/env bash
+# Enforce the startup and idle-memory budgets with the median of several runs to absorb CI noise.
 set -euo pipefail
 
-binary=$1
-if output=$(timeout 20s "$binary" --startup-probe 2>&1); then
-    printf '%s\n' "$output"
-else
-    status=$?
-    printf '%s\n' "$output" >&2
-    if grep -Eqi '(unknown|unrecognized|unexpected|unrecognised).{0,80}--startup-probe' <<< "$output"; then
-        echo "::notice::Skipping startup budgets because the app has no --startup-probe flag yet"
-        exit 0
-    fi
-    exit "$status"
+if [[ $# -lt 1 || $# -gt 2 ]]; then
+    echo "Usage: $0 <snaptern-binary> [runs]" >&2
+    exit 2
 fi
 
-python3 - "$output" <<'PY'
+binary=$1
+runs=${2:-5}
+results=()
+for ((i = 1; i <= runs; i++)); do
+    output=$(timeout 30s "$binary" --startup-probe 2>&1) || {
+        status=$?
+        printf '%s\n' "$output" >&2
+        echo "::error::snaptern --startup-probe failed with exit status $status" >&2
+        exit "$status"
+    }
+    line=$(grep -E '^startup_ms=[0-9.]+ rss_mb=[0-9.]+( anon_mb=[0-9.]+)?$' <<< "$output") || {
+        printf '%s\n' "$output" >&2
+        echo "::error::Expected 'startup_ms=<number> rss_mb=<number>' from --startup-probe" >&2
+        exit 1
+    }
+    echo "run $i: $line"
+    results+=("$line")
+done
+
+python3 - "${results[@]}" <<'PY'
+import os
 import re
+import statistics
 import sys
 
-metrics = re.findall(r"^startup_ms=(\d+(?:\.\d+)?) rss_mb=(\d+(?:\.\d+)?)$", sys.argv[1], re.MULTILINE)
-if len(metrics) != 1:
-    sys.exit("Expected one --startup-probe line with startup_ms=<number> rss_mb=<number>")
-startup_ms, rss_mib = map(float, metrics[0])
+STARTUP_MS = 200
+RSS_MB = 60
+
+# anon_mb (private memory) excludes shared libraries such as Mesa llvmpipe on GPU-less runners.
+samples = [dict((k, float(v)) for k, v in re.findall(r"(\w+)=([0-9.]+)", line)) for line in sys.argv[1:]]
+startup = statistics.median(s["startup_ms"] for s in samples)
+metric = "anon_mb" if all("anon_mb" in s for s in samples) else "rss_mb"
+rss = statistics.median(s[metric] for s in samples)
+label = "Idle private memory" if metric == "anon_mb" else "Idle RSS"
+summary = (
+    f"| Metric | Median of {len(samples)} | Budget |\n|---|---:|---:|\n"
+    f"| Cold start to first frame | {startup:.1f} ms | < {STARTUP_MS} ms |\n"
+    f"| {label} ({metric}) | {rss:.1f} MB | < {RSS_MB} MB |\n"
+)
+print(summary)
+if path := os.environ.get("GITHUB_STEP_SUMMARY"):
+    with open(path, "a") as f:
+        f.write("### Startup budgets\n\n" + summary)
+
 failures = []
-if startup_ms > 200:
-    failures.append(f"startup {startup_ms:g} ms exceeds 200 ms")
-if rss_mib > 60:
-    failures.append(f"idle RSS {rss_mib:g} MiB exceeds 60 MiB")
-if failures:
-    sys.exit("\n".join(failures))
+if startup >= STARTUP_MS:
+    failures.append(f"median startup {startup:.1f} ms exceeds {STARTUP_MS} ms")
+if rss >= RSS_MB:
+    failures.append(f"median {label.lower()} {rss:.1f} MB exceeds {RSS_MB} MB")
+for failure in failures:
+    print(f"::error::{failure}")
+sys.exit(1 if failures else 0)
 PY

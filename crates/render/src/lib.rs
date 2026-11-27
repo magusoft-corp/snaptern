@@ -10,16 +10,16 @@
 //! Returned images contain straight-alpha sRGB pixels.
 
 mod backdrop;
+mod editor;
 mod effects;
 mod pixels;
 mod text;
 mod vector;
 
-use std::sync::{Arc, Weak};
-
 use image::{RgbaImage, imageops};
-use snaptern_core::{Annotation, AnnotationId, Document, Point, Rect, Rotation, Shape, Size};
+use snaptern_core::{Annotation, AnnotationId, Document, Point, Rect, Rotation, Shape};
 
+use editor::EditorCache;
 use effects::Stage;
 use pixels::{Bounds, Mapping, Patch};
 use vector::Painter;
@@ -36,18 +36,8 @@ pub struct Viewport {
 
 #[derive(Debug, Default)]
 pub struct CanvasRenderer {
-    base: Option<CachedBase>,
+    cache: Option<EditorCache>,
     painter: Painter,
-}
-
-#[derive(Debug)]
-struct CachedBase {
-    source: Weak<RgbaImage>,
-    offset: Point,
-    canvas: Size,
-    viewport: Viewport,
-    pixels: RgbaImage,
-    opaque: bool,
 }
 
 impl CanvasRenderer {
@@ -76,34 +66,33 @@ impl CanvasRenderer {
             .filter(|id| Some(*id) != skip)
             .and_then(|id| doc.get(id))
             .filter(|a| a.is_visible_at(None));
-        let source = Arc::downgrade(&doc.base);
         render_tiles(viewport.width, viewport.height, |tile| {
             let tile_map = map.shifted(tile.x, tile.y);
             let (mut target, opaque) =
                 if tile.width() == viewport.width && tile.height() == viewport.height {
-                    let base = self
-                        .base
-                        .get_or_insert_with(|| CachedBase::new(doc, viewport, map));
-                    if !base.source.ptr_eq(&source)
-                        || base.offset != doc.state.base_offset
-                        || base.canvas != doc.state.canvas
-                        || base.viewport != viewport
+                    if let Some(cache) = &mut self.cache
+                        && cache.matches(doc, viewport)
                     {
-                        *base = CachedBase::new(doc, viewport, map);
+                        cache.redraw(doc, &scene, &mut self.painter, map);
+                        (cache.pixels(), cache.opaque)
+                    } else {
+                        let cache = EditorCache::new(doc, viewport, map, &scene, &mut self.painter);
+                        let result = (cache.pixels(), cache.opaque);
+                        self.cache = Some(cache);
+                        result
                     }
-                    (base.pixels.clone(), base.opaque)
                 } else {
-                    self.base = None;
+                    self.cache = None;
                     let mut target = RgbaImage::new(tile.width(), tile.height());
                     let opaque = scene.base(&mut target, tile_map);
+                    scene.draw(
+                        &mut self.painter,
+                        &mut target,
+                        tile_map,
+                        scene.annotations.len(),
+                    );
                     (target, opaque)
                 };
-            scene.draw(
-                &mut self.painter,
-                &mut target,
-                tile_map,
-                scene.annotations.len(),
-            );
             if !opaque {
                 pixels::checkerboard(&mut target);
             }
@@ -116,25 +105,10 @@ impl CanvasRenderer {
         })
     }
 
-    /// Drop the scaled base cache. Base replacement, viewport and canvas geometry
+    /// Drop the scaled base and editor composition caches. Base replacement, viewport and canvas geometry
     /// changes are detected automatically.
     pub fn invalidate(&mut self) {
-        self.base = None;
-    }
-}
-
-impl CachedBase {
-    fn new(doc: &Document, viewport: Viewport, map: Mapping) -> Self {
-        let mut pixels = RgbaImage::new(viewport.width, viewport.height);
-        let opaque = Scene::editor(doc, None).base(&mut pixels, map);
-        Self {
-            source: Arc::downgrade(&doc.base),
-            offset: doc.state.base_offset,
-            canvas: doc.state.canvas,
-            viewport,
-            pixels,
-            opaque,
-        }
+        self.cache = None;
     }
 }
 
@@ -296,13 +270,18 @@ impl<'a> Scene<'a> {
             map,
             clip,
         };
-        stage.painter.begin(stage.target, map, Some(clip));
+        stage.painter.begin(stage.target, map, Some(canvas));
         for (index, annotation) in self.annotations[..end].iter().enumerate() {
             if !annotation.is_visible_at(self.time)
                 || Some(annotation.id) == self.skip
                 || annotation.style.opacity <= 0.0
                 || !annotation.style.opacity.is_finite()
             {
+                continue;
+            }
+            // Cull in device coordinates so partial redraws skip distant outlines and text.
+            let bounds = vector::affected_bounds(annotation, self.canvas);
+            if map.rect(bounds).inflate(2.0).intersect(&clip).is_none() {
                 continue;
             }
             match &annotation.shape {
@@ -333,7 +312,7 @@ impl<'a> Scene<'a> {
                     continue;
                 }
             }
-            stage.painter.begin(stage.target, map, Some(clip));
+            stage.painter.begin(stage.target, map, Some(canvas));
         }
         stage.painter.finish(stage.target);
     }

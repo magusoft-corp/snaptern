@@ -28,6 +28,6 @@ modules:
       - type: file
         path: ../linux/com.magusoft.snaptern.desktop
       - type: file
-        path: com.magusoft.snaptern.metainfo.xml
+        path: ../linux/com.magusoft.snaptern.metainfo.xml
       - type: file
         path: ../../assets/icons/snaptern-256.png

@@ -14,7 +14,11 @@ $TempDir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid
 try {
     $Output = Join-Path $TempDir.FullName "Snaptern.$Format"
     if ($Format -eq 'zip') {
-        [System.IO.Compression.ZipFile]::CreateFromDirectory($Payload, $Output)
+        # Extract into a single folder named like the archive.
+        $Root = Join-Path $TempDir.FullName (Split-Path -Leaf $OutputPrefix)
+        Copy-Item -LiteralPath $Payload -Destination $Root -Recurse
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::CreateFromDirectory($Root, $Output, [System.IO.Compression.CompressionLevel]::Optimal, $true)
     } else {
         # Windows Installer uses a numeric major.minor.patch version.
         $MsiVersion = ($Version -split '[-+]', 2)[0]

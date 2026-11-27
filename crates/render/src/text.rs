@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 use parley::{
     Alignment, AlignmentOptions, FontContext, FontFamily, FontWeight, Layout, LayoutContext,
@@ -7,9 +7,18 @@ use parley::{
 use snaptern_core::{Point, Rect, TextAlign};
 use vello_cpu::{Glyph, RenderContext, Resources, kurbo::Affine, peniko::Blob};
 
+struct CachedLayout {
+    text: String,
+    size: f32,
+    bold: bool,
+    align: TextAlign,
+    layout: Rc<Layout<()>>,
+}
+
 struct Shaper {
     fonts: FontContext,
     context: LayoutContext<()>,
+    layouts: VecDeque<CachedLayout>,
 }
 
 impl Shaper {
@@ -26,10 +35,20 @@ impl Shaper {
         Self {
             fonts,
             context: LayoutContext::new(),
+            layouts: VecDeque::new(),
         }
     }
 
-    fn layout(&mut self, text: &str, size: f32, bold: bool, align: TextAlign) -> Layout<()> {
+    fn layout(&mut self, text: &str, size: f32, bold: bool, align: TextAlign) -> Rc<Layout<()>> {
+        if let Some(index) = self.layouts.iter().position(|entry| {
+            entry.size == size && entry.bold == bold && entry.align == align && entry.text == text
+        }) {
+            let entry = self.layouts.remove(index).unwrap();
+            let layout = Rc::clone(&entry.layout);
+            self.layouts.push_front(entry);
+            return layout;
+        }
+
         let mut builder = self
             .context
             .ranged_builder(&mut self.fonts, text, 1.0, true);
@@ -52,6 +71,22 @@ impl Shaper {
             AlignmentOptions::default(),
         );
         layout.break_all_lines(None);
+        let layout = Rc::new(layout);
+        // The editor repeats short labels and counters as the canvas changes.
+        // Keep memory bounded when a document contains long pieces of text.
+        if text.len() <= 4096 {
+            const CACHE_SIZE: usize = 32;
+            if self.layouts.len() == CACHE_SIZE {
+                self.layouts.pop_back();
+            }
+            self.layouts.push_front(CachedLayout {
+                text: text.to_owned(),
+                size,
+                bold,
+                align,
+                layout: Rc::clone(&layout),
+            });
+        }
         layout
     }
 }
@@ -60,7 +95,7 @@ thread_local! {
     static SHAPER: RefCell<Shaper> = RefCell::new(Shaper::new());
 }
 
-pub(crate) fn layout(text: &str, size: f32, bold: bool, align: TextAlign) -> Layout<()> {
+pub(crate) fn layout(text: &str, size: f32, bold: bool, align: TextAlign) -> Rc<Layout<()>> {
     SHAPER.with_borrow_mut(|shaper| shaper.layout(text, size, bold, align))
 }
 

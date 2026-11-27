@@ -1,0 +1,826 @@
+//! Screen recording through an FFmpeg subprocess.
+//!
+//! Each run of ffmpeg writes one fragmented-MP4 segment (playable even after a crash).
+//! Pause ends the current segment, resume starts a new one, and `stop` joins the segments
+//! with the concat demuxer (stream copy) into the final file.
+
+mod args;
+pub(crate) mod cursor;
+mod devices;
+mod encoder;
+#[cfg(target_os = "linux")]
+mod wayland_cast;
+
+use crate::{CaptureError, RecordConfig, RecordTarget};
+use args::{AudioInput, Crop, VideoInput};
+use cursor::{CursorMapping, Tracker};
+use snaptern_media::MediaError;
+use snaptern_media::process::FfmpegProcess;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub(crate) type SharedProcess = Arc<Mutex<Option<FfmpegProcess>>>;
+
+/// How long a new segment may take to report its output before we assume it is running.
+const START_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// System audio capture is only possible through ffmpeg on Linux (PulseAudio/PipeWire monitor).
+pub fn system_audio_supported() -> bool {
+    cfg!(target_os = "linux")
+}
+
+/// Detects the video encoder in the background so the first recording starts instantly.
+pub fn warm_up() {
+    let _ = std::thread::Builder::new()
+        .name("encoder-probe".into())
+        .spawn(|| {
+            encoder::select();
+        });
+}
+
+/// The Wayland screen-cast restore token from the last session (persist it in settings so
+/// the portal can skip its picker next time). Always `None` off Linux.
+pub fn wayland_restore_token() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        wayland_cast::restore_token()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+pub fn set_wayland_restore_token(token: Option<String>) {
+    #[cfg(target_os = "linux")]
+    wayland_cast::set_restore_token(token);
+    #[cfg(not(target_os = "linux"))]
+    let _ = token;
+}
+
+/// Recording timeline: wall time minus paused time.
+pub(crate) struct Clock {
+    state: Mutex<(Duration, Option<Instant>)>,
+}
+
+impl Clock {
+    fn new() -> Clock {
+        Clock {
+            state: Mutex::new((Duration::ZERO, None)),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, (Duration, Option<Instant>)> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn run(&self) {
+        let mut s = self.lock();
+        if s.1.is_none() {
+            s.1 = Some(Instant::now());
+        }
+    }
+
+    fn pause(&self) {
+        let mut s = self.lock();
+        if let Some(since) = s.1.take() {
+            s.0 += since.elapsed();
+        }
+    }
+
+    pub(crate) fn is_paused(&self) -> bool {
+        self.lock().1.is_none()
+    }
+
+    pub(crate) fn elapsed(&self) -> Duration {
+        let s = self.lock();
+        s.0 + s.1.map_or(Duration::ZERO, |t| t.elapsed())
+    }
+}
+
+fn media_err(e: MediaError) -> CaptureError {
+    match e {
+        MediaError::FfmpegMissing => {
+            CaptureError::Other("ffmpeg was not found (bundle it next to the app)".into())
+        }
+        other => CaptureError::Other(other.to_string()),
+    }
+}
+
+/// What a platform resolved the target into.
+struct Plan {
+    video: VideoInput,
+    fallback: Option<VideoInput>,
+    audio: Vec<AudioInput>,
+    cursor: Option<CursorMapping>,
+    warnings: Vec<String>,
+    #[cfg(target_os = "linux")]
+    cast: Option<wayland_cast::Cast>,
+}
+
+impl Plan {
+    fn new(video: VideoInput) -> Plan {
+        Plan {
+            video,
+            fallback: None,
+            audio: Vec::new(),
+            cursor: None,
+            warnings: Vec::new(),
+            #[cfg(target_os = "linux")]
+            cast: None,
+        }
+    }
+}
+
+/// A running recording (fragmented MP4, playable even after a crash).
+pub struct Recorder {
+    output: PathBuf,
+    fps: u32,
+    video: VideoInput,
+    audio: Vec<AudioInput>,
+    encoder: &'static encoder::VideoEncoder,
+    process: SharedProcess,
+    segments: Vec<PathBuf>,
+    next_segment: usize,
+    clock: Arc<Clock>,
+    paused: bool,
+    cursor: Option<Tracker>,
+    warnings: Vec<String>,
+    #[cfg(target_os = "linux")]
+    cast: Option<wayland_cast::Cast>,
+}
+
+impl Recorder {
+    pub fn start(config: RecordConfig) -> Result<Recorder, CaptureError> {
+        if config.fps == 0 || config.fps > 240 {
+            return Err(CaptureError::Other(format!(
+                "invalid frame rate {}",
+                config.fps
+            )));
+        }
+        if snaptern_media::ffmpeg_path().is_none() {
+            return Err(media_err(MediaError::FfmpegMissing));
+        }
+        if !crate::has_permission() {
+            return Err(CaptureError::PermissionDenied);
+        }
+        if let Some(dir) = config.output.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| CaptureError::Other(e.to_string()))?;
+        }
+        let process: SharedProcess = Arc::new(Mutex::new(None));
+        let plan = resolve(&config, &process)?;
+        let encoder = encoder::select();
+        let mut rec = Recorder {
+            output: config.output.clone(),
+            fps: config.fps,
+            video: plan.video.clone(),
+            audio: plan.audio.clone(),
+            encoder,
+            process,
+            segments: Vec::new(),
+            next_segment: 0,
+            clock: Arc::new(Clock::new()),
+            paused: false,
+            cursor: None,
+            warnings: plan.warnings,
+            #[cfg(target_os = "linux")]
+            cast: plan.cast,
+        };
+
+        // Try the preferred input, then the fallback input, then both without audio.
+        let mut attempts = vec![(plan.video.clone(), plan.audio.clone())];
+        if let Some(f) = &plan.fallback {
+            attempts.push((f.clone(), plan.audio.clone()));
+        }
+        if !plan.audio.is_empty() {
+            attempts.push((plan.video.clone(), Vec::new()));
+            if let Some(f) = &plan.fallback {
+                attempts.push((f.clone(), Vec::new()));
+            }
+        }
+        let mut last_err = None;
+        for (video, audio) in attempts {
+            rec.video = video;
+            rec.audio = audio;
+            match rec.start_segment() {
+                Ok(()) => {
+                    last_err = None;
+                    break;
+                }
+                Err(e) => {
+                    log::warn!("recording attempt failed: {e}");
+                    last_err = Some(e);
+                }
+            }
+        }
+        if let Some(e) = last_err {
+            return Err(e);
+        }
+        if rec.audio.len() < plan.audio.len() {
+            rec.warnings
+                .push("audio capture failed to start; recording video only".into());
+        }
+        if rec.video != plan.video {
+            rec.warnings
+                .push("desktop duplication failed; using GDI capture".into());
+        }
+        rec.clock.run();
+        if let Some(mapping) = plan.cursor {
+            rec.cursor = Tracker::start(mapping, Arc::clone(&rec.clock));
+        }
+        Ok(rec)
+    }
+
+    fn segment_path(&self, n: usize) -> PathBuf {
+        let stem = self
+            .output
+            .file_stem()
+            .map_or_else(|| "recording".into(), |s| s.to_string_lossy().into_owned());
+        self.output.with_file_name(format!("{stem}.part{n}.mp4"))
+    }
+
+    fn start_segment(&mut self) -> Result<(), CaptureError> {
+        let path = self.segment_path(self.next_segment);
+        self.next_segment += 1;
+        let args = args::segment_args(&self.video, &self.audio, self.encoder, self.fps, &path);
+        log::debug!("ffmpeg {}", args.join(" "));
+        let p = FfmpegProcess::spawn(&args, true).map_err(media_err)?;
+        *self.lock_process() = Some(p);
+        let deadline = Instant::now() + START_TIMEOUT;
+        loop {
+            {
+                let mut guard = self.lock_process();
+                let p = guard.as_mut().expect("segment process");
+                if !p.is_running() {
+                    let tail = p.stderr_tail();
+                    let mut p = guard.take().expect("segment process");
+                    p.kill();
+                    drop(guard);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(CaptureError::Other(format!(
+                        "ffmpeg stopped right away:\n{}",
+                        last_lines(&tail, 8)
+                    )));
+                }
+                if p.stderr_tail().contains("Output #0") {
+                    break;
+                }
+            }
+            if Instant::now() > deadline {
+                log::warn!("ffmpeg has not reported its output yet; assuming it is recording");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        self.segments.push(path);
+        Ok(())
+    }
+
+    fn lock_process(&self) -> std::sync::MutexGuard<'_, Option<FfmpegProcess>> {
+        self.process.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn stop_segment(&mut self) {
+        let Some(mut p) = self.lock_process().take() else {
+            return;
+        };
+        let result = if self.video.reads_stdin() {
+            // Frames arrive on stdin, so end of input (not `q`) finishes the file.
+            p.close_stdin();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while p.is_running() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            if p.is_running() {
+                p.kill();
+            }
+            p.wait()
+        } else {
+            p.quit()
+        };
+        if let Err(e) = result {
+            log::warn!("recording segment ended with an error: {e}");
+            self.warnings.push(format!("segment error: {e}"));
+        }
+    }
+
+    pub fn pause(&mut self) {
+        if self.paused {
+            return;
+        }
+        self.stop_segment();
+        self.clock.pause();
+        self.paused = true;
+    }
+
+    pub fn resume(&mut self) {
+        if !self.paused {
+            return;
+        }
+        match self.start_segment() {
+            Ok(()) => {
+                self.paused = false;
+                self.clock.run();
+            }
+            Err(e) => {
+                log::error!("could not resume recording: {e}");
+                self.warnings.push(format!("resume failed: {e}"));
+            }
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Recorded time, excluding pauses.
+    pub fn elapsed(&self) -> Duration {
+        self.clock.elapsed()
+    }
+
+    /// Non-fatal problems so far (audio unavailable, fallback capture used, …).
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// The H.264 encoder in use (e.g. `h264_vaapi`, `libx264`).
+    pub fn encoder_name(&self) -> &str {
+        &self.encoder.name
+    }
+
+    /// Ends capture threads and the current segment. Idempotent.
+    fn shutdown(&mut self) -> Option<cursor::CursorTrack> {
+        self.stop_segment();
+        self.clock.pause();
+        #[cfg(target_os = "linux")]
+        if let Some(mut cast) = self.cast.take() {
+            cast.stop();
+        }
+        self.cursor.take().map(Tracker::finish)
+    }
+
+    /// Stops and finalizes the file; returns its path.
+    pub fn stop(mut self) -> Result<PathBuf, CaptureError> {
+        if let Some(track) = self.shutdown()
+            && let Err(e) = track.save(&cursor::cursor_track_path(&self.output))
+        {
+            log::warn!("could not write cursor track: {e}");
+        }
+        let segments: Vec<PathBuf> = std::mem::take(&mut self.segments)
+            .into_iter()
+            .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0))
+            .collect();
+        if segments.is_empty() {
+            return Err(CaptureError::Other(
+                "the recording produced no video".into(),
+            ));
+        }
+        finalize(&segments, &self.output)?;
+        Ok(self.output.clone())
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        // Leaves playable fragmented segments behind if `stop` was never called.
+        self.shutdown();
+    }
+}
+
+fn last_lines(s: &str, n: usize) -> String {
+    let lines: Vec<&str> = s.lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+/// Joins the segments into `output` (stream copy, index up front) and deletes them.
+fn finalize(segments: &[PathBuf], output: &Path) -> Result<(), CaptureError> {
+    let list = output.with_extension("segments.txt");
+    std::fs::write(&list, args::concat_list(segments))
+        .map_err(|e| CaptureError::Other(e.to_string()))?;
+    let result = FfmpegProcess::spawn(&args::concat_args(&list, output), false)
+        .and_then(FfmpegProcess::wait);
+    let _ = std::fs::remove_file(&list);
+    match result {
+        Ok(()) => {
+            for s in segments {
+                let _ = std::fs::remove_file(s);
+            }
+            Ok(())
+        }
+        Err(e) if segments.len() == 1 => {
+            log::warn!("remux failed ({e}); keeping the fragmented segment");
+            std::fs::rename(&segments[0], output).map_err(|e| CaptureError::Other(e.to_string()))
+        }
+        Err(e) => Err(CaptureError::Other(format!(
+            "joining recording segments failed (segments kept next to the output): {e}"
+        ))),
+    }
+}
+
+fn even(v: u32) -> u32 {
+    (v & !1).max(2)
+}
+
+fn scaled(v: i32, scale: f32) -> i32 {
+    (v as f32 * scale).round() as i32
+}
+
+/// Clips `(x, y, w, h)` to `(0, 0, bw, bh)`.
+fn clip_to(x: i32, y: i32, w: u32, h: u32, bw: u32, bh: u32) -> Option<(u32, u32, u32, u32)> {
+    let x0 = x.clamp(0, bw as i32);
+    let y0 = y.clamp(0, bh as i32);
+    let x1 = (x + w as i32).clamp(0, bw as i32);
+    let y1 = (y + h as i32).clamp(0, bh as i32);
+    (x1 - x0 >= 2 && y1 - y0 >= 2)
+        .then(|| (x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32))
+}
+
+fn outside() -> CaptureError {
+    CaptureError::Other("the recording area is outside the display".into())
+}
+
+#[allow(unused_variables)]
+fn audio_inputs(config: &RecordConfig, warnings: &mut Vec<String>) -> Vec<AudioInput> {
+    let mut out = Vec::new();
+    #[cfg(target_os = "linux")]
+    {
+        if config.microphone {
+            out.push(AudioInput::Pulse("default".into()));
+        }
+        if config.system_audio {
+            out.push(AudioInput::Pulse("@DEFAULT_MONITOR@".into()));
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if config.microphone {
+            match devices::parse_dshow_audio(&devices::list_devices("dshow"))
+                .into_iter()
+                .next()
+            {
+                Some(name) => out.push(AudioInput::Dshow(name)),
+                None => warnings.push("no microphone found".into()),
+            }
+        }
+    }
+    if config.system_audio && !system_audio_supported() {
+        warnings.push("system audio recording is not available on this platform".into());
+    }
+    out
+}
+
+#[allow(unused_variables)]
+fn resolve(config: &RecordConfig, process: &SharedProcess) -> Result<Plan, CaptureError> {
+    #[cfg(target_os = "linux")]
+    {
+        if crate::is_wayland() {
+            resolve_wayland(config, process)
+        } else {
+            resolve_x11(config)
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        resolve_macos(config)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        resolve_windows(config)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        Err(CaptureError::Unsupported("screen recording".into()))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_x11(config: &RecordConfig) -> Result<Plan, CaptureError> {
+    let display =
+        std::env::var("DISPLAY").map_err(|_| CaptureError::Unsupported("no X11 display".into()))?;
+    let x = crate::x11::X11::connect()?;
+    let scale = x.scale_factor();
+    let (sw, sh) = x.root_size();
+    let find_display = |id: u32| -> Result<crate::x11::PhysDisplay, CaptureError> {
+        x.displays()?
+            .into_iter()
+            .find(|d| d.id == id)
+            .ok_or_else(|| CaptureError::Other(format!("display {id} not found")))
+    };
+    let (rx, ry, rw, rh) = match &config.target {
+        RecordTarget::Display(id) => {
+            let d = find_display(*id)?;
+            (d.x, d.y, d.width, d.height)
+        }
+        RecordTarget::Window(id) => {
+            let w = x
+                .windows()?
+                .into_iter()
+                .find(|w| w.id == *id)
+                .ok_or_else(|| CaptureError::Other(format!("window {id} not found")))?;
+            (w.x, w.y, w.width, w.height)
+        }
+        RecordTarget::Region {
+            display,
+            x: lx,
+            y: ly,
+            width,
+            height,
+        } => {
+            let d = find_display(*display)?;
+            let (cx, cy, cw, ch) = clip_to(
+                scaled(*lx, scale),
+                scaled(*ly, scale),
+                (*width as f32 * scale).round() as u32,
+                (*height as f32 * scale).round() as u32,
+                d.width,
+                d.height,
+            )
+            .ok_or_else(outside)?;
+            (d.x + cx as i32, d.y + cy as i32, cw, ch)
+        }
+    };
+    let (cx, cy, cw, ch) = clip_to(rx, ry, rw, rh, sw, sh).ok_or_else(outside)?;
+    let (w, h) = (even(cw), even(ch));
+    let mut plan = Plan::new(VideoInput::X11Grab {
+        display,
+        x: cx as i32,
+        y: cy as i32,
+        width: w,
+        height: h,
+        cursor: config.show_cursor,
+    });
+    plan.audio = audio_inputs(config, &mut plan.warnings);
+    plan.cursor = Some(CursorMapping {
+        origin_x: cx as f64,
+        origin_y: cy as f64,
+        scale: 1.0,
+        width: w,
+        height: h,
+    });
+    Ok(plan)
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_wayland(config: &RecordConfig, process: &SharedProcess) -> Result<Plan, CaptureError> {
+    let window = matches!(config.target, RecordTarget::Window(_));
+    let (cast, info) =
+        wayland_cast::Cast::start(window, config.show_cursor, config.fps, Arc::clone(process))?;
+    let mut crop = None;
+    if let RecordTarget::Region {
+        display,
+        x,
+        y,
+        width,
+        height,
+    } = &config.target
+    {
+        let d = crate::xcap_backend::displays()?
+            .into_iter()
+            .find(|d| d.id == *display);
+        // Region offset relative to the captured monitor, in logical units.
+        let (ox, oy, logical_w) = match (d, info.position, info.logical_size) {
+            (Some(d), Some((sx, sy)), Some((lw, _))) => {
+                (d.x + x - sx, d.y + y - sy, lw.max(1) as f32)
+            }
+            (Some(d), _, _) => (*x, *y, d.width.max(1) as f32),
+            (None, _, Some((lw, _))) => (*x, *y, lw.max(1) as f32),
+            (None, _, None) => (*x, *y, info.width as f32),
+        };
+        let k = info.width as f32 / logical_w;
+        let (cx, cy, cw, ch) = clip_to(
+            scaled(ox, k),
+            scaled(oy, k),
+            (*width as f32 * k).round() as u32,
+            (*height as f32 * k).round() as u32,
+            info.width,
+            info.height,
+        )
+        .ok_or_else(outside)?;
+        crop = Some(Crop {
+            x: cx,
+            y: cy,
+            width: cw,
+            height: ch,
+        });
+    }
+    let mut plan = Plan::new(VideoInput::RawPipe {
+        width: info.width,
+        height: info.height,
+        pix_fmt: info.pix_fmt,
+        crop,
+    });
+    plan.cast = Some(cast);
+    plan.audio = audio_inputs(config, &mut plan.warnings);
+    Ok(plan)
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_macos(config: &RecordConfig) -> Result<Plan, CaptureError> {
+    use crate::xcap_backend::{map_err, monitor_info, window_by_id};
+    let monitors = xcap::Monitor::all().map_err(map_err)?;
+    let index_of = |id: u32| monitors.iter().position(|m| m.id().ok() == Some(id));
+    let (index, region) = match &config.target {
+        RecordTarget::Display(id) => (index_of(*id), None),
+        RecordTarget::Region {
+            display,
+            x,
+            y,
+            width,
+            height,
+        } => (index_of(*display), Some((*x, *y, *width, *height))),
+        RecordTarget::Window(id) => {
+            let w = window_by_id(*id)?;
+            let mon_id = w.current_monitor().and_then(|m| m.id()).map_err(map_err)?;
+            let i = index_of(mon_id);
+            let info = monitor_info(&monitors[i.ok_or_else(outside)?])?;
+            let rect = (
+                w.x().map_err(map_err)? - info.x,
+                w.y().map_err(map_err)? - info.y,
+                w.width().map_err(map_err)?,
+                w.height().map_err(map_err)?,
+            );
+            (i, Some(rect))
+        }
+    };
+    let index = index.ok_or_else(|| CaptureError::Other("display not found".into()))?;
+    let info = monitor_info(&monitors[index])?;
+    let scale = info.scale_factor;
+    let devs = devices::parse_avfoundation(&devices::list_devices("avfoundation"));
+    let screen = devs.screen(index).ok_or_else(|| {
+        CaptureError::Other(format!(
+            "\"Capture screen {index}\" is not an avfoundation device"
+        ))
+    })?;
+    let mut plan_warnings = Vec::new();
+    let audio = if config.microphone {
+        let a = devs.audio.first().map(|(i, _)| *i);
+        if a.is_none() {
+            plan_warnings.push("no microphone found".into());
+        }
+        a
+    } else {
+        None
+    };
+    let (pw, ph) = (
+        (info.width as f32 * scale).round() as u32,
+        (info.height as f32 * scale).round() as u32,
+    );
+    let (crop, origin, (w, h)) = match region {
+        None => (None, (info.x as f64, info.y as f64), (pw, ph)),
+        Some((x, y, rw, rh)) => {
+            let (cx, cy, cw, ch) = clip_to(
+                scaled(x, scale),
+                scaled(y, scale),
+                (rw as f32 * scale).round() as u32,
+                (rh as f32 * scale).round() as u32,
+                pw,
+                ph,
+            )
+            .ok_or_else(outside)?;
+            let crop = Crop {
+                x: cx,
+                y: cy,
+                width: cw,
+                height: ch,
+            };
+            let origin = (
+                info.x as f64 + cx as f64 / scale as f64,
+                info.y as f64 + cy as f64 / scale as f64,
+            );
+            (Some(crop), origin, (cw, ch))
+        }
+    };
+    let mut plan = Plan::new(VideoInput::AvFoundation {
+        screen,
+        audio,
+        cursor: config.show_cursor,
+        width: pw,
+        height: ph,
+        crop,
+    });
+    plan.warnings = plan_warnings;
+    plan.audio = audio_inputs(config, &mut plan.warnings);
+    plan.cursor = Some(CursorMapping {
+        origin_x: origin.0,
+        origin_y: origin.1,
+        scale: scale as f64,
+        width: even(w),
+        height: even(h),
+    });
+    Ok(plan)
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_windows(config: &RecordConfig) -> Result<Plan, CaptureError> {
+    use crate::xcap_backend::{map_err, window_by_id};
+    let monitors = xcap::Monitor::all().map_err(map_err)?;
+    let index_of = |id: u32| monitors.iter().position(|m| m.id().ok() == Some(id));
+    let phys = |i: usize| -> Result<(i32, i32, u32, u32, f32), CaptureError> {
+        let m = &monitors[i];
+        Ok((
+            m.x().map_err(map_err)?,
+            m.y().map_err(map_err)?,
+            m.width().map_err(map_err)?,
+            m.height().map_err(map_err)?,
+            m.scale_factor().map_err(map_err)?,
+        ))
+    };
+    // Rectangle relative to the monitor, in physical pixels.
+    let (index, rel) = match &config.target {
+        RecordTarget::Display(id) => {
+            let i = index_of(*id).ok_or_else(outside)?;
+            let (_, _, w, h, _) = phys(i)?;
+            (i, (0, 0, w, h))
+        }
+        RecordTarget::Region {
+            display,
+            x,
+            y,
+            width,
+            height,
+        } => {
+            let i = index_of(*display).ok_or_else(outside)?;
+            let (_, _, _, _, s) = phys(i)?;
+            (
+                i,
+                (
+                    scaled(*x, s),
+                    scaled(*y, s),
+                    (*width as f32 * s).round() as u32,
+                    (*height as f32 * s).round() as u32,
+                ),
+            )
+        }
+        RecordTarget::Window(id) => {
+            let w = window_by_id(*id)?;
+            let mon_id = w.current_monitor().and_then(|m| m.id()).map_err(map_err)?;
+            let i = index_of(mon_id).ok_or_else(outside)?;
+            let (mx, my, _, _, _) = phys(i)?;
+            (
+                i,
+                (
+                    w.x().map_err(map_err)? - mx,
+                    w.y().map_err(map_err)? - my,
+                    w.width().map_err(map_err)?,
+                    w.height().map_err(map_err)?,
+                ),
+            )
+        }
+    };
+    let (mx, my, mw, mh, _) = phys(index)?;
+    let (cx, cy, cw, ch) = clip_to(rel.0, rel.1, rel.2, rel.3, mw, mh).ok_or_else(outside)?;
+    let (w, h) = (even(cw), even(ch));
+    let mut plan = Plan::new(VideoInput::DdaGrab {
+        output_idx: index,
+        x: cx as i32,
+        y: cy as i32,
+        width: w,
+        height: h,
+        cursor: config.show_cursor,
+    });
+    plan.fallback = Some(VideoInput::GdiGrab {
+        x: mx + cx as i32,
+        y: my + cy as i32,
+        width: w,
+        height: h,
+        cursor: config.show_cursor,
+    });
+    plan.audio = audio_inputs(config, &mut plan.warnings);
+    plan.cursor = Some(CursorMapping {
+        origin_x: (mx + cx as i32) as f64,
+        origin_y: (my + cy as i32) as f64,
+        scale: 1.0,
+        width: w,
+        height: h,
+    });
+    Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clock_excludes_pauses() {
+        let c = Clock::new();
+        assert!(c.is_paused());
+        c.run();
+        std::thread::sleep(Duration::from_millis(30));
+        c.pause();
+        let a = c.elapsed();
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(c.elapsed(), a);
+        c.run();
+        std::thread::sleep(Duration::from_millis(10));
+        assert!(c.elapsed() > a);
+    }
+
+    #[test]
+    fn clipping_and_even_sizes() {
+        assert_eq!(clip_to(-5, 10, 100, 100, 50, 50), Some((0, 10, 50, 40)));
+        assert_eq!(clip_to(60, 0, 10, 10, 50, 50), None);
+        assert_eq!(even(641), 640);
+        assert_eq!(even(1), 2);
+    }
+}

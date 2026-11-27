@@ -126,7 +126,7 @@ impl Stage<'_> {
     }
 
     fn begin(&mut self) {
-        self.painter.begin(self.target, self.map, Some(self.clip));
+        self.painter.begin(self.target, self.map, Some(self.canvas));
     }
 
     fn finish(&mut self) {
@@ -265,7 +265,8 @@ fn magnifier(
         bottom: at_y(bounds.bottom as f32).ceil() as i32,
     }
     .inflate(1, 1);
-    let patch = needed.intersect(Bounds::of(stage.canvas))
+    let patch = needed
+        .intersect(Bounds::of(stage.canvas))
         .map(|bounds| sample(stage.target, bounds));
 
     if style.shadow {
@@ -290,7 +291,11 @@ fn magnifier(
                     over(
                         dst,
                         src,
-                        alpha(style.opacity.min(1.0) * cover * pixels::rect_coverage(stage.clip, x, y)),
+                        alpha(
+                            style.opacity.min(1.0)
+                                * cover
+                                * pixels::rect_coverage(stage.clip, x, y),
+                        ),
                     );
                 }
             }

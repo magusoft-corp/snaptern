@@ -1,4 +1,19 @@
 //! Video via a bundled FFmpeg binary run as a subprocess.
+//!
+//! Frames come back over stdout pipes (PAM for RGBA frames, f32le for audio); nothing decodes a
+//! whole video into memory. Export picks a stream copy for plain trims and one filter graph
+//! otherwise (see [`export_method`]).
+//!
+//! Required in the bundled ffmpeg build:
+//! - decoders: h264, hevc, vp8, vp9, av1 (libdav1d), aac, opus, vorbis, mp3, png, gif
+//! - encoders: libx264, libvpx-vp9, aac, libopus, gif, png, pam (+ h264_videotoolbox / nvenc /
+//!   qsv / amf / vaapi where the platform has them)
+//! - demuxers: mov/mp4, matroska/webm, image2, png_pipe, gif, lavfi (hardware-encoder probe)
+//! - muxers: mp4, webm, gif, image2, image2pipe, f32le, null, framecrc
+//! - filters: setpts, asetpts, concat, overlay, scale, crop, fps, format, null, palettegen,
+//!   paletteuse, showinfo, aresample, color (lavfi source), hwupload (vaapi)
+//! - protocols: file, pipe
+//!
 //! CONTRACT (owned by the media agent — keep these signatures stable):
 
 use image::RgbaImage;

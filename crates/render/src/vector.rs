@@ -38,7 +38,10 @@ impl Painter {
         );
         self.dirty = false;
         if let Some(clip) = clip
-            && clip != Rect::new(0.0, 0.0, target.width() as f32, target.height() as f32)
+            && (clip.x > 0.0
+                || clip.y > 0.0
+                || clip.right() < target.width() as f32
+                || clip.bottom() < target.height() as f32)
         {
             self.ctx.push_clip_rect(&rect(clip));
         }
@@ -121,7 +124,7 @@ impl Painter {
             self.ctx.push_opacity_layer(opacity);
         }
         if style.shadow {
-            let sigma = (width * 0.54 + 0.85).clamp(1.25, 4.5);
+            let sigma = shadow_sigma(width);
             self.ctx
                 .push_filter_layer(Filter::from_primitive(FilterPrimitive::DropShadow {
                     dx: 0.0,
@@ -218,7 +221,11 @@ impl Painter {
 
     fn pill(&mut self, layout: &parley::Layout<()>, origin: Point, size: f32, color: Color) {
         let bounds = text::pill_rect(origin, layout, size);
-        let radius = if layout.len() > 1 { size * 0.65 } else { bounds.height / 2.0 };
+        let radius = if layout.len() > 1 {
+            size * 0.65
+        } else {
+            bounds.height / 2.0
+        };
         self.path(&rounded(bounds, radius), color, None);
     }
 
@@ -312,8 +319,7 @@ impl Painter {
         if length < 0.1 || !length.is_finite() {
             return;
         }
-        let width = pen.width.max(1.0);
-        let tick = (width * 1.5 + 3.0).clamp(4.0, 14.0);
+        let tick = measure_tick(pen.width);
         let (dx, dy) = (
             (from.y - to.y) * tick / length,
             (to.x - from.x) * tick / length,
@@ -329,10 +335,7 @@ impl Painter {
             );
         }
 
-        let size = (12.0 + width * 0.8).min(30.0);
-        let layout = text::layout(&format!("{length:.0} px"), size, true, TextAlign::Center);
-        let center = Point::new((from.x + to.x) * 0.5, (from.y + to.y) * 0.5);
-        let origin = center.offset(-layout.width() / 2.0, -layout.height() / 2.0);
+        let (layout, origin, size) = measure_label(from, to, pen.width);
         let background = fill.unwrap_or(Color::rgb(34, 39, 51));
         let foreground = if background.relative_luminance() > 0.45 {
             Color::BLACK
@@ -344,25 +347,10 @@ impl Painter {
     }
 
     pub fn selection(&mut self, annotation: &Annotation, map: Mapping) {
-        let mut bounds = annotation.bounds();
-        if let Shape::Text {
-            origin,
-            text: value,
-            font_size,
-            bold,
-            background,
-            ..
-        } = &annotation.shape
-            && *font_size > 0.0
-            && font_size.is_finite()
-        {
-            let layout = text::layout(value, *font_size, *bold, TextAlign::Left);
-            bounds = if background.is_some() {
-                text::pill_rect(*origin, &layout, *font_size)
-            } else {
-                Rect::new(origin.x, origin.y, layout.width(), layout.height())
-            };
-        }
+        let bounds = match &annotation.shape {
+            Shape::Text { .. } => text_bounds(annotation).unwrap_or_else(|| annotation.bounds()),
+            _ => annotation.bounds(),
+        };
         let bounds = map.rect(bounds).inflate(2.0);
         let accent = Color::BLUE;
         self.path(&rounded(bounds, 2.0), accent, Some(&Stroke::new(1.0)));
@@ -379,7 +367,9 @@ impl Painter {
         let opacity = style.opacity.min(1.0);
         self.path(
             &rounded(lens, lens.width / 2.0),
-            style.stroke.with_alpha(crate::pixels::alpha(opacity * f32::from(style.stroke.a) / 255.0)),
+            style.stroke.with_alpha(crate::pixels::alpha(
+                opacity * f32::from(style.stroke.a) / 255.0,
+            )),
             Some(&Stroke::new(f64::from(width))),
         );
         let keyline = (width * 0.25).clamp(0.55, 1.2);
@@ -392,6 +382,102 @@ impl Painter {
             );
         }
     }
+}
+
+pub(crate) fn affected_bounds(annotation: &Annotation, canvas: Rect) -> Rect {
+    let style = &annotation.style;
+    let stroke_pad = style.width.max(0.0) * 0.5 + 1.0;
+    let common = annotation.bounds();
+    let bounds = match annotation.shape {
+        Shape::Spotlight { .. } => return canvas,
+        Shape::Blur { rect, .. } | Shape::Pixelate { rect, .. } => return rect,
+        Shape::Image { rect, .. } => {
+            return if style.shadow {
+                rect.inflate(15.0)
+            } else {
+                rect
+            };
+        }
+        Shape::Magnifier { radius, .. } => {
+            let pad = if style.shadow {
+                (radius * 0.11).clamp(2.5, 12.0) * 2.5 + radius * 0.10
+            } else {
+                0.0
+            };
+            return common.inflate(pad + 2.0);
+        }
+        Shape::Text { font_size, .. } => text_bounds(annotation)
+            .unwrap_or(common)
+            .inflate((font_size * 0.30).max(0.0)),
+        Shape::Measure { from, to } => common
+            .union(&Rect::from_points(from, to).inflate(measure_tick(style.width) + stroke_pad))
+            .union(&measure_label_bounds(from, to, style.width)),
+        _ => common,
+    };
+    let sketch = if style.hand_drawn {
+        (style.width * 0.43).clamp(0.85, 3.5) * 1.5
+    } else {
+        0.0
+    };
+    let shadow = if style.shadow {
+        shadow_sigma(style.width) * 4.5 + 1.0
+    } else {
+        0.0
+    };
+    bounds.inflate(sketch + shadow)
+}
+
+fn text_bounds(annotation: &Annotation) -> Option<Rect> {
+    let Shape::Text {
+        origin,
+        text: value,
+        font_size,
+        bold,
+        background,
+        ..
+    } = &annotation.shape
+    else {
+        return None;
+    };
+    if *font_size <= 0.0 || !font_size.is_finite() {
+        return None;
+    }
+    let layout = text::layout(value, *font_size, *bold, TextAlign::Left);
+    Some(if background.is_some() {
+        text::pill_rect(*origin, &layout, *font_size)
+    } else {
+        Rect::new(origin.x, origin.y, layout.width(), layout.height())
+    })
+}
+
+fn shadow_sigma(width: f32) -> f32 {
+    (width * 0.54 + 0.85).clamp(1.25, 4.5)
+}
+
+fn measure_tick(width: f32) -> f32 {
+    (width.max(1.0) * 1.5 + 3.0).clamp(4.0, 14.0)
+}
+
+fn measure_label_bounds(from: Point, to: Point, width: f32) -> Rect {
+    let (layout, origin, size) = measure_label(from, to, width);
+    text::pill_rect(origin, &layout, size)
+}
+
+fn measure_label(
+    from: Point,
+    to: Point,
+    width: f32,
+) -> (std::rc::Rc<parley::Layout<()>>, Point, f32) {
+    let size = (12.0 + width.max(1.0) * 0.8).min(30.0);
+    let layout = text::layout(
+        &format!("{:.0} px", from.distance(to)),
+        size,
+        true,
+        TextAlign::Center,
+    );
+    let center = Point::new((from.x + to.x) * 0.5, (from.y + to.y) * 0.5);
+    let origin = center.offset(-layout.width() / 2.0, -layout.height() / 2.0);
+    (layout, origin, size)
 }
 
 #[derive(Clone, Copy)]
