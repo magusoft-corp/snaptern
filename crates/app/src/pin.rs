@@ -158,6 +158,7 @@ fn close(id: u64) {
 pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     let _ = app;
     if let Ok(w) = PinWindow::new() {
+        crate::settings_window::track_appearance(app, &w);
         let demo = crate::shots::demo_image(900, 600);
         let crop = image::imageops::crop_imm(&demo, 100, 70, 560, 360).to_image();
         w.set_image(crate::imaging::to_slint(&crop));

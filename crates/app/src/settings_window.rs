@@ -788,6 +788,7 @@ fn auto_launch() -> Option<auto_launch::AutoLaunch> {
     auto_launch::AutoLaunchBuilder::new()
         .set_app_name("Snaptern")
         .set_app_path(exe.to_str()?)
+        .set_args(&["--background"])
         .build()
         .ok()
 }

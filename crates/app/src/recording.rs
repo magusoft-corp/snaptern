@@ -203,6 +203,7 @@ pub fn discard() {
 pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     let _ = app;
     if let Ok(w) = RecordingHud::new() {
+        crate::settings_window::track_appearance(app, &w);
         w.set_elapsed("01:27".into());
         w.set_stage_width(320.0);
         w.set_stage_height(80.0);

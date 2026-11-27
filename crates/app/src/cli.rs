@@ -21,6 +21,8 @@ pub enum Command {
     Record,
     Open(PathBuf),
     Settings,
+    /// Start in the menu bar / tray without opening a window (launch at login).
+    Background,
     Screenshots(PathBuf),
 }
 
@@ -45,6 +47,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> anyhow::Result<Command> 
         match arg.as_str() {
             "record" => cmd = Some(Command::Record),
             "settings" => cmd = Some(Command::Settings),
+            "--background" => cmd = Some(Command::Background),
             "capture" => {}
             "open" => {
                 cmd = Some(Command::Open(
@@ -96,6 +99,10 @@ Commands:
   record     Record the screen
   open FILE  Open an image, project or video in the editor
   settings   Open settings
+
+Options:
+  --delay N      Wait N seconds before capturing
+  --background   Start in the menu bar / tray only
 ";
 
 #[cfg(test)]

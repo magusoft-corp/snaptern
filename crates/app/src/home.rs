@@ -522,18 +522,7 @@ fn copy_recent(path: PathBuf) {
 }
 
 fn remove_recent(app: &Rc<App>, path: &Path) {
-    {
-        let mut recent = app.recent.borrow_mut();
-        recent.retain(|p| p != path);
-        let list: Vec<String> = recent.iter().map(|p| p.display().to_string()).collect();
-        let file = snaptern_core::settings::data_dir().join("recent.txt");
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Err(e) = std::fs::write(file, list.join("\n")) {
-            log::warn!("saving recent files failed: {e}");
-        }
-    }
+    app.remove_recent(path);
     let _ = std::fs::remove_file(thumbs_dir().join(cache_name(path)));
     if let Some(home) = HOME.with(|h| h.borrow().clone()) {
         let key = path.to_string_lossy();

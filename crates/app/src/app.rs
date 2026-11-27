@@ -26,15 +26,34 @@ impl App {
         }
     }
 
-    pub fn add_recent(&self, path: PathBuf) {
-        let mut recent = self.recent.borrow_mut();
-        recent.retain(|p| p != &path);
-        recent.insert(0, path);
-        recent.truncate(24);
-        let list: Vec<String> = recent.iter().map(|p| p.display().to_string()).collect();
+    pub fn add_recent(self: &Rc<Self>, path: PathBuf) {
+        {
+            let mut recent = self.recent.borrow_mut();
+            recent.retain(|p| p != &path);
+            recent.insert(0, path);
+            recent.truncate(24);
+        }
+        self.persist_recent();
+    }
+
+    pub fn remove_recent(self: &Rc<Self>, path: &std::path::Path) {
+        self.recent.borrow_mut().retain(|p| p != path);
+        self.persist_recent();
+    }
+
+    fn persist_recent(self: &Rc<Self>) {
+        let list: Vec<String> = self
+            .recent
+            .borrow()
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
         let file = snaptern_core::settings::data_dir().join("recent.txt");
-        let _ = std::fs::create_dir_all(file.parent().unwrap());
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
         let _ = std::fs::write(file, list.join("\n"));
+        crate::home::refresh(self);
     }
 
     /// Runs the initial command, then the event loop until the user quits.
@@ -43,6 +62,12 @@ impl App {
         crate::ipc::listen(self);
         crate::hotkeys::install(self);
         crate::tray::install(self);
+        // Warm up lazily-initialized subsystems once the first window is up.
+        std::thread::spawn(snaptern_capture::warm_up);
+        slint::Timer::single_shot(
+            std::time::Duration::from_millis(400),
+            snaptern_render::warm_up,
+        );
         self.dispatch(command);
         slint::run_event_loop_until_quit()?;
         Ok(())
@@ -56,7 +81,7 @@ impl App {
             Command::Record => crate::capture_flow::start_recording(self),
             Command::Open(path) => self.open_path(&path),
             Command::Settings => crate::settings_window::open(self),
-            Command::Screenshots(_) => {}
+            Command::Background | Command::Screenshots(_) => {}
         }
     }
 
@@ -76,8 +101,14 @@ impl App {
     }
 }
 
-fn is_animated(_path: &std::path::Path) -> bool {
-    false
+fn is_animated(path: &std::path::Path) -> bool {
+    use image::AnimationDecoder;
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file))
+        .map(|d| d.into_frames().take(2).count() > 1)
+        .unwrap_or(false)
 }
 
 fn load_recent() -> Vec<PathBuf> {

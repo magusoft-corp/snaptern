@@ -252,12 +252,7 @@ impl EditorWin {
         w.set_presets(ModelRc::new(VecModel::from(presets)));
         w.set_models_dir(user_models_dir().display().to_string().into());
         w.set_remove_bg_available(snaptern_ml::background_removal_available());
-        let theme = self.app.settings.borrow().theme;
-        match theme {
-            snaptern_core::settings::Theme::Dark => w.invoke_set_dark(true),
-            snaptern_core::settings::Theme::Light => w.invoke_set_dark(false),
-            snaptern_core::settings::Theme::System => {}
-        }
+        crate::settings_window::track_appearance(&self.app, w);
     }
 
     fn install_callbacks(self: &Rc<Self>) {

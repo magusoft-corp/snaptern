@@ -4,6 +4,8 @@ description = "FFmpeg-based video probing, trimming, markup burn-in and export f
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 snaptern-core.workspace = true

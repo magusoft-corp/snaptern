@@ -15,7 +15,10 @@ pub fn run(started: Instant) -> anyhow::Result<()> {
             let weak = weak.clone();
             // Let the app settle into idle before measuring memory.
             slint::Timer::single_shot(std::time::Duration::from_millis(1500), move || {
-                println!("startup_ms={startup:.1} rss_mb={:.1}", rss_mb().unwrap_or(-1.0));
+                println!(
+                    "startup_ms={startup:.1} rss_mb={:.1}",
+                    rss_mb().unwrap_or(-1.0)
+                );
                 if let Some(w) = weak.upgrade() {
                     let _ = w.hide();
                 }
@@ -32,7 +35,13 @@ fn rss_mb() -> Option<f64> {
     #[cfg(target_os = "linux")]
     {
         let status = std::fs::read_to_string("/proc/self/status").ok()?;
-        let kb: f64 = status.lines().find(|l| l.starts_with("VmRSS:"))?.split_whitespace().nth(1)?.parse().ok()?;
+        let kb: f64 = status
+            .lines()
+            .find(|l| l.starts_with("VmRSS:"))?
+            .split_whitespace()
+            .nth(1)?
+            .parse()
+            .ok()?;
         Some(kb / 1024.0)
     }
     #[cfg(not(target_os = "linux"))]

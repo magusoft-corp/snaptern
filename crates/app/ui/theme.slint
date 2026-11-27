@@ -151,18 +151,21 @@ export component PillButton inherits Rectangle {
         padding-right: 11px;
         spacing: 6px;
         alignment: center;
-        if icon.width > 0: Image {
-            source: icon;
-            width: 15px;
-            y: (parent.height - self.height) / 2;
-            colorize: primary ? Theme.on-accent : enabled ? Theme.text : Theme.text-tertiary;
+        if icon.width > 0: VerticalLayout {
+            alignment: center;
+            Image {
+                source: icon;
+                width: 15px;
+                height: 15px;
+                colorize: primary && enabled ? Theme.on-accent : enabled ? Theme.text : Theme.text-tertiary;
+            }
         }
         if text != "": Text {
             text: root.text;
             vertical-alignment: center;
             font-size: Theme.font-body;
             font-weight: primary ? 600 : 500;
-            color: primary ? Theme.on-accent : enabled ? Theme.text : Theme.text-tertiary;
+            color: primary && enabled ? Theme.on-accent : enabled ? Theme.text : Theme.text-tertiary;
         }
     }
 

@@ -216,6 +216,7 @@ impl Session {
         let mut screens = Vec::new();
         for capture in captures {
             let ui = OverlayWindow::new()?;
+            crate::settings_window::track_appearance(app, &ui);
             let info = &capture.info;
             let scale = capture.image.width() as f32 / info.width.max(1) as f32;
             let local: Vec<(Rect, WindowInfo)> = windows
