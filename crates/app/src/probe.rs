@@ -16,8 +16,9 @@ pub fn run(started: Instant) -> anyhow::Result<()> {
             // Let the app settle into idle before measuring memory.
             slint::Timer::single_shot(std::time::Duration::from_millis(1500), move || {
                 println!(
-                    "startup_ms={startup:.1} rss_mb={:.1}",
-                    rss_mb().unwrap_or(-1.0)
+                    "startup_ms={startup:.1} rss_mb={:.1} anon_mb={:.1}",
+                    status_mb("VmRSS:").unwrap_or(-1.0),
+                    status_mb("RssAnon:").unwrap_or(-1.0)
                 );
                 if let Some(w) = weak.upgrade() {
                     let _ = w.hide();
@@ -31,13 +32,15 @@ pub fn run(started: Instant) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn rss_mb() -> Option<f64> {
+/// A memory field from /proc/self/status in MB. `RssAnon` excludes shared libraries such as
+/// Mesa's software GL, which CI runners without a GPU load.
+fn status_mb(field: &str) -> Option<f64> {
     #[cfg(target_os = "linux")]
     {
         let status = std::fs::read_to_string("/proc/self/status").ok()?;
         let kb: f64 = status
             .lines()
-            .find(|l| l.starts_with("VmRSS:"))?
+            .find(|l| l.starts_with(field))?
             .split_whitespace()
             .nth(1)?
             .parse()
@@ -46,6 +49,7 @@ fn rss_mb() -> Option<f64> {
     }
     #[cfg(not(target_os = "linux"))]
     {
+        let _ = field;
         None
     }
 }

@@ -29,6 +29,7 @@ pub struct SpawnOptions {
 pub struct FfmpegProcess {
     child: Child,
     stdin: Option<ChildStdin>,
+    user_stdin: bool,
     stdout: Option<ChildStdout>,
     stderr: Arc<Mutex<VecDeque<String>>>,
     stderr_thread: Option<JoinHandle<()>>,
@@ -53,11 +54,14 @@ impl FfmpegProcess {
         let exe = ffmpeg_path().ok_or(MediaError::FfmpegMissing)?;
         let mut cmd = Command::new(exe);
         cmd.arg("-hide_banner").arg("-nostats");
-        if !opts.pipe_stdin {
+        // A console-less child on Windows can't receive CTRL_BREAK, so stdin is always
+        // piped there and `quit()` sends `q`; callers still only see stdin if they asked.
+        let pipe_stdin = opts.pipe_stdin || cfg!(windows);
+        if !pipe_stdin {
             cmd.arg("-nostdin");
         }
         cmd.args(args);
-        cmd.stdin(if opts.pipe_stdin {
+        cmd.stdin(if pipe_stdin {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -84,6 +88,7 @@ impl FfmpegProcess {
         });
         Ok(FfmpegProcess {
             stdin: child.stdin.take(),
+            user_stdin: opts.pipe_stdin,
             stdout: child.stdout.take(),
             child,
             stderr,
@@ -94,6 +99,9 @@ impl FfmpegProcess {
     }
 
     pub fn stdin(&mut self) -> Option<&mut ChildStdin> {
+        if !self.user_stdin {
+            return None;
+        }
         self.stdin.as_mut()
     }
 

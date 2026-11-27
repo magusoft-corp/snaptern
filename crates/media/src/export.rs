@@ -1,6 +1,6 @@
 //! Export: stream-copied trims, or one ffmpeg filter graph for cuts, markups, resizing and format changes.
 
-use crate::encoders::{H264Encoder, h264_encoder, has_encoder};
+use crate::encoders::{H264Encoder, h264_encoder, has_encoder, webm_codec_args, webm_encoder};
 use crate::process::{FfmpegProcess, SpawnOptions};
 use crate::{MediaError, MediaInfo, OverlayFn, ProgressFn, probe};
 use image::RgbaImage;
@@ -42,7 +42,7 @@ pub fn export_method(
         ExportMethod::Reencode {
             encoder: match options.format {
                 VideoFormat::Mp4 => h264_encoder().name,
-                VideoFormat::Webm => "libvpx-vp9",
+                VideoFormat::Webm => webm_encoder(),
                 VideoFormat::Gif => "gif",
             },
         }
@@ -542,25 +542,8 @@ impl Job<'_> {
                 a.extend([s("-movflags"), s("+faststart"), s("-f"), s("mp4")]);
             }
             None => {
-                a.extend(
-                    [
-                        "-c:v",
-                        "libvpx-vp9",
-                        "-b:v",
-                        "0",
-                        "-crf",
-                        "32",
-                        "-row-mt",
-                        "1",
-                        "-deadline",
-                        "realtime",
-                        "-cpu-used",
-                        "8",
-                        "-pix_fmt",
-                        "yuv420p",
-                    ]
-                    .map(String::from),
-                );
+                a.extend(webm_codec_args());
+                a.extend([s("-pix_fmt"), s("yuv420p")]);
                 if self.with_audio() {
                     if has_encoder("libopus") {
                         a.extend([s("-c:a"), s("libopus"), s("-b:a"), s("128k")]);

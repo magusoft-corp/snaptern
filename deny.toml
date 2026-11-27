@@ -17,8 +17,8 @@ ignore = [
 
 [bans]
 multiple-versions = "allow"
-# Path dependencies count as wildcards until every crate sets publish = false.
-wildcards = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
 allow-wildcard-paths = true
 
 [licenses]

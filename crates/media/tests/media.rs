@@ -353,7 +353,15 @@ fn webm_gif_and_mute() {
     let o = probe(&webm).unwrap();
     assert_eq!(
         (o.video_codec.as_str(), o.width, o.height),
-        ("vp9", 640, 360)
+        (
+            if snaptern_media::webm_encoder() == "libvpx-vp9" {
+                "vp9"
+            } else {
+                "av1"
+            },
+            640,
+            360
+        )
     );
     assert_eq!(o.audio_codec.as_deref(), Some("opus"));
     assert!((o.duration - 1.5).abs() < 0.1);
@@ -408,7 +416,8 @@ fn webm_gif_and_mute() {
 
 #[test]
 fn webm_trim_copies_only_from_keyframes() {
-    if !have_ffmpeg() {
+    // The source clip is VP9; builds without libvpx (e.g. Windows ARM64) export AV1 instead.
+    if !have_ffmpeg() || snaptern_media::webm_encoder() != "libvpx-vp9" {
         return;
     }
     let dir = tempfile::tempdir().unwrap();

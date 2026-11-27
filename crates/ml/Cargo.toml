@@ -4,6 +4,7 @@ description = "Offline OCR, QR decoding and background removal for Snaptern"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 repository.workspace = true
 rust-version.workspace = true
 

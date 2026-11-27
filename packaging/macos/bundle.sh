@@ -15,7 +15,7 @@ macos=$contents/MacOS
 resources=$contents/Resources
 
 mkdir -p "$macos" "$resources"
-install -m 755 "$payload/snaptern" "$payload/ffmpeg" "$payload/ffprobe" \
+install -m 755 "$payload/snaptern" "$payload/ffmpeg" \
     "$payload/libonnxruntime.dylib" "$macos/"
 install -m 644 "$payload/LICENSE" "$payload/THIRD_PARTY_LICENSES" "$resources/"
 cp -R "$payload/models" "$payload/licenses" "$resources/"

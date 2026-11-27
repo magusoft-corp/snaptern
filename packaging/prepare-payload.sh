@@ -23,6 +23,8 @@ test -s "$notices"
 
 mkdir -p "$payload"
 cp -R "$runtime/." "$payload/"
+# ffprobe is optional (the media crate falls back to ffmpeg) and as large as ffmpeg itself.
+rm -f "$payload/ffprobe" "$payload/ffprobe.exe"
 install -m 755 "$binary" "$payload/$(basename "$binary")"
 install -m 644 "$repo/LICENSE" "$payload/LICENSE"
 install -m 644 "$notices" "$payload/THIRD_PARTY_LICENSES"

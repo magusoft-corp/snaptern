@@ -193,3 +193,45 @@ pub fn h264_encoder() -> H264Encoder {
             .unwrap_or(H264Encoder::SOFTWARE)
     })
 }
+
+/// WebM video encoder: VP9 when the bundled ffmpeg has libvpx, else AV1 (SVT-AV1 / libaom).
+pub fn webm_encoder() -> &'static str {
+    ["libvpx-vp9", "libsvtav1", "libaom-av1"]
+        .into_iter()
+        .find(|e| has_encoder(e))
+        .unwrap_or("libvpx-vp9")
+}
+
+/// Codec arguments for [`webm_encoder`], tuned for speed.
+pub fn webm_codec_args() -> Vec<String> {
+    let args: &[&str] = match webm_encoder() {
+        "libsvtav1" => &["-c:v", "libsvtav1", "-preset", "10", "-crf", "38"],
+        "libaom-av1" => &[
+            "-c:v",
+            "libaom-av1",
+            "-cpu-used",
+            "8",
+            "-row-mt",
+            "1",
+            "-crf",
+            "38",
+            "-b:v",
+            "0",
+        ],
+        _ => &[
+            "-c:v",
+            "libvpx-vp9",
+            "-b:v",
+            "0",
+            "-crf",
+            "32",
+            "-row-mt",
+            "1",
+            "-deadline",
+            "realtime",
+            "-cpu-used",
+            "8",
+        ],
+    };
+    args.iter().map(|s| s.to_string()).collect()
+}

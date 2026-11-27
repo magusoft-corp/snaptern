@@ -4,6 +4,7 @@ description = "Document model, undo/redo, project files and settings for Snapter
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 repository.workspace = true
 rust-version.workspace = true
 
