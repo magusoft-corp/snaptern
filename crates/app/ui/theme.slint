@@ -52,6 +52,11 @@ export global Theme {
     out property <length> font-title: 22px;
     out property <length> font-large-title: 28px;
 
+    // More system colors (yellow is the QuickTime trim-handle color).
+    out property <color> yellow: dark ? #ffd60a : #ffcc00;
+    out property <color> purple: dark ? #bf5af2 : #af52de;
+    out property <color> gray: dark ? #98989d : #8e8e93;
+
     // Appearance override from Settings (0 = follow system, 1 = light, 2 = dark).
     // Called from Rust for every open window, see `settings_window::track_appearance`.
     public function set-appearance(mode: int) {
@@ -333,5 +338,51 @@ export component Toast inherits Rectangle {
         color: #ffffff;
         font-size: Theme.font-body;
         font-weight: 500;
+    }
+}
+
+// Modal sheet (macOS style): dims the window and shows a panel attached under the toolbar.
+// Place it last in the window so it covers everything; size the panel with `sheet-width`.
+export component Sheet inherits Rectangle {
+    in property <bool> open;
+    in property <length> sheet-width: 420px;
+    in property <length> top: 44px;
+    callback dismissed();
+
+    visible: open || panel.opacity > 0;
+    background: transparent;
+
+    Rectangle {
+        background: Theme.overlay-dim;
+        opacity: root.open ? 0.75 : 0;
+        animate opacity { duration: 160ms; }
+    }
+
+    // Swallow clicks and scrolling behind the sheet.
+    TouchArea {
+        clicked => { root.dismissed(); }
+        scroll-event(event) => { accept }
+    }
+
+    panel := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.open ? root.top : root.top - 14px;
+        width: min(root.sheet-width, parent.width - 32px);
+        height: min(content.preferred-height, parent.height - root.top - 24px);
+        opacity: root.open ? 1 : 0;
+        animate y { duration: 180ms; easing: ease-out; }
+        animate opacity { duration: 140ms; }
+        border-radius: Theme.radius-large;
+        background: Theme.dark ? #2c2c2e : #f6f6f6;
+        border-width: 0.5px;
+        border-color: Theme.border;
+        drop-shadow-blur: 40px;
+        drop-shadow-color: #00000066;
+        drop-shadow-offset-y: 12px;
+        TouchArea { }
+
+        content := VerticalLayout {
+            @children
+        }
     }
 }

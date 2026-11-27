@@ -242,7 +242,7 @@ component LinkButton inherits Rectangle {
 
 export component HomeWindow inherits Window {
     title: "Snaptern";
-    icon: @image-url("icons/aperture.svg");
+    icon: @image-url("../../../assets/icons/snaptern-64.png");
     background: Theme.window-bg;
     default-font-family: Theme.font-family;
     preferred-width: 720px;
@@ -320,17 +320,10 @@ export component HomeWindow inherits Window {
                     spacing: 10px;
                     VerticalLayout {
                         alignment: center;
-                        Rectangle {
-                            width: 28px;
-                            height: 28px;
-                            border-radius: 7px;
-                            background: @linear-gradient(180deg, Theme.accent.brighter(0.25) 0%, Theme.accent 100%);
-                            Image {
-                                source: @image-url("icons/aperture.svg");
-                                width: 18px;
-                                height: 18px;
-                                colorize: #ffffff;
-                            }
+                        Image {
+                            source: @image-url("../../../assets/icons/snaptern-64.png");
+                            width: 30px;
+                            height: 30px;
                         }
                     }
 

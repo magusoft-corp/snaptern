@@ -1,13 +1,838 @@
 //! Settings window. Owner: home-settings-video agent.
 use crate::app::App;
-use slint::ComponentHandle;
-use snaptern_core::settings::Theme as AppTheme;
-use std::cell::RefCell;
-use std::path::Path;
+use crate::{LicenseRow, OcrLanguage, SettingsWindow, ShortcutRow};
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use snaptern_core::settings::{
+    AfterCapture, Hotkeys, ImageFormat, Settings, Theme as AppTheme, data_dir,
+};
+use snaptern_core::template::{self, TemplateContext};
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
+const REPOSITORY_URL: &str = "https://github.com/magusoft-corp/snaptern";
+const DELAYS: [u32; 4] = [0, 3, 5, 10];
+
+/// (settings id, title, model file stem) of the OCR language packs.
+const OCR_LANGUAGES: [(&str, &str, &str, &str); 4] = [
+    (
+        "en",
+        "English",
+        "Small and fast model for English",
+        "english",
+    ),
+    (
+        "latin",
+        "Latin / European",
+        "Western and Central European languages",
+        "latin",
+    ),
+    (
+        "zh",
+        "Chinese & Japanese",
+        "Simplified and Traditional Chinese, Japanese",
+        "chinese",
+    ),
+    ("ko", "Korean", "Hangul", "korean"),
+];
+
+const SHORTCUT_TITLES: [&str; 7] = [
+    "Capture area",
+    "Capture full screen",
+    "Capture window",
+    "Capture last area again",
+    "Record screen",
+    "Copy text from screen",
+    "Pick a color",
+];
+
+const LICENSES: [(&str, &str); 16] = [
+    ("Slint", "GPL-3.0"),
+    ("FFmpeg", "LGPL-2.1 / GPL"),
+    ("ONNX Runtime", "MIT"),
+    ("PaddleOCR PP-OCRv5 models", "Apache-2.0"),
+    ("U²-Net", "Apache-2.0"),
+    ("Inter typeface", "OFL-1.1"),
+    ("Lucide icons", "ISC"),
+    ("vello_cpu, kurbo, parley", "Apache-2.0 / MIT"),
+    ("image", "MIT / Apache-2.0"),
+    ("ort", "MIT / Apache-2.0"),
+    ("winit", "Apache-2.0"),
+    ("rqrr", "MIT / Apache-2.0, ISC"),
+    ("arboard, global-hotkey, tray-icon", "MIT / Apache-2.0"),
+    ("rfd, open, auto-launch, zip", "MIT"),
+    ("chrono, serde", "MIT / Apache-2.0"),
+    ("interprocess", "0BSD / Apache-2.0"),
+];
+
+struct SettingsUi {
+    window: SettingsWindow,
+    shortcuts: Rc<VecModel<ShortcutRow>>,
+    languages: Rc<VecModel<OcrLanguage>>,
+    /// Index of the shortcut being recorded.
+    recording: Cell<Option<usize>>,
+    modifiers: Cell<Mods>,
+    save_timer: slint::Timer,
+}
+
+thread_local! {
+    static SETTINGS: RefCell<Option<Rc<SettingsUi>>> = const { RefCell::new(None) };
+}
+
+/// Shows the settings window; a second call brings the existing window to the front.
 pub fn open(app: &Rc<App>) {
-    let _ = app;
+    let ui = SETTINGS.with(|s| s.borrow().clone()).unwrap_or_else(|| {
+        let ui = new_window(app, true);
+        connect(app, &ui);
+        SETTINGS.with(|s| *s.borrow_mut() = Some(ui.clone()));
+        ui
+    });
+    let _ = ui.window.show();
+    ui.window.window().with_winit_window(|w| {
+        w.set_minimized(false);
+        w.focus_window();
+    });
+}
+
+fn new_window(app: &Rc<App>, live: bool) -> Rc<SettingsUi> {
+    let window = SettingsWindow::new().expect("settings window");
+    track_appearance(app, &window);
+    let ui = Rc::new(SettingsUi {
+        window,
+        shortcuts: Rc::new(VecModel::default()),
+        languages: Rc::new(VecModel::default()),
+        recording: Cell::new(None),
+        modifiers: Cell::new(Mods::default()),
+        save_timer: slint::Timer::default(),
+    });
+    populate(app, &ui, live);
+    ui
+}
+
+/// Copies the settings into the window. `live` also asks the OS for the login-item state.
+fn populate(app: &Rc<App>, ui: &SettingsUi, live: bool) {
+    let w = &ui.window;
+    let s = app.settings.borrow();
+
+    w.set_appearance(match s.theme {
+        AppTheme::System => 0,
+        AppTheme::Light => 1,
+        AppTheme::Dark => 2,
+    });
+    let at_login = if live {
+        auto_launch()
+            .and_then(|a| a.is_enabled().ok())
+            .unwrap_or(s.launch_at_login)
+    } else {
+        s.launch_at_login
+    };
+    w.set_launch_at_login(at_login);
+    w.set_after_capture(match s.after_capture {
+        AfterCapture::OpenEditor => 0,
+        AfterCapture::QuickMarkup => 1,
+        AfterCapture::CopyOnly => 2,
+        AfterCapture::SaveOnly => 3,
+    });
+    w.set_auto_copy(s.auto_copy);
+    w.set_auto_save(s.auto_save);
+    w.set_save_dir(display_path(&s.save_dir).into());
+    w.set_reveal_label(reveal_label().into());
+    w.set_filename_template(s.filename_template.as_str().into());
+    w.set_filename_preview(filename_preview(&s).into());
+    let tokens: Vec<SharedString> = template::TOKENS.iter().map(|t| (*t).into()).collect();
+    w.set_template_tokens(ModelRc::from(tokens.as_slice()));
+    w.set_image_format(match s.image_format {
+        ImageFormat::Png => 0,
+        ImageFormat::Jpeg => 1,
+        ImageFormat::Webp => 2,
+    });
+    w.set_jpeg_quality(f32::from(s.jpeg_quality));
+
+    w.set_delay_index(
+        DELAYS
+            .iter()
+            .position(|d| *d >= s.delay_seconds)
+            .unwrap_or(3) as i32,
+    );
+    w.set_show_cursor(s.show_cursor);
+    w.set_window_shadow(s.window_shadow);
+    w.set_remember_area(s.remember_last_area);
+    w.set_pixel_mode(i32::from(s.use_physical_pixels));
+
+    ui.shortcuts.set_vec(shortcut_rows(&s.hotkeys));
+    w.set_shortcuts(ModelRc::from(ui.shortcuts.clone()));
+    w.set_wayland(snaptern_capture::is_wayland());
+    let commands: Vec<SharedString> = [
+        "snaptern area",
+        "snaptern screen",
+        "snaptern window",
+        "snaptern repeat",
+        "snaptern record",
+        "snaptern ocr",
+        "snaptern color",
+    ]
+    .iter()
+    .map(|c| (*c).into())
+    .collect();
+    w.set_wayland_commands(ModelRc::from(commands.as_slice()));
+
+    w.set_record_fps_index(i32::from(s.record_fps >= 60));
+    w.set_record_microphone(s.record_microphone);
+    let system_audio = system_audio_support();
+    w.set_system_audio_supported(system_audio.is_ok());
+    w.set_system_audio_note(system_audio.err().unwrap_or_default().into());
+    w.set_record_system_audio(s.record_system_audio && system_audio.is_ok());
+    w.set_record_show_clicks(s.record_show_clicks);
+
+    ui.languages.set_vec(language_rows(&s.ocr_languages));
+    w.set_ocr_languages(ModelRc::from(ui.languages.clone()));
+    w.set_ocr_join_lines(s.ocr_join_lines);
+    w.set_models_dir(display_path(&models_dir()).into());
+    w.set_ocr_ready(snaptern_ml::ocr_available());
+    w.set_background_model_installed(snaptern_ml::background_removal_available());
+    w.set_background_model_name(background_model_name().into());
+
+    w.set_version(env!("CARGO_PKG_VERSION").into());
+    let licenses: Vec<LicenseRow> = LICENSES
+        .iter()
+        .map(|(name, license)| LicenseRow {
+            name: (*name).into(),
+            license: (*license).into(),
+        })
+        .collect();
+    w.set_licenses(ModelRc::from(licenses.as_slice()));
+}
+
+fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
+    let w = &ui.window;
+
+    w.on_set_bool({
+        let app = app.clone();
+        let weak = Rc::downgrade(ui);
+        move |key, value| {
+            let Some(ui) = weak.upgrade() else { return };
+            {
+                let mut s = app.settings.borrow_mut();
+                match key.as_str() {
+                    "launch-at-login" => s.launch_at_login = value,
+                    "auto-copy" => s.auto_copy = value,
+                    "auto-save" => s.auto_save = value,
+                    "show-cursor" => s.show_cursor = value,
+                    "window-shadow" => s.window_shadow = value,
+                    "remember-area" => s.remember_last_area = value,
+                    "record-microphone" => s.record_microphone = value,
+                    "record-system-audio" => s.record_system_audio = value,
+                    "record-show-clicks" => s.record_show_clicks = value,
+                    "ocr-join-lines" => s.ocr_join_lines = value,
+                    other => log::warn!("unknown setting {other}"),
+                }
+            }
+            if key == "launch-at-login" && !set_launch_at_login(value) {
+                // The OS refused: show the real state again.
+                app.settings.borrow_mut().launch_at_login = !value;
+                ui.window.set_launch_at_login(!value);
+            }
+            app.save_settings();
+        }
+    });
+
+    w.on_set_int({
+        let app = app.clone();
+        let weak = Rc::downgrade(ui);
+        move |key, value| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut later = false;
+            {
+                let mut s = app.settings.borrow_mut();
+                match key.as_str() {
+                    "appearance" => {
+                        s.theme = match value {
+                            1 => AppTheme::Light,
+                            2 => AppTheme::Dark,
+                            _ => AppTheme::System,
+                        }
+                    }
+                    "after-capture" => {
+                        s.after_capture = match value {
+                            1 => AfterCapture::QuickMarkup,
+                            2 => AfterCapture::CopyOnly,
+                            3 => AfterCapture::SaveOnly,
+                            _ => AfterCapture::OpenEditor,
+                        }
+                    }
+                    "image-format" => {
+                        s.image_format = match value {
+                            1 => ImageFormat::Jpeg,
+                            2 => ImageFormat::Webp,
+                            _ => ImageFormat::Png,
+                        }
+                    }
+                    "jpeg-quality" => {
+                        s.jpeg_quality = value.clamp(1, 100) as u8;
+                        later = true;
+                    }
+                    "delay-index" => s.delay_seconds = DELAYS[value.clamp(0, 3) as usize],
+                    "pixel-mode" => s.use_physical_pixels = value == 1,
+                    "record-fps-index" => s.record_fps = if value == 1 { 60 } else { 30 },
+                    other => log::warn!("unknown setting {other}"),
+                }
+            }
+            match key.as_str() {
+                "appearance" => apply_appearance(app.settings.borrow().theme),
+                "image-format" => ui
+                    .window
+                    .set_filename_preview(filename_preview(&app.settings.borrow()).into()),
+                _ => {}
+            }
+            if later {
+                save_soon(&app, &ui);
+            } else {
+                app.save_settings();
+            }
+        }
+    });
+
+    w.on_set_text({
+        let app = app.clone();
+        let weak = Rc::downgrade(ui);
+        move |key, value| {
+            let Some(ui) = weak.upgrade() else { return };
+            if key == "filename-template" {
+                app.settings.borrow_mut().filename_template = value.to_string();
+                ui.window
+                    .set_filename_preview(filename_preview(&app.settings.borrow()).into());
+                save_soon(&app, &ui);
+            }
+        }
+    });
+
+    w.on_insert_token({
+        let app = app.clone();
+        let weak = Rc::downgrade(ui);
+        move |token, cursor| {
+            let Some(ui) = weak.upgrade() else {
+                return cursor;
+            };
+            let current = ui.window.get_filename_template().to_string();
+            let (text, caret) = insert_at(&current, cursor.max(0) as usize, &token);
+            ui.window.set_filename_template(text.as_str().into());
+            app.settings.borrow_mut().filename_template = text;
+            ui.window
+                .set_filename_preview(filename_preview(&app.settings.borrow()).into());
+            save_soon(&app, &ui);
+            caret as i32
+        }
+    });
+
+    w.on_choose_save_dir({
+        let app = app.clone();
+        let weak = Rc::downgrade(ui);
+        move || {
+            let app = app.clone();
+            let weak = weak.clone();
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_title("Choose the save folder")
+                .set_directory(existing_ancestor(&app.settings.borrow().save_dir));
+            let _ = slint::spawn_local(async move {
+                let Some(folder) = dialog.pick_folder().await else {
+                    return;
+                };
+                app.settings.borrow_mut().save_dir = folder.path().to_path_buf();
+                app.save_settings();
+                if let Some(ui) = weak.upgrade() {
+                    ui.window.set_save_dir(display_path(folder.path()).into());
+                }
+            });
+        }
+    });
+
+    w.on_reveal_save_dir({
+        let app = app.clone();
+        move || {
+            let dir = app.settings.borrow().save_dir.clone();
+            let _ = std::fs::create_dir_all(&dir);
+            reveal_in_folder(&dir);
+        }
+    });
+
+    w.on_record_shortcut({
+        let weak = Rc::downgrade(ui);
+        move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            let index = index.max(0) as usize;
+            // Clicking the field that is recording cancels it.
+            let next = (ui.recording.get() != Some(index)).then_some(index);
+            set_recording(&ui, next);
+            ui.window.set_shortcut_error_index(-1);
+        }
+    });
+
+    w.on_clear_shortcut({
+        let app = app.clone();
+        let weak = Rc::downgrade(ui);
+        move |index| {
+            if let Some(ui) = weak.upgrade() {
+                store_shortcut(&app, &ui, index.max(0) as usize, String::new());
+            }
+        }
+    });
+
+    w.on_restore_default_shortcuts({
+        let app = app.clone();
+        let weak = Rc::downgrade(ui);
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            app.settings.borrow_mut().hotkeys = Hotkeys::default();
+            app.save_settings();
+            crate::hotkeys::reload(&app);
+            set_recording(&ui, None);
+            ui.window.set_shortcut_error_index(-1);
+            ui.shortcuts
+                .set_vec(shortcut_rows(&app.settings.borrow().hotkeys));
+        }
+    });
+
+    w.on_toggle_language({
+        let app = app.clone();
+        let weak = Rc::downgrade(ui);
+        move |id, enabled| {
+            let Some(ui) = weak.upgrade() else { return };
+            {
+                let mut s = app.settings.borrow_mut();
+                s.ocr_languages.retain(|l| l != id.as_str());
+                if enabled {
+                    s.ocr_languages.push(id.to_string());
+                }
+                if s.ocr_languages.is_empty() {
+                    // At least one language stays on.
+                    s.ocr_languages.push(id.to_string());
+                }
+            }
+            app.save_settings();
+            ui.languages
+                .set_vec(language_rows(&app.settings.borrow().ocr_languages));
+        }
+    });
+
+    w.on_open_models_dir(|| {
+        let dir = models_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = open::that_detached(dir);
+    });
+
+    w.on_open_link(|id| match id.as_str() {
+        "licenses" => open_license_texts(),
+        // The project site lives in the repository until there is a separate website.
+        "website" => open_url(&format!("{REPOSITORY_URL}#readme")),
+        _ => open_url(REPOSITORY_URL),
+    });
+
+    w.on_close_requested({
+        let app = app.clone();
+        let weak = w.as_weak();
+        move || {
+            if let Some(window) = weak.upgrade() {
+                let _ = window.hide();
+            }
+            close(&app);
+        }
+    });
+    w.window().on_close_requested({
+        let app = app.clone();
+        move || {
+            close(&app);
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+
+    // Shortcuts are recorded from physical keys, so they don't depend on the keyboard
+    // layout or on what Shift does to a key.
+    w.window().on_winit_window_event({
+        let app = app.clone();
+        let weak = Rc::downgrade(ui);
+        move |_, event| {
+            use winit::event::{ElementState, WindowEvent};
+            let Some(ui) = weak.upgrade() else {
+                return EventResult::Propagate;
+            };
+            match event {
+                WindowEvent::ModifiersChanged(modifiers) => {
+                    let state = modifiers.state();
+                    ui.modifiers.set(Mods {
+                        ctrl: state.control_key(),
+                        alt: state.alt_key(),
+                        shift: state.shift_key(),
+                        logo: state.super_key(),
+                    });
+                }
+                WindowEvent::Focused(false) => set_recording(&ui, None),
+                WindowEvent::KeyboardInput { event: key, .. } if ui.recording.get().is_some() => {
+                    if key.state == ElementState::Pressed
+                        && !key.repeat
+                        && let winit::keyboard::PhysicalKey::Code(code) = key.physical_key
+                    {
+                        key_recorded(&app, &ui, &format!("{code:?}"));
+                    }
+                    return EventResult::PreventDefault;
+                }
+                _ => {}
+            }
+            EventResult::Propagate
+        }
+    });
+}
+
+fn close(app: &Rc<App>) {
+    // Flush a pending debounced save, then free the window after this event.
+    app.save_settings();
+    slint::Timer::single_shot(Duration::ZERO, || {
+        SETTINGS.with(|s| s.borrow_mut().take());
+    });
+}
+
+/// Saves shortly after the last change (for sliders and text typed key by key).
+fn save_soon(app: &Rc<App>, ui: &SettingsUi) {
+    let app = app.clone();
+    ui.save_timer.start(
+        slint::TimerMode::SingleShot,
+        Duration::from_millis(250),
+        move || app.save_settings(),
+    );
+}
+
+fn set_recording(ui: &SettingsUi, index: Option<usize>) {
+    ui.recording.set(index);
+    ui.window
+        .set_recording_index(index.map_or(-1, |i| i as i32));
+}
+
+fn key_recorded(app: &Rc<App>, ui: &SettingsUi, code: &str) {
+    let Some(index) = ui.recording.get() else {
+        return;
+    };
+    let mods = ui.modifiers.get();
+    if is_modifier_code(code) {
+        return;
+    }
+    if !mods.any() {
+        match code {
+            "Escape" => return set_recording(ui, None),
+            "Backspace" | "Delete" => return store_shortcut(app, ui, index, String::new()),
+            _ => {}
+        }
+    }
+    let result = accelerator(mods, code, cfg!(target_os = "macos")).and_then(|accelerator| {
+        let hotkeys = app.settings.borrow().hotkeys.clone();
+        match (0..SHORTCUT_TITLES.len())
+            .find(|i| *i != index && hotkey(&hotkeys, *i).eq_ignore_ascii_case(&accelerator))
+        {
+            Some(other) => Err(format!("Already used by “{}”.", SHORTCUT_TITLES[other])),
+            None => Ok(accelerator),
+        }
+    });
+    match result {
+        Ok(accelerator) => store_shortcut(app, ui, index, accelerator),
+        Err(message) => {
+            ui.window.set_shortcut_error(message.into());
+            ui.window.set_shortcut_error_index(index as i32);
+        }
+    }
+}
+
+fn store_shortcut(app: &Rc<App>, ui: &SettingsUi, index: usize, accelerator: String) {
+    if index >= SHORTCUT_TITLES.len() {
+        return;
+    }
+    *hotkey_mut(&mut app.settings.borrow_mut().hotkeys, index) = accelerator;
+    app.save_settings();
+    crate::hotkeys::reload(app);
+    set_recording(ui, None);
+    ui.window.set_shortcut_error_index(-1);
+    ui.shortcuts
+        .set_vec(shortcut_rows(&app.settings.borrow().hotkeys));
+}
+
+fn hotkey(h: &Hotkeys, index: usize) -> &str {
+    match index {
+        0 => &h.capture_area,
+        1 => &h.capture_screen,
+        2 => &h.capture_window,
+        3 => &h.repeat_area,
+        4 => &h.record_screen,
+        5 => &h.ocr_area,
+        _ => &h.color_picker,
+    }
+}
+
+fn hotkey_mut(h: &mut Hotkeys, index: usize) -> &mut String {
+    match index {
+        0 => &mut h.capture_area,
+        1 => &mut h.capture_screen,
+        2 => &mut h.capture_window,
+        3 => &mut h.repeat_area,
+        4 => &mut h.record_screen,
+        5 => &mut h.ocr_area,
+        _ => &mut h.color_picker,
+    }
+}
+
+fn shortcut_rows(hotkeys: &Hotkeys) -> Vec<ShortcutRow> {
+    SHORTCUT_TITLES
+        .iter()
+        .enumerate()
+        .map(|(i, title)| {
+            let keys: Vec<SharedString> = shortcut_keys(hotkey(hotkeys, i))
+                .into_iter()
+                .map(SharedString::from)
+                .collect();
+            ShortcutRow {
+                id: i.to_string().into(),
+                title: (*title).into(),
+                keys: ModelRc::from(keys.as_slice()),
+            }
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Mods {
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    /// ⌘ on macOS, the Windows / Super key elsewhere.
+    logo: bool,
+}
+
+impl Mods {
+    fn any(self) -> bool {
+        self.ctrl || self.alt || self.shift || self.logo
+    }
+}
+
+fn is_modifier_code(code: &str) -> bool {
+    matches!(
+        code,
+        "ControlLeft"
+            | "ControlRight"
+            | "ShiftLeft"
+            | "ShiftRight"
+            | "AltLeft"
+            | "AltRight"
+            | "SuperLeft"
+            | "SuperRight"
+            | "Meta"
+            | "Hyper"
+            | "Fn"
+            | "FnLock"
+            | "CapsLock"
+            | "NumLock"
+            | "ScrollLock"
+    )
+}
+
+/// Builds an accelerator such as `CmdOrCtrl+Shift+4` from the held modifiers and a W3C
+/// key code name (`Digit4`, `KeyC`, `F5`, `ArrowUp`…). Global shortcuts need Ctrl, Alt or
+/// the logo key so they can't swallow ordinary typing; function keys work on their own.
+fn accelerator(mods: Mods, code: &str, mac: bool) -> Result<String, String> {
+    let standalone = code == "PrintScreen"
+        || code
+            .strip_prefix('F')
+            .is_some_and(|n| n.parse::<u8>().is_ok());
+    if !(mods.ctrl || mods.alt || mods.logo || standalone) {
+        return Err(if mac {
+            "Include ⌘, ⌃ or ⌥ in the shortcut.".into()
+        } else {
+            "Include Ctrl, Alt or Super in the shortcut.".into()
+        });
+    }
+    let key = code
+        .strip_prefix("Key")
+        .or_else(|| code.strip_prefix("Digit"))
+        .filter(|rest| rest.len() == 1)
+        .unwrap_or(code);
+    let (primary, secondary) = if mac {
+        (mods.logo, mods.ctrl)
+    } else {
+        (mods.ctrl, mods.logo)
+    };
+    let mut parts = Vec::new();
+    if primary {
+        parts.push("CmdOrCtrl");
+    }
+    if mac && secondary {
+        parts.push("Ctrl");
+    }
+    if mods.alt {
+        parts.push("Alt");
+    }
+    if mods.shift {
+        parts.push("Shift");
+    }
+    if !mac && secondary {
+        parts.push("Super");
+    }
+    parts.push(key);
+    Ok(parts.join("+"))
+}
+
+/// Inserts `token` at byte offset `cursor` (clamped to a character boundary); returns the
+/// new text and the caret position after the token.
+fn insert_at(text: &str, cursor: usize, token: &str) -> (String, usize) {
+    let mut at = cursor.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let mut out = String::with_capacity(text.len() + token.len());
+    out.push_str(&text[..at]);
+    out.push_str(token);
+    out.push_str(&text[at..]);
+    (out, at + token.len())
+}
+
+fn filename_preview(s: &Settings) -> String {
+    let name = template::render(
+        &s.filename_template,
+        &TemplateContext {
+            now: chrono::Local::now(),
+            counter: s.counter + 1,
+            kind: "Screenshot",
+            width: 1920,
+            height: 1080,
+        },
+    );
+    format!("{name}.{}", s.image_format.extension())
+}
+
+/// Path for display: the home folder is shortened to `~`.
+fn display_path(path: &Path) -> String {
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+        && let Ok(rest) = path.strip_prefix(&home)
+    {
+        return if rest.as_os_str().is_empty() {
+            "~".into()
+        } else {
+            format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display())
+        };
+    }
+    path.display().to_string()
+}
+
+fn existing_ancestor(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find(|p| p.is_dir())
+        .unwrap_or(Path::new("."))
+        .to_path_buf()
+}
+
+fn models_dir() -> PathBuf {
+    data_dir().join("models")
+}
+
+fn model_installed(file: &str) -> bool {
+    snaptern_ml::model_dirs()
+        .iter()
+        .any(|dir| dir.join(file).is_file())
+}
+
+fn language_rows(enabled: &[String]) -> Vec<OcrLanguage> {
+    let detector = model_installed("det.onnx");
+    OCR_LANGUAGES
+        .iter()
+        .map(|(id, title, detail, model)| OcrLanguage {
+            id: (*id).into(),
+            title: (*title).into(),
+            detail: (*detail).into(),
+            enabled: enabled.iter().any(|l| l == id),
+            installed: detector
+                && model_installed(&format!("{model}.onnx"))
+                && model_installed(&format!("{model}.txt")),
+        })
+        .collect()
+}
+
+fn background_model_name() -> &'static str {
+    if model_installed("birefnet-lite.onnx") {
+        "BiRefNet Lite — high quality"
+    } else if model_installed("u2netp.onnx") {
+        "U²-Netp — small and fast"
+    } else {
+        "Add u2netp.onnx or birefnet-lite.onnx to the models folder."
+    }
+}
+
+/// Whether the recorder can capture what the computer plays, or why not.
+fn system_audio_support() -> Result<(), &'static str> {
+    if cfg!(target_os = "linux") {
+        Ok(())
+    } else if cfg!(target_os = "macos") {
+        Err("Not available on macOS yet — record the microphone instead.")
+    } else {
+        Err("Not available on Windows yet — record the microphone instead.")
+    }
+}
+
+fn auto_launch() -> Option<auto_launch::AutoLaunch> {
+    // Inside an AppImage the executable path is a temporary mount; use the image itself.
+    let exe = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())?;
+    auto_launch::AutoLaunchBuilder::new()
+        .set_app_name("Snaptern")
+        .set_app_path(exe.to_str()?)
+        .build()
+        .ok()
+}
+
+/// Registers or removes the login item; `false` when the OS refused.
+fn set_launch_at_login(enabled: bool) -> bool {
+    let Some(auto) = auto_launch() else {
+        return false;
+    };
+    let result = if enabled {
+        auto.enable()
+    } else {
+        auto.disable()
+    };
+    if let Err(e) = &result {
+        log::warn!("changing the login item failed: {e}");
+    }
+    result.is_ok() || auto.is_enabled().is_ok_and(|on| on == enabled)
+}
+
+fn open_url(url: &str) {
+    if let Err(e) = open::that_detached(url) {
+        log::warn!("opening {url} failed: {e}");
+    }
+}
+
+/// Opens the bundled license texts, or the repository when running from a source build.
+fn open_license_texts() {
+    let bundled = std::env::current_exe().ok().and_then(|exe| {
+        let dir = exe.parent()?.to_path_buf();
+        [
+            dir.join("THIRD_PARTY_LICENSES"),
+            dir.join("../Resources/THIRD_PARTY_LICENSES"),
+            dir.join("../share/doc/snaptern/THIRD_PARTY_LICENSES"),
+            dir.join("../lib/snaptern/THIRD_PARTY_LICENSES"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+    });
+    match bundled {
+        Some(file) => {
+            // The bundled file has no extension; a .txt copy opens in any text viewer.
+            let copy = std::env::temp_dir().join("Snaptern third-party licenses.txt");
+            let target = if std::fs::copy(&file, &copy).is_ok() {
+                copy
+            } else {
+                file
+            };
+            let _ = open::that_detached(target);
+        }
+        None => open_url(REPOSITORY_URL),
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -46,13 +871,14 @@ where
     }
     let weak = window.as_weak();
     APPEARANCE.with(|list| {
-        list.borrow_mut().push(Box::new(move |mode| match weak.upgrade() {
-            Some(window) => {
-                window.global::<crate::Theme>().invoke_set_appearance(mode);
-                true
-            }
-            None => false,
-        }));
+        list.borrow_mut()
+            .push(Box::new(move |mode| match weak.upgrade() {
+                Some(window) => {
+                    window.global::<crate::Theme>().invoke_set_appearance(mode);
+                    true
+                }
+                None => false,
+            }));
     });
 }
 
@@ -81,10 +907,10 @@ pub fn reveal_in_folder(path: &Path) {
             let _ = open::that_detached(&path);
             return;
         }
-        if !reveal_native(&path) {
-            if let Some(parent) = path.parent() {
-                let _ = open::that_detached(parent);
-            }
+        if !reveal_native(&path)
+            && let Some(parent) = path.parent()
+        {
+            let _ = open::that_detached(parent);
         }
     });
 }
@@ -144,7 +970,10 @@ fn file_uri(path: &Path) -> String {
 /// Splits an accelerator such as `CmdOrCtrl+Shift+4` into key-cap labels for this platform
 /// (`⌘ ⇧ 4` on macOS, `Ctrl Shift 4` elsewhere).
 pub fn shortcut_keys(accelerator: &str) -> Vec<String> {
-    let mac = cfg!(target_os = "macos");
+    key_labels(accelerator, cfg!(target_os = "macos"))
+}
+
+fn key_labels(accelerator: &str, mac: bool) -> Vec<String> {
     accelerator
         .split('+')
         .map(str::trim)
@@ -152,7 +981,11 @@ pub fn shortcut_keys(accelerator: &str) -> Vec<String> {
         .map(|part| {
             let label = match part.to_ascii_lowercase().as_str() {
                 "cmdorctrl" | "commandorcontrol" | "cmdorcontrol" | "commandorctrl" => {
-                    if mac { "⌘" } else { "Ctrl" }
+                    if mac {
+                        "⌘"
+                    } else {
+                        "Ctrl"
+                    }
                 }
                 "cmd" | "command" | "super" | "meta" => {
                     if mac {
@@ -164,23 +997,49 @@ pub fn shortcut_keys(accelerator: &str) -> Vec<String> {
                     }
                 }
                 "ctrl" | "control" => {
-                    if mac { "⌃" } else { "Ctrl" }
+                    if mac {
+                        "⌃"
+                    } else {
+                        "Ctrl"
+                    }
                 }
                 "alt" | "option" => {
-                    if mac { "⌥" } else { "Alt" }
+                    if mac {
+                        "⌥"
+                    } else {
+                        "Alt"
+                    }
                 }
                 "shift" => {
-                    if mac { "⇧" } else { "Shift" }
+                    if mac {
+                        "⇧"
+                    } else {
+                        "Shift"
+                    }
                 }
-                "space" => "Space",
-                "enter" | "return" => "↩",
+                "enter" | "return" | "numpadenter" => "↩",
                 "backspace" => "⌫",
                 "delete" => "⌦",
                 "tab" => "⇥",
+                "escape" | "esc" => "Esc",
                 "up" | "arrowup" => "↑",
                 "down" | "arrowdown" => "↓",
                 "left" | "arrowleft" => "←",
                 "right" | "arrowright" => "→",
+                "pageup" => "Page Up",
+                "pagedown" => "Page Down",
+                "printscreen" => "PrtSc",
+                "minus" => "-",
+                "equal" => "=",
+                "comma" => ",",
+                "period" => ".",
+                "slash" => "/",
+                "backslash" => "\\",
+                "semicolon" => ";",
+                "quote" => "'",
+                "backquote" => "`",
+                "bracketleft" => "[",
+                "bracketright" => "]",
                 _ => return part.to_string(),
             };
             label.to_string()
@@ -200,7 +1059,128 @@ pub fn format_shortcut(accelerator: &str) -> String {
 
 /// Demo states for `--screenshots` (see shots.rs).
 pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
-    let _ = app;
-    let w = crate::SettingsWindow::new().unwrap();
-    shot("settings", w.window(), 900, 600);
+    let ui = new_window(app, false);
+    let w = &ui.window;
+    // Show a typical install: the lite model bundle and a readable save folder.
+    w.set_save_dir("~/Pictures/Snaptern".into());
+    w.set_models_dir("~/.local/share/snaptern/models".into());
+    w.set_wayland(false);
+    let mut languages = language_rows(&app.settings.borrow().ocr_languages);
+    for (i, language) in languages.iter_mut().enumerate() {
+        language.installed = i < 2;
+    }
+    ui.languages.set_vec(languages);
+    w.set_background_model_installed(true);
+    w.set_background_model_name("U²-Netp — small and fast".into());
+
+    let names = [
+        "settings-general",
+        "settings-capture",
+        "settings-shortcuts",
+        "settings-recording",
+        "settings-text",
+        "settings-about",
+    ];
+    for (section, name) in names.iter().enumerate() {
+        w.set_section(section as i32);
+        shot(name, w.window(), 760, 560);
+    }
+
+    // Extra states: recording a shortcut on Wayland, the licenses sheet and dark mode.
+    w.set_section(2);
+    w.set_wayland(true);
+    set_recording(&ui, Some(1));
+    shot("settings-shortcuts-recording", w.window(), 760, 560);
+    set_recording(&ui, None);
+    w.set_wayland(false);
+    w.set_section(5);
+    w.set_licenses_open(true);
+    shot("settings-licenses", w.window(), 760, 560);
+    w.set_licenses_open(false);
+    w.set_section(0);
+    w.global::<crate::Theme>().invoke_set_appearance(2);
+    shot("settings-general-dark", w.window(), 760, 560);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CTRL_SHIFT: Mods = Mods {
+        ctrl: true,
+        alt: false,
+        shift: true,
+        logo: false,
+    };
+
+    #[test]
+    fn accelerators_from_physical_keys() {
+        assert_eq!(
+            accelerator(CTRL_SHIFT, "Digit4", false).unwrap(),
+            "CmdOrCtrl+Shift+4"
+        );
+        assert_eq!(
+            accelerator(CTRL_SHIFT, "KeyC", false).unwrap(),
+            "CmdOrCtrl+Shift+C"
+        );
+        let cmd = Mods {
+            logo: true,
+            ..Mods::default()
+        };
+        assert_eq!(
+            accelerator(cmd, "ArrowUp", true).unwrap(),
+            "CmdOrCtrl+ArrowUp"
+        );
+        assert_eq!(accelerator(cmd, "KeyR", false).unwrap(), "Super+R");
+        assert_eq!(
+            accelerator(CTRL_SHIFT, "KeyC", true).unwrap(),
+            "Ctrl+Shift+C"
+        );
+        assert_eq!(accelerator(Mods::default(), "F9", false).unwrap(), "F9");
+        assert_eq!(
+            accelerator(Mods::default(), "PrintScreen", false).unwrap(),
+            "PrintScreen"
+        );
+    }
+
+    #[test]
+    fn plain_keys_are_rejected() {
+        assert!(accelerator(Mods::default(), "KeyA", false).is_err());
+        let shift = Mods {
+            shift: true,
+            ..Mods::default()
+        };
+        assert!(accelerator(shift, "Digit4", true).is_err());
+        assert!(accelerator(Mods::default(), "Fn", false).is_err());
+    }
+
+    #[test]
+    fn key_labels_per_platform() {
+        assert_eq!(key_labels("CmdOrCtrl+Shift+4", true), ["⌘", "⇧", "4"]);
+        assert_eq!(
+            key_labels("CmdOrCtrl+Shift+4", false),
+            ["Ctrl", "Shift", "4"]
+        );
+        assert_eq!(key_labels("Ctrl+Alt+ArrowUp", true), ["⌃", "⌥", "↑"]);
+        assert!(key_labels("", false).is_empty());
+    }
+
+    #[test]
+    fn tokens_are_inserted_at_the_caret() {
+        assert_eq!(insert_at("ab", 1, "{date}"), ("a{date}b".into(), 7));
+        assert_eq!(insert_at("ab", 99, "{x}"), ("ab{x}".into(), 5));
+        // Never splits a multi-byte character.
+        assert_eq!(insert_at("é", 1, "-"), ("-é".into(), 1));
+    }
+
+    #[test]
+    fn defaults_have_no_conflicts_and_parse_as_shortcuts() {
+        let hotkeys = Hotkeys::default();
+        for i in 0..SHORTCUT_TITLES.len() {
+            assert!(!shortcut_keys(hotkey(&hotkeys, i)).is_empty());
+            for j in 0..i {
+                assert_ne!(hotkey(&hotkeys, i), hotkey(&hotkeys, j));
+            }
+        }
+    }
 }

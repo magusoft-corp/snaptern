@@ -153,9 +153,8 @@ fn create(app: &Rc<App>) -> Rc<Home> {
     window.on_reopen_last({
         let app = app.clone();
         move || {
-            let last = last_project();
-            if last.exists() {
-                crate::editor::open_file(&app, &last);
+            if !crate::editor::reopen_last(&app) {
+                toast("The last screenshot is no longer available");
             }
         }
     });
@@ -233,10 +232,6 @@ fn pick_file(app: &Rc<App>) {
     });
 }
 
-fn last_project() -> PathBuf {
-    snaptern_core::settings::data_dir().join("last.snaptern")
-}
-
 fn is_video(path: &Path) -> bool {
     let ext = path
         .extension()
@@ -282,7 +277,8 @@ fn refresh_recents(app: &Rc<App>, home: &Rc<Home>) {
         })
         .collect();
     home.recents.set_vec(rows);
-    home.window.set_has_last(last_project().exists());
+    home.window
+        .set_has_last(crate::editor::last_project_path().exists());
     load_thumbnails(paths);
 }
 
