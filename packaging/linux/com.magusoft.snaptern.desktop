@@ -5,4 +5,4 @@ Comment=Capture and edit screenshots and screen recordings
 Exec=snaptern
 Icon=com.magusoft.snaptern
 Terminal=false
-Categories=Graphics;Utility;
+Categories=Graphics;2DGraphics;RasterGraphics;
