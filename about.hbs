@@ -1,0 +1,16 @@
+Snaptern third-party licenses
+
+Rust dependencies across all supported platforms are listed below.
+Bundled runtime and model notices are included in the licenses/ directory.
+
+{{#each licenses}}
+================================================================================
+{{name}}
+================================================================================
+{{#each used_by}}
+- {{crate.name}} {{crate.version}} ({{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}})
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

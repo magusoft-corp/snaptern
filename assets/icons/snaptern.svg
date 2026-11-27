@@ -1,0 +1,52 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Snaptern</title>
+  <defs>
+    <linearGradient id="body" x2="0.78" y2="1">
+      <stop stop-color="#4679fa"/>
+      <stop offset=".44" stop-color="#2a4bcc"/>
+      <stop offset="1" stop-color="#242164"/>
+    </linearGradient>
+    <radialGradient id="light" cx=".18" cy=".08" r=".88">
+      <stop stop-color="#7eefff" stop-opacity=".52"/>
+      <stop offset="1" stop-color="#5bcfff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x2=".6" y2="1">
+      <stop stop-color="#e2ffff" stop-opacity=".64"/>
+      <stop offset=".64" stop-color="#aab9ff" stop-opacity=".19"/>
+      <stop offset="1" stop-color="#000028" stop-opacity=".54"/>
+    </linearGradient>
+    <linearGradient id="lens" x2=".8" y2="1">
+      <stop stop-color="#16245f"/>
+      <stop offset="1" stop-color="#293bb1"/>
+    </linearGradient>
+    <linearGradient id="blade" x2="1" y2="1">
+      <stop stop-color="#e3ffff"/>
+      <stop offset="1" stop-color="#75b4ff"/>
+    </linearGradient>
+    <linearGradient id="mark" x2=".7" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset="1" stop-color="#beccff"/>
+    </linearGradient>
+    <path id="shell" d="M512 71C686 71 801 71 881 152S952 347 952 512 961 794 881 872 686 949 512 949 224 952 143 872 72 678 72 512 62 232 143 152 338 71 512 71Z"/>
+    <path id="petal" d="M517 343a169 169 0 0 1 139 79l-107 3-72-75a162 162 0 0 1 40-7Z"/>
+  </defs>
+  <use xlink:href="#shell" transform="translate(0 12)" fill="#131a43" opacity=".30"/>
+  <use xlink:href="#shell" fill="url(#body)"/>
+  <use xlink:href="#shell" fill="url(#light)"/>
+  <use xlink:href="#shell" fill="none" stroke="url(#rim)" stroke-width="5"/>
+  <circle cx="512" cy="520" r="202" fill="#171c69" opacity=".44"/>
+  <circle cx="512" cy="512" r="194" fill="url(#lens)" stroke="url(#rim)" stroke-width="4"/>
+  <g fill="url(#blade)">
+    <use xlink:href="#petal"/>
+    <use xlink:href="#petal" transform="rotate(60 512 512)"/>
+    <use xlink:href="#petal" transform="rotate(120 512 512)"/>
+    <use xlink:href="#petal" transform="rotate(180 512 512)"/>
+    <use xlink:href="#petal" transform="rotate(240 512 512)"/>
+    <use xlink:href="#petal" transform="rotate(300 512 512)"/>
+  </g>
+  <g fill="none" stroke-linecap="round" stroke-width="42">
+    <path d="M262 390v-62q0-62 62-62h62m252 0h62q62 0 62 62v62m0 244v62q0 62-62 62h-62m-252 0h-62q-62 0-62-62v-62" transform="translate(0 7)" stroke="#11195c" opacity=".54"/>
+    <path d="M262 390v-62q0-62 62-62h62m252 0h62q62 0 62 62v62m0 244v62q0 62-62 62h-62m-252 0h-62q-62 0-62-62v-62" stroke="url(#mark)"/>
+  </g>
+</svg>

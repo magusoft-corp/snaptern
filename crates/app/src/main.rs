@@ -25,7 +25,14 @@ mod tray;
 // Headless rendering of every screen to PNG for docs (`--screenshots DIR`).
 mod shots;
 
+// `--startup-probe`: time to first frame and idle memory (CI performance budgets).
+mod probe;
+
 fn main() -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
+    if std::env::args().nth(1).as_deref() == Some("--startup-probe") {
+        return probe::run(started);
+    }
     let command = cli::parse(std::env::args().skip(1))?;
     if let cli::Command::Screenshots(dir) = &command {
         return shots::render_all(dir);

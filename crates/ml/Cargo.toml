@@ -9,3 +9,13 @@ license.workspace = true
 snaptern-core.workspace = true
 image.workspace = true
 thiserror.workspace = true
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-23"] }
+num_cpus = "1"
+regex = "1"
+rqrr = "0.10"
+imageproc = { version = "0.25", default-features = false }
+nalgebra = { version = "0.32", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+qrcode = { version = "0.14", default-features = false, features = ["image"] }
+strsim = "0.11"

@@ -1,0 +1,127 @@
+use std::cell::RefCell;
+
+use parley::{
+    Alignment, AlignmentOptions, FontContext, FontFamily, FontWeight, Layout, LayoutContext,
+    PositionedLayoutItem, StyleProperty,
+};
+use snaptern_core::{Point, Rect, TextAlign};
+use vello_cpu::{Glyph, RenderContext, Resources, kurbo::Affine, peniko::Blob};
+
+struct Shaper {
+    fonts: FontContext,
+    context: LayoutContext<()>,
+}
+
+impl Shaper {
+    fn new() -> Self {
+        let mut fonts = FontContext::new();
+        for font in [
+            include_bytes!("../fonts/Inter-Regular.ttf").as_slice(),
+            include_bytes!("../fonts/Inter-Bold.ttf").as_slice(),
+        ] {
+            fonts
+                .collection
+                .register_fonts(Blob::new(std::sync::Arc::new(font)), None);
+        }
+        Self {
+            fonts,
+            context: LayoutContext::new(),
+        }
+    }
+
+    fn layout(&mut self, text: &str, size: f32, bold: bool, align: TextAlign) -> Layout<()> {
+        let mut builder = self
+            .context
+            .ranged_builder(&mut self.fonts, text, 1.0, true);
+        builder.push_default(StyleProperty::FontFamily(FontFamily::from(
+            "Inter, sans-serif",
+        )));
+        builder.push_default(StyleProperty::FontSize(size));
+        builder.push_default(StyleProperty::FontWeight(if bold {
+            FontWeight::BOLD
+        } else {
+            FontWeight::NORMAL
+        }));
+        let mut layout = builder.build(text);
+        layout.set_alignment(
+            match align {
+                TextAlign::Left => Alignment::Left,
+                TextAlign::Center => Alignment::Center,
+                TextAlign::Right => Alignment::Right,
+            },
+            AlignmentOptions::default(),
+        );
+        layout.break_all_lines(None);
+        layout
+    }
+}
+
+thread_local! {
+    static SHAPER: RefCell<Shaper> = RefCell::new(Shaper::new());
+}
+
+pub(crate) fn layout(text: &str, size: f32, bold: bool, align: TextAlign) -> Layout<()> {
+    SHAPER.with_borrow_mut(|shaper| shaper.layout(text, size, bold, align))
+}
+
+pub(crate) fn size(text: &str, font_size: f32, bold: bool) -> (f32, f32) {
+    if font_size <= 0.0 || !font_size.is_finite() {
+        return (0.0, 0.0);
+    }
+    let layout = layout(text, font_size, bold, TextAlign::Left);
+    (layout.width(), layout.height())
+}
+
+pub(crate) fn pill_rect(origin: Point, layout: &Layout<()>, font_size: f32) -> Rect {
+    let (px, py) = (font_size * 0.42, font_size * 0.16);
+    Rect::new(
+        origin.x - px,
+        origin.y - py,
+        layout.width() + 2.0 * px,
+        layout.height() + 2.0 * py,
+    )
+}
+
+pub(crate) fn draw(
+    ctx: &mut RenderContext,
+    resources: &mut Resources,
+    layout: &Layout<()>,
+    origin: Point,
+    sketch: Option<u64>,
+) {
+    for (index, line) in layout.lines().enumerate() {
+        let tilt = sketch.map_or(0.0, |id| {
+            let jitter = super::vector::noise(id.wrapping_add(index as u64));
+            f64::from(jitter) * 0.08
+        });
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(glyphs) = item else {
+                continue;
+            };
+            let run = glyphs.run();
+            let skew = run
+                .synthesis()
+                .skew()
+                .map_or(tilt, |degrees| f64::from(degrees.to_radians().tan()) + tilt);
+            let coords: Vec<_> = run
+                .normalized_coords()
+                .iter()
+                .map(|coord| coord.to_bits())
+                .collect();
+            let mut builder = ctx
+                .glyph_run(resources, run.font())
+                .font_size(run.font_size())
+                .normalized_coords(&coords)
+                .atlas_cache(true);
+            if skew != 0.0 {
+                builder = builder.glyph_transform(Affine::skew(skew, 0.0));
+            }
+            // A broken system glyph must not keep the rest of an annotation from rendering.
+            let _ = builder.fill_glyphs(glyphs.positioned_glyphs().map(|glyph| Glyph {
+                id: glyph.id,
+                x: origin.x + glyph.x,
+                y: origin.y + glyph.y,
+            }));
+        }
+    }
+}

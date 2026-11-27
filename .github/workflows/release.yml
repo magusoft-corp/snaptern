@@ -1,0 +1,228 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing v* tag to publish. Leave blank to build artifacts for the selected ref.
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_BUILD_JOBS: 6
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    runs-on: ubuntu-22.04
+    outputs:
+      commit: ${{ steps.version.outputs.commit }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Resolve release version
+        id: version
+        env:
+          REQUESTED_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "snaptern") | .version')
+          if [[ -n "$REQUESTED_TAG" && "$REQUESTED_TAG" != "v$version" ]]; then
+            echo "::error::Tag $REQUESTED_TAG must match snaptern version v$version"
+            exit 1
+          fi
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            echo "version=$version"
+            echo "tag=$REQUESTED_TAG"
+          } >> "$GITHUB_OUTPUT"
+      - name: Generate third-party licenses
+        run: |
+          source scripts/download-verified.sh
+          version=0.9.3
+          tool=cargo-about-$version-x86_64-unknown-linux-musl
+          download_verified \
+            "https://github.com/EmbarkStudios/cargo-about/releases/download/$version/$tool.tar.gz" \
+            "$RUNNER_TEMP/cargo-about.tar.gz" \
+            3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+          tar -xzf "$RUNNER_TEMP/cargo-about.tar.gz" -C "$RUNNER_TEMP" "$tool/cargo-about"
+          "$RUNNER_TEMP/$tool/cargo-about" about generate --locked --workspace --fail \
+            --output-file THIRD_PARTY_LICENSES about.hbs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: third-party-licenses
+          path: THIRD_PARTY_LICENSES
+          if-no-files-found: error
+          retention-days: 3
+
+  package:
+    name: Package (${{ matrix.target }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            os: macos
+            arch: arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            os: macos
+            arch: x64
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            os: windows
+            arch: x64
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            os: windows
+            arch: arm64
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            os: linux
+            arch: x64
+          - runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            os: linux
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      NATIVE_TARGET: ${{ matrix.target }}
+      RUSTUP_TOOLCHAIN: stable-${{ matrix.target }}
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      SNAPTERN_VERSION: ${{ needs.prepare.outputs.version }}
+      PACKAGE_PREFIX: dist/Snaptern-${{ needs.prepare.outputs.version }}-${{ matrix.os }}-${{ matrix.arch }}
+      PACKAGE_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: third-party-licenses
+      - name: Install system dependencies
+        if: runner.os == 'Linux'
+        run: scripts/install-linux-deps.sh
+      - name: Install native Rust
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc -vV | grep -Fx "host: $NATIVE_TARGET"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - name: Build release executable
+        run: cargo build --locked --release -p snaptern
+      - name: Fetch and verify Lite bundle
+        run: |
+          scripts/fetch-ffmpeg.sh "$NATIVE_TARGET" runtime
+          scripts/verify-ffmpeg.sh "$NATIVE_TARGET" runtime
+          scripts/fetch-onnxruntime.sh "$NATIVE_TARGET" runtime
+          scripts/fetch-models.sh lite runtime/models
+      - name: Stage Windows runtime and icon
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          packaging/windows/runtime.ps1 -Runtime runtime -Arch $env:PACKAGE_ARCH
+          Copy-Item assets/icons/snaptern.ico runtime/
+      - name: Stage release payload
+        id: payload
+        run: |
+          binary=target/release/snaptern
+          if [[ "$RUNNER_OS" == Windows ]]; then binary+=.exe; fi
+          mkdir -p dist
+          packaging/prepare-payload.sh "$binary" runtime THIRD_PARTY_LICENSES payload
+      - name: Assemble and sign macOS bundle
+        id: macos-bundle
+        if: runner.os == 'macOS'
+        run: packaging/macos/bundle.sh payload "$SNAPTERN_VERSION" Snaptern.app
+      - name: Package macOS zip
+        if: ${{ !cancelled() && steps.macos-bundle.outcome == 'success' }}
+        continue-on-error: true
+        run: packaging/macos/package.sh zip Snaptern.app "$PACKAGE_PREFIX"
+      - name: Package DMG
+        if: ${{ !cancelled() && steps.macos-bundle.outcome == 'success' }}
+        continue-on-error: true
+        run: packaging/macos/package.sh dmg Snaptern.app "$PACKAGE_PREFIX"
+      - name: Package portable Windows zip
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: packaging/windows/package.ps1 -Format zip -Payload payload -OutputPrefix $env:PACKAGE_PREFIX -Arch $env:PACKAGE_ARCH -Version $env:SNAPTERN_VERSION
+      - uses: actions/setup-dotnet@v5
+        id: dotnet
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.payload.outcome == 'success' }}
+        continue-on-error: true
+        with:
+          dotnet-version: '8.0.x'
+      - name: Package MSI
+        if: ${{ !cancelled() && steps.dotnet.outcome == 'success' }}
+        continue-on-error: true
+        shell: pwsh
+        env:
+          DOTNET_ROLL_FORWARD: Major
+        run: |
+          dotnet tool install wix --version 5.0.2 --tool-path "$env:RUNNER_TEMP/snaptern-wix"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          packaging/windows/package.ps1 -Format msi -Payload payload -OutputPrefix $env:PACKAGE_PREFIX -Arch $env:PACKAGE_ARCH -Version $env:SNAPTERN_VERSION
+      - name: Package Linux tarball
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: packaging/linux/package.sh tar.gz payload "$PACKAGE_PREFIX" "$(uname -m)"
+      - name: Package and smoke test AppImage
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.payload.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          packaging/linux/package.sh AppImage payload "$PACKAGE_PREFIX" "$(uname -m)"
+          if ! env -u DISPLAY -u WAYLAND_DISPLAY APPIMAGE_EXTRACT_AND_RUN=1 "$PACKAGE_PREFIX.AppImage" --version; then
+            rm -f "$PACKAGE_PREFIX.AppImage"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.payload.outcome == 'success' }}
+        with:
+          name: packages-${{ matrix.target }}
+          path: |
+            dist/*.zip
+            dist/*.dmg
+            dist/*.msi
+            dist/*.tar.gz
+            dist/*.AppImage
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    needs: [prepare, package]
+    if: ${{ !cancelled() && needs.package.result == 'success' && needs.prepare.outputs.tag != '' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: dist
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: dist/Snaptern-*

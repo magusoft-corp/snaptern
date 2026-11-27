@@ -152,6 +152,11 @@ impl FfmpegProcess {
 
     /// Waits for exit; the error carries the stderr tail.
     pub fn wait(mut self) -> Result<(), MediaError> {
+        self.finish()
+    }
+
+    /// Like [`wait`](Self::wait) without consuming the handle (closes stdin first).
+    pub fn finish(&mut self) -> Result<(), MediaError> {
         self.stdin = None;
         if self.status.is_none() {
             self.status = Some(self.child.wait()?);
