@@ -84,6 +84,11 @@ pub fn last_project_path() -> PathBuf {
     snaptern_core::settings::data_dir().join("last.snaptern")
 }
 
+/// User-writable folder for extra ML models (`<data_dir>/models`).
+fn user_models_dir() -> PathBuf {
+    snaptern_core::settings::data_dir().join("models")
+}
+
 fn load_document(path: &Path) -> anyhow::Result<Document> {
     let is_project = path
         .extension()
@@ -245,11 +250,7 @@ impl EditorWin {
             })
             .collect();
         w.set_presets(ModelRc::new(VecModel::from(presets)));
-        let models = snaptern_ml::model_dirs()
-            .first()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
-        w.set_models_dir(models.into());
+        w.set_models_dir(user_models_dir().display().to_string().into());
         w.set_remove_bg_available(snaptern_ml::background_removal_available());
         let theme = self.app.settings.borrow().theme;
         match theme {
@@ -582,7 +583,7 @@ impl EditorWin {
         if let Some(a) = selected {
             w.set_selection_rect(er(view.rect_to_screen(a.bounds())));
             for (i, h) in a.handles().iter().enumerate() {
-                let s = view.to_screen(*h);
+                let s = view.screen_point(*h);
                 let kind = match (&a.shape, i) {
                     (Shape::Arrow { .. }, 2) | (Shape::Magnifier { .. }, 1) => 1,
                     _ => 0,
@@ -630,7 +631,7 @@ impl EditorWin {
             ..
         }) = editing.map(|a| &a.shape)
         {
-            let s = view.to_screen(*origin);
+            let s = view.screen_point(*origin);
             let style = &editing.unwrap().style;
             w.set_text_edit(EdTextEdit {
                 active: true,
@@ -661,8 +662,8 @@ impl EditorWin {
             return 4;
         }
         let (x, y) = self.hover.get();
-        let p = view.from_screen(x, y);
-        let tol = view.to_canvas_len(7.0);
+        let p = view.canvas_point(x, y);
+        let tol = view.canvas_len(7.0);
         let on_handle = ed
             .selected
             .and_then(|id| ed.doc.get(id))
@@ -943,6 +944,14 @@ impl EditorWin {
                     self.schedule();
                     return;
                 }
+                if button == 1 {
+                    // Right click selects what's under the pointer for the context menu.
+                    let (p, tol) = self.to_canvas(x, y);
+                    let has = self.ed.borrow_mut().select_at(p, tol);
+                    self.window.set_has_selection(has);
+                    self.schedule();
+                    return;
+                }
                 if button != 0 {
                     return;
                 }
@@ -991,7 +1000,7 @@ impl EditorWin {
 
     fn to_canvas(&self, x: f32, y: f32) -> (snaptern_core::Point, f32) {
         let view = self.view.borrow();
-        (view.from_screen(x, y), view.to_canvas_len(7.0))
+        (view.canvas_point(x, y), view.canvas_len(7.0))
     }
 
     fn start_hold_timer(self: &Rc<Self>) {
@@ -1333,10 +1342,9 @@ impl EditorWin {
             "ocr" => self.start_ocr(),
             "ocr-close" => self.close_ocr(),
             "open-models-dir" => {
-                if let Some(dir) = snaptern_ml::model_dirs().first() {
-                    let _ = std::fs::create_dir_all(dir);
-                    open_external(&dir.display().to_string());
-                }
+                let dir = user_models_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                open_external(&dir.display().to_string());
             }
             "remove-background" => self.remove_background(),
             "rotate-cw" => self.ed.borrow_mut().rotate(true),
@@ -1353,6 +1361,21 @@ impl EditorWin {
             "zoom-in" | "zoom-out" => self.view.borrow_mut().zoom_step(action == "zoom-in"),
             "zoom-actual" => self.view.borrow_mut().actual_size(),
             "zoom-fit" => self.view.borrow_mut().fit(),
+            "copy-annotation" => {
+                self.copy_or_copy_selection();
+            }
+            "paste" => {
+                self.paste();
+            }
+            "duplicate" => {
+                self.ed.borrow_mut().duplicate_selected();
+            }
+            "bring-to-front" | "send-to-back" => {
+                self.ed.borrow_mut().reorder(action == "bring-to-front");
+            }
+            "delete" => {
+                self.ed.borrow_mut().delete_selected();
+            }
             "crop-apply" => self.ed.borrow_mut().apply_crop(),
             "crop-cancel" => self.ed.borrow_mut().set_tool(Tool::Select),
             "crop-reset" => {

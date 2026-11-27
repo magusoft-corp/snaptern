@@ -161,10 +161,6 @@ impl Tool {
             Shape::Image { .. } => Tool::Select,
         }
     }
-
-    pub fn draws(self) -> bool {
-        !matches!(self, Tool::Select | Tool::Crop | Tool::ColorPicker)
-    }
 }
 
 /// Which inspector controls make sense for a tool.
@@ -663,6 +659,7 @@ impl Editor {
             .unwrap_or_else(|| self.styles[&self.tool].clone())
     }
 
+    #[cfg(test)]
     pub fn tool_style(&self, tool: Tool) -> Style {
         self.styles[&tool].clone()
     }
@@ -807,6 +804,16 @@ impl Editor {
             }
         });
         true
+    }
+
+    /// Selects the annotation under `p` (keeps the selection if nothing is hit there).
+    pub fn select_at(&mut self, p: Point, tol: f32) -> bool {
+        self.finish_interaction();
+        if let Some(id) = self.doc.hit_test(p, tol) {
+            self.selected = Some(id);
+            self.touch_view();
+        }
+        self.selected.is_some()
     }
 
     /// Escape: cancel the gesture/crop, otherwise deselect, otherwise back to Select.

@@ -231,7 +231,7 @@ export component EditorWindow inherits Window {
                             y: (parent.height - self.height) / 2;
                             icon: @image-url("icons/ellipsis.svg");
                             tooltip: "More";
-                            clicked => { more-menu.show({ x: self.x - 150px, y: self.y + self.height + 4px }); }
+                            clicked => { more-menu.show({ x: self.absolute-position.x - toolbar.absolute-position.x + self.width - 230px, y: self.absolute-position.y - toolbar.absolute-position.y + self.height + 6px }); }
                         }
                         ToolButton {
                             y: (parent.height - self.height) / 2;
@@ -520,6 +520,9 @@ export component EditorWindow inherits Window {
                             if ev.kind == PointerEventKind.down && !root.text-edit.active {
                                 keys.focus();
                             }
+                            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right && !root.ocr-visible {
+                                canvas-menu.show({ x: self.mouse-x, y: self.mouse-y });
+                            }
                         }
                         double-clicked => {
                             root.canvas-double(self.mouse-x, self.mouse-y);
@@ -529,6 +532,50 @@ export component EditorWindow inherits Window {
                                 return accept;
                             }
                             return reject;
+                        }
+                    }
+
+                    canvas-menu := ContextMenuArea {
+                        x: 0;
+                        y: 0;
+                        width: 0;
+                        height: 0;
+                        Menu {
+                            MenuItem {
+                                title: "Copy Image";
+                                activated => { root.action("copy"); }
+                            }
+                            MenuItem {
+                                title: "Copy Annotation";
+                                enabled: root.has-selection;
+                                activated => { root.action("copy-annotation"); }
+                            }
+                            MenuItem {
+                                title: "Paste";
+                                activated => { root.action("paste"); }
+                            }
+                            MenuSeparator { }
+                            MenuItem {
+                                title: "Duplicate";
+                                enabled: root.has-selection;
+                                activated => { root.action("duplicate"); }
+                            }
+                            MenuItem {
+                                title: "Bring to Front";
+                                enabled: root.has-selection;
+                                activated => { root.action("bring-to-front"); }
+                            }
+                            MenuItem {
+                                title: "Send to Back";
+                                enabled: root.has-selection;
+                                activated => { root.action("send-to-back"); }
+                            }
+                            MenuSeparator { }
+                            MenuItem {
+                                title: "Delete";
+                                enabled: root.has-selection;
+                                activated => { root.action("delete"); }
+                            }
                         }
                     }
 

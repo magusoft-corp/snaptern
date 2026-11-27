@@ -90,7 +90,7 @@ impl View {
         Point::new(u + self.frame.x, v + self.frame.y)
     }
 
-    pub fn to_screen(&self, p: Point) -> Point {
+    pub fn screen_point(&self, p: Point) -> Point {
         let d = self.canvas_to_display(p);
         Point::new(
             self.offset.x + d.x * self.zoom,
@@ -98,7 +98,7 @@ impl View {
         )
     }
 
-    pub fn from_screen(&self, x: f32, y: f32) -> Point {
+    pub fn canvas_point(&self, x: f32, y: f32) -> Point {
         self.display_to_canvas(Point::new(
             (x - self.offset.x) / self.zoom,
             (y - self.offset.y) / self.zoom,
@@ -107,8 +107,8 @@ impl View {
 
     /// Axis-aligned screen rect of a canvas rect.
     pub fn rect_to_screen(&self, r: Rect) -> Rect {
-        let a = self.to_screen(Point::new(r.x, r.y));
-        let b = self.to_screen(Point::new(r.right(), r.bottom()));
+        let a = self.screen_point(Point::new(r.x, r.y));
+        let b = self.screen_point(Point::new(r.right(), r.bottom()));
         Rect::from_points(a, b)
     }
 
@@ -248,8 +248,8 @@ impl View {
             Point::new(screen.x.floor(), screen.y.floor()),
             Point::new(screen.right().ceil(), screen.bottom().ceil()),
         );
-        let a = self.from_screen(screen.x, screen.y);
-        let b = self.from_screen(screen.right(), screen.bottom());
+        let a = self.canvas_point(screen.x, screen.y);
+        let b = self.canvas_point(screen.right(), screen.bottom());
         let source = Rect::from_points(a, b);
         if source.is_empty() {
             return None;
@@ -278,7 +278,7 @@ impl View {
     }
 
     /// Converts a screen distance into canvas pixels.
-    pub fn to_canvas_len(&self, screen_px: f32) -> f32 {
+    pub fn canvas_len(&self, screen_px: f32) -> f32 {
         screen_px / self.zoom
     }
 }
@@ -318,8 +318,8 @@ mod tests {
         ] {
             let v = view(r);
             let p = Point::new(123.0, 77.0);
-            let s = v.to_screen(p);
-            let back = v.from_screen(s.x, s.y);
+            let s = v.screen_point(p);
+            let back = v.canvas_point(s.x, s.y);
             assert!(
                 (back.x - p.x).abs() < 1e-3 && (back.y - p.y).abs() < 1e-3,
                 "{r:?}"
@@ -348,9 +348,9 @@ mod tests {
     #[test]
     fn zoom_at_keeps_point_fixed() {
         let mut v = view(Rotation::None);
-        let before = v.from_screen(400.0, 350.0);
+        let before = v.canvas_point(400.0, 350.0);
         v.zoom_at(3.0, 400.0, 350.0);
-        let after = v.from_screen(400.0, 350.0);
+        let after = v.canvas_point(400.0, 350.0);
         assert!((before.x - after.x).abs() < 1e-3 && (before.y - after.y).abs() < 1e-3);
     }
 
