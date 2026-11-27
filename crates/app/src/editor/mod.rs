@@ -1,0 +1,1585 @@
+//! Image editor window. Owner: editor agent.
+//!
+//! Public API: [`open_file`], [`open_image`], [`reopen_last`], [`shots`].
+//! The pure model lives in [`model`] and [`view`]; this module binds it to Slint.
+
+mod demo;
+mod model;
+mod ocr;
+mod view;
+
+use crate::app::App;
+use crate::{
+    EdBackdrop, EdBackdropPreset, EdBackdropView, EdColorInfo, EdHandle, EdQr, EdRect, EdRuler,
+    EdStyle, EdTextEdit, EditorWindow,
+};
+use model::{Capabilities, Editor, Mods, Outcome, Tool};
+use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use snaptern_core::{Annotation, Background, Color, Document, Rect, Shape};
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
+use view::View;
+
+pub use demo::shots;
+
+thread_local! {
+    static EDITORS: RefCell<Vec<Rc<EditorWin>>> = const { RefCell::new(Vec::new()) };
+    /// Annotation copied with ⌘C while something was selected (pasted with ⌘V).
+    static ANNOTATION_CLIPBOARD: RefCell<Option<Annotation>> = const { RefCell::new(None) };
+}
+
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Opens an image file or a `.snaptern` project in a new editor window.
+pub fn open_file(app: &Rc<App>, path: &Path) {
+    match load_document(path) {
+        Ok(doc) => {
+            let win = EditorWin::create(app, doc, Some(path.to_path_buf()));
+            if let Some(w) = win {
+                w.show();
+            }
+        }
+        Err(e) => log::error!("opening {}: {e:#}", path.display()),
+    }
+}
+
+/// Opens a fresh capture in the editor.
+pub fn open_image(app: &Rc<App>, image: image::RgbaImage, scale_factor: f32) {
+    let mut doc = Document::new(image);
+    doc.state.scale_factor = if scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    if let Some(w) = EditorWin::create(app, doc, None) {
+        w.show();
+    }
+}
+
+/// Reopens the last edited screenshot with its annotations still editable.
+/// Returns false when there is nothing to reopen.
+pub fn reopen_last(app: &Rc<App>) -> bool {
+    let path = last_project_path();
+    if !path.exists() {
+        return false;
+    }
+    match snaptern_core::project::load_project(&path) {
+        Ok(doc) => {
+            if let Some(w) = EditorWin::create(app, doc, None) {
+                w.show();
+            }
+            true
+        }
+        Err(e) => {
+            log::warn!("reopening last screenshot: {e}");
+            false
+        }
+    }
+}
+
+/// Where the last closed document is kept (`<data_dir>/last.snaptern`).
+pub fn last_project_path() -> PathBuf {
+    snaptern_core::settings::data_dir().join("last.snaptern")
+}
+
+fn load_document(path: &Path) -> anyhow::Result<Document> {
+    let is_project = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(snaptern_core::project::PROJECT_EXTENSION));
+    if is_project {
+        Ok(snaptern_core::project::load_project(path)?)
+    } else {
+        Ok(Document::new(crate::imaging::load(path)?))
+    }
+}
+
+fn sc(c: Color) -> slint::Color {
+    slint::Color::from_argb_u8(c.a, c.r, c.g, c.b)
+}
+
+fn er(r: Rect) -> EdRect {
+    EdRect {
+        x: r.x,
+        y: r.y,
+        w: r.width,
+        h: r.height,
+    }
+}
+
+/// Opens a folder, file or URL with the platform's default handler.
+fn open_external(target: &str) {
+    if let Err(e) = open::that_detached(target) {
+        log::warn!("opening {target}: {e}");
+    }
+}
+
+/// Shows a file in the system file manager (selected where supported).
+fn reveal(path: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn();
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let dir = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        open_external(&dir.display().to_string());
+    }
+}
+
+/// Inputs of the last canvas render; re-render only when they change.
+#[derive(PartialEq, Clone, Copy)]
+struct RenderKey {
+    generation: u64,
+    base_generation: u64,
+    editing: Option<u64>,
+    plan: view::RenderPlan,
+}
+
+struct EditorWin {
+    id: u64,
+    app: Rc<App>,
+    window: EditorWindow,
+    ed: RefCell<Editor>,
+    view: RefCell<View>,
+    renderer: RefCell<snaptern_render::CanvasRenderer>,
+    last_render: Cell<Option<RenderKey>>,
+    scheduled: Cell<bool>,
+    space_down: Cell<bool>,
+    pan_from: Cell<Option<(f32, f32)>>,
+    hover: Cell<(f32, f32)>,
+    hold_timer: Timer,
+    physical_units: Cell<bool>,
+    ocr: RefCell<ocr::Ocr>,
+    toast_serial: Cell<u64>,
+    was_editing: Cell<bool>,
+    presets: Vec<Background>,
+}
+
+impl EditorWin {
+    fn create(app: &Rc<App>, doc: Document, path: Option<PathBuf>) -> Option<Rc<Self>> {
+        let window = match EditorWindow::new() {
+            Ok(w) => w,
+            Err(e) => {
+                log::error!("creating editor window: {e}");
+                return None;
+            }
+        };
+        let mut ed = Editor::new(doc);
+        {
+            let s = app.settings.borrow();
+            ed.apply_defaults(s.default_stroke_width, Color::from_hex(&s.default_color));
+        }
+        ed.path = path;
+        let physical = app.settings.borrow().use_physical_pixels;
+        let win = Rc::new(EditorWin {
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            app: app.clone(),
+            window,
+            ed: RefCell::new(ed),
+            view: RefCell::new(View::default()),
+            renderer: RefCell::new(snaptern_render::CanvasRenderer::new()),
+            last_render: Cell::new(None),
+            scheduled: Cell::new(false),
+            space_down: Cell::new(false),
+            pan_from: Cell::new(None),
+            hover: Cell::new((0.0, 0.0)),
+            hold_timer: Timer::default(),
+            physical_units: Cell::new(physical),
+            ocr: RefCell::new(ocr::Ocr::default()),
+            toast_serial: Cell::new(0),
+            was_editing: Cell::new(false),
+            presets: Background::presets(),
+        });
+        win.init_static();
+        win.install_callbacks();
+        EDITORS.with(|e| e.borrow_mut().push(win.clone()));
+        Some(win)
+    }
+
+    fn show(self: &Rc<Self>) {
+        if let Err(e) = self.window.show() {
+            log::error!("showing editor: {e}");
+        }
+        self.sync();
+        self.window.invoke_focus_canvas();
+    }
+
+    fn find(id: u64) -> Option<Rc<EditorWin>> {
+        EDITORS.with(|e| e.borrow().iter().find(|w| w.id == id).cloned())
+    }
+
+    fn init_static(&self) {
+        let w = &self.window;
+        let palette: Vec<slint::Color> = Color::PALETTE.iter().map(|c| sc(*c)).collect();
+        w.set_palette(ModelRc::new(VecModel::from(palette)));
+        let presets: Vec<EdBackdropPreset> = self
+            .presets
+            .iter()
+            .map(|b| match b {
+                Background::Solid { color } => EdBackdropPreset {
+                    a: sc(*color),
+                    b: sc(*color),
+                    angle: 0.0,
+                },
+                Background::Gradient { from, to, angle } => EdBackdropPreset {
+                    a: sc(*from),
+                    b: sc(*to),
+                    angle: *angle,
+                },
+            })
+            .collect();
+        w.set_presets(ModelRc::new(VecModel::from(presets)));
+        let models = snaptern_ml::model_dirs()
+            .first()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        w.set_models_dir(models.into());
+        w.set_remove_bg_available(snaptern_ml::background_removal_available());
+        let theme = self.app.settings.borrow().theme;
+        match theme {
+            snaptern_core::settings::Theme::Dark => w.invoke_set_dark(true),
+            snaptern_core::settings::Theme::Light => w.invoke_set_dark(false),
+            snaptern_core::settings::Theme::System => {}
+        }
+    }
+
+    fn install_callbacks(self: &Rc<Self>) {
+        let w = &self.window;
+        macro_rules! weak {
+            ($this:ident, $body:expr) => {{
+                let weak: Weak<EditorWin> = Rc::downgrade(self);
+                move || {
+                    if let Some($this) = weak.upgrade() {
+                        $body
+                    }
+                }
+            }};
+        }
+        let weak = || Rc::downgrade(self);
+
+        w.on_tool_clicked({
+            let weak = weak();
+            move |i| {
+                if let Some(this) = weak.upgrade() {
+                    this.select_tool(Tool::from_index(i as usize));
+                }
+            }
+        });
+        w.on_action({
+            let weak = weak();
+            move |a| {
+                if let Some(this) = weak.upgrade() {
+                    this.action(&a);
+                }
+            }
+        });
+        w.on_canvas_pointer({
+            let weak = weak();
+            move |kind, button, x, y, shift, alt, cmd| {
+                if let Some(this) = weak.upgrade() {
+                    this.pointer(kind, button, x, y, Mods { shift, alt, cmd });
+                }
+            }
+        });
+        w.on_canvas_double({
+            let weak = weak();
+            move |x, y| {
+                if let Some(this) = weak.upgrade() {
+                    this.double_click(x, y);
+                }
+            }
+        });
+        w.on_canvas_scroll({
+            let weak = weak();
+            move |x, y, dx, dy, cmd, shift| {
+                weak.upgrade()
+                    .is_some_and(|this| this.scroll(x, y, dx, dy, cmd, shift))
+            }
+        });
+        w.on_canvas_resized(weak!(this, this.schedule()));
+        w.on_key({
+            let weak = weak();
+            move |text, cmd, shift, alt, repeat| {
+                weak.upgrade()
+                    .is_some_and(|this| this.key(&text, cmd, shift, alt, repeat))
+            }
+        });
+        w.on_key_released({
+            let weak = weak();
+            move |text| weak.upgrade().is_some_and(|this| this.key_released(&text))
+        });
+        w.on_text_edited({
+            let weak = weak();
+            move |t| {
+                if let Some(this) = weak.upgrade() {
+                    this.ed.borrow_mut().update_text(&t);
+                }
+            }
+        });
+        w.on_style_edit({
+            let weak = weak();
+            move |k, v| {
+                if let Some(this) = weak.upgrade() {
+                    this.style_edit(&k, v);
+                }
+            }
+        });
+        w.on_hex_edit({
+            let weak = weak();
+            move |t| {
+                if let Some(this) = weak.upgrade() {
+                    match Color::from_hex(&t) {
+                        Some(c) => this.set_color(c),
+                        None => this.toast("Not a valid hex color"),
+                    }
+                }
+            }
+        });
+        w.on_palette_pick({
+            let weak = weak();
+            move |i| {
+                if let Some(this) = weak.upgrade()
+                    && let Some(c) = Color::PALETTE.get(i as usize)
+                {
+                    this.set_color(*c);
+                }
+            }
+        });
+        w.on_backdrop_edit({
+            let weak = weak();
+            move |k, v| {
+                if let Some(this) = weak.upgrade() {
+                    this.backdrop_edit(&k, v);
+                }
+            }
+        });
+        w.on_color_copy({
+            let weak = weak();
+            move |k| {
+                if let Some(this) = weak.upgrade() {
+                    this.color_copy(&k);
+                }
+            }
+        });
+        w.on_color_swap(weak!(this, {
+            this.ed.borrow_mut().swap_contrast();
+            this.schedule();
+        }));
+        w.on_ruler_units({
+            let weak = weak();
+            move |i| {
+                if let Some(this) = weak.upgrade() {
+                    this.physical_units.set(i == 1);
+                    this.schedule();
+                }
+            }
+        });
+        w.on_ocr_copy({
+            let weak = weak();
+            move |t| {
+                if let Some(this) = weak.upgrade() {
+                    this.copy_text(&t, "Text copied");
+                }
+            }
+        });
+        w.on_ocr_join_toggled({
+            let weak = weak();
+            move |b| {
+                if let Some(this) = weak.upgrade() {
+                    let text = {
+                        let mut o = this.ocr.borrow_mut();
+                        o.join_lines = b;
+                        o.text()
+                    };
+                    this.window.set_ocr_text(text.into());
+                    this.sync_ocr();
+                }
+            }
+        });
+        w.on_ocr_search({
+            let weak = weak();
+            move |q| {
+                if let Some(this) = weak.upgrade() {
+                    this.ocr.borrow_mut().query = q.to_string();
+                    this.schedule();
+                }
+            }
+        });
+        w.on_qr_copy({
+            let weak = weak();
+            move |i| {
+                if let Some(this) = weak.upgrade() {
+                    let text = this.ocr.borrow().qr.get(i as usize).map(|q| q.text.clone());
+                    if let Some(t) = text {
+                        this.copy_text(&t, "QR code copied");
+                    }
+                }
+            }
+        });
+        w.on_qr_open({
+            let weak = weak();
+            move |i| {
+                if let Some(this) = weak.upgrade() {
+                    let text = this.ocr.borrow().qr.get(i as usize).map(|q| q.text.clone());
+                    if let Some(t) = text {
+                        open_external(&t);
+                    }
+                }
+            }
+        });
+        w.on_ocr_redact({
+            let weak = weak();
+            move |blur| {
+                if let Some(this) = weak.upgrade() {
+                    let rects = this.ocr.borrow().sensitive_rects();
+                    let n = this.ed.borrow_mut().redact_rects(&rects, blur);
+                    this.close_ocr();
+                    this.toast(&format!(
+                        "{} {n} item{}",
+                        if blur { "Blurred" } else { "Redacted" },
+                        if n == 1 { "" } else { "s" }
+                    ));
+                }
+            }
+        });
+        w.window().on_close_requested({
+            let weak = weak();
+            move || {
+                if let Some(this) = weak.upgrade() {
+                    this.on_close();
+                }
+                slint::CloseRequestResponse::HideWindow
+            }
+        });
+    }
+
+    // ----- scheduling and syncing ---------------------------------------------------
+
+    /// Coalesces changes: one sync (and at most one render) per event-loop turn.
+    fn schedule(self: &Rc<Self>) {
+        if self.scheduled.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        Timer::single_shot(Duration::from_millis(1), move || {
+            if let Some(this) = weak.upgrade() {
+                this.scheduled.set(false);
+                this.sync();
+            }
+        });
+    }
+
+    fn sync(&self) {
+        let w = &self.window;
+        let (cw, ch) = (w.get_canvas_width(), w.get_canvas_height());
+        {
+            let ed = self.ed.borrow();
+            let mut view = self.view.borrow_mut();
+            if cw > 1.0 && ch > 1.0 {
+                view.set_area(cw, ch);
+            }
+            view.set_frame(ed.frame(), ed.doc.state.rotation);
+            let bd = &ed.doc.state.backdrop;
+            let pad = if bd.enabled && ed.tool != Tool::Crop {
+                bd.padding
+            } else {
+                0.0
+            };
+            view.set_padding(pad);
+        }
+        self.render_canvas();
+        self.sync_overlays();
+        self.sync_inspector();
+        self.sync_status();
+    }
+
+    fn render_canvas(&self) {
+        let scale = self.window.window().scale_factor();
+        let ed = self.ed.borrow();
+        let view = self.view.borrow();
+        let Some(plan) = view.render_plan(scale) else {
+            return;
+        };
+        let key = RenderKey {
+            generation: ed.generation,
+            base_generation: ed.base_generation,
+            editing: ed.editing,
+            plan,
+        };
+        let last = self.last_render.get();
+        if last == Some(key) {
+            return;
+        }
+        let mut renderer = self.renderer.borrow_mut();
+        if last.is_some_and(|l| l.base_generation != key.base_generation) {
+            renderer.invalidate();
+        }
+        let img = renderer.render(&ed.doc, plan.viewport, None, ed.editing);
+        let img = view::rotate_buffer(img, plan.rotation);
+        self.window.set_canvas_image(crate::imaging::to_slint(&img));
+        self.window.set_image_rect(er(plan.screen));
+        self.last_render.set(Some(key));
+    }
+
+    fn sync_overlays(&self) {
+        let w = &self.window;
+        let ed = self.ed.borrow();
+        let view = self.view.borrow();
+        let frame = view.frame_on_screen();
+        w.set_frame_rect(er(frame));
+
+        // Backdrop preview around the frame.
+        let bd = &ed.doc.state.backdrop;
+        let cropping = ed.tool == Tool::Crop;
+        let mut outer = frame.inflate(bd.padding * view.zoom);
+        if let Some(aspect) = bd.aspect.filter(|a| *a > 0.0) {
+            let (ow, oh) = (outer.width, outer.height);
+            let (nw, nh) = if ow / oh < aspect {
+                (oh * aspect, oh)
+            } else {
+                (ow, ow / aspect)
+            };
+            let c = outer.center();
+            outer = Rect::new(c.x - nw / 2.0, c.y - nh / 2.0, nw, nh);
+        }
+        let (a, b, angle) = match &bd.background {
+            Background::Solid { color } => (*color, *color, 0.0),
+            Background::Gradient { from, to, angle } => (*from, *to, *angle),
+        };
+        w.set_backdrop_view(EdBackdropView {
+            enabled: bd.enabled && !cropping,
+            rect: er(outer),
+            a: sc(a),
+            b: sc(b),
+            angle,
+            radius: bd.corner_radius * view.zoom,
+            shadow: bd.shadow,
+        });
+
+        // Selection.
+        let selected = ed
+            .selected
+            .filter(|_| ed.editing.is_none())
+            .and_then(|id| ed.doc.get(id));
+        w.set_has_selection(selected.is_some());
+        let mut handles = Vec::new();
+        if let Some(a) = selected {
+            w.set_selection_rect(er(view.rect_to_screen(a.bounds())));
+            for (i, h) in a.handles().iter().enumerate() {
+                let s = view.to_screen(*h);
+                let kind = match (&a.shape, i) {
+                    (Shape::Arrow { .. }, 2) | (Shape::Magnifier { .. }, 1) => 1,
+                    _ => 0,
+                };
+                handles.push(EdHandle {
+                    x: s.x,
+                    y: s.y,
+                    kind,
+                });
+            }
+        }
+        w.set_handles(ModelRc::new(VecModel::from(handles)));
+
+        // Crop.
+        let crop = ed.crop_draft.filter(|_| cropping);
+        w.set_crop_active(crop.is_some());
+        if let Some(c) = crop {
+            w.set_crop_rect(er(view.rect_to_screen(c)));
+            w.set_crop_size(
+                format!("{} × {}", c.width.round() as i64, c.height.round() as i64).into(),
+            );
+        }
+
+        // Color picker area and OCR matches.
+        w.set_has_color_area(ed.color.area.is_some() && ed.tool == Tool::ColorPicker);
+        if let Some(a) = ed.color.area {
+            w.set_color_area(er(view.rect_to_screen(a)));
+        }
+        let highlights: Vec<EdRect> = self
+            .ocr
+            .borrow()
+            .matches()
+            .into_iter()
+            .map(|r| er(view.rect_to_screen(r)))
+            .collect();
+        w.set_highlights(ModelRc::new(VecModel::from(highlights)));
+
+        // Inline text editor.
+        let editing = ed.editing.and_then(|id| ed.doc.get(id));
+        if let Some(Shape::Text {
+            origin,
+            font_size,
+            bold,
+            background,
+            ..
+        }) = editing.map(|a| &a.shape)
+        {
+            let s = view.to_screen(*origin);
+            let style = &editing.unwrap().style;
+            w.set_text_edit(EdTextEdit {
+                active: true,
+                x: s.x,
+                y: s.y,
+                font_size: (font_size * view.zoom).max(6.0),
+                color: sc(style.stroke),
+                bold: *bold,
+                has_bg: background.is_some(),
+                bg: background.map(sc).unwrap_or_default(),
+            });
+        } else {
+            w.set_text_edit(EdTextEdit::default());
+        }
+        let editing_now = editing.is_some();
+        if self.was_editing.replace(editing_now) && !editing_now {
+            w.invoke_focus_canvas();
+        }
+
+        w.set_cursor_kind(self.cursor_kind(&ed, &view));
+    }
+
+    fn cursor_kind(&self, ed: &Editor, view: &View) -> i32 {
+        if self.pan_from.get().is_some() {
+            return 5;
+        }
+        if self.space_down.get() {
+            return 4;
+        }
+        let (x, y) = self.hover.get();
+        let p = view.from_screen(x, y);
+        let tol = view.to_canvas_len(7.0);
+        let on_handle = ed
+            .selected
+            .and_then(|id| ed.doc.get(id))
+            .is_some_and(|a| a.handles().iter().any(|h| h.distance(p) <= tol));
+        if on_handle {
+            return 6;
+        }
+        match ed.tool {
+            Tool::Select => {
+                if ed.doc.hit_test(p, tol).is_some() {
+                    2
+                } else {
+                    0
+                }
+            }
+            Tool::Text => 3,
+            Tool::Crop => {
+                let on_crop_handle = ed.crop_draft.is_some_and(|r| {
+                    model::crop_handles(r)
+                        .iter()
+                        .any(|h| h.distance(p) <= tol * 1.5)
+                });
+                if on_crop_handle {
+                    6
+                } else if ed.crop_draft.is_some_and(|r| r.contains(p)) {
+                    2
+                } else {
+                    1
+                }
+            }
+            _ => 1,
+        }
+    }
+
+    fn sync_inspector(&self) {
+        let w = &self.window;
+        let ed = self.ed.borrow();
+        let target = ed.style_target();
+        let caps = Capabilities::of(target);
+        let st = ed.current_style();
+        let txt = ed.current_text();
+        let amount = ed.current_amount();
+        let (amin, amax, atext) = match target {
+            Tool::Blur => (2.0, 40.0, format!("{amount:.0} px")),
+            Tool::Pixelate => (4.0, 48.0, format!("{amount:.0} px")),
+            Tool::Spotlight => (0.1, 0.9, format!("{:.0}%", amount * 100.0)),
+            Tool::Magnifier => (1.5, 6.0, format!("{amount:.1}×")),
+            _ => (0.0, 1.0, String::new()),
+        };
+        let shown_color = if target == Tool::Counter {
+            st.fill.unwrap_or(st.stroke)
+        } else {
+            st.stroke
+        };
+        w.set_style(EdStyle {
+            target: if caps.any() {
+                target.name().into()
+            } else {
+                SharedString::new()
+            },
+            show_color: caps.color,
+            show_width: caps.width,
+            show_fill: caps.fill,
+            show_line_style: caps.line_style,
+            show_hand_drawn: caps.hand_drawn,
+            show_shadow: caps.shadow,
+            show_text: caps.text,
+            amount_label: caps.amount.unwrap_or("").into(),
+            amount,
+            amount_min: amin,
+            amount_max: amax,
+            amount_text: atext.into(),
+            color: sc(shown_color),
+            color_index: Color::PALETTE
+                .iter()
+                .position(|c| *c == shown_color.with_alpha(255))
+                .map(|i| i as i32)
+                .unwrap_or(-1),
+            hex: shown_color.to_hex().into(),
+            width: st.width,
+            fill: st.fill.is_some(),
+            opacity: st.opacity,
+            line_style: match st.line_style {
+                snaptern_core::LineStyle::Solid => 0,
+                snaptern_core::LineStyle::Dashed => 1,
+                snaptern_core::LineStyle::Dotted => 2,
+            },
+            hand_drawn: st.hand_drawn,
+            shadow: st.shadow,
+            font_size: txt.font_size,
+            bold: txt.bold,
+            text_bg: txt.background.is_some(),
+        });
+
+        let bd = &ed.doc.state.backdrop;
+        w.set_backdrop(EdBackdrop {
+            enabled: bd.enabled,
+            preset: self
+                .presets
+                .iter()
+                .position(|p| *p == bd.background)
+                .map(|i| i as i32)
+                .unwrap_or(-1),
+            padding: bd.padding,
+            radius: bd.corner_radius,
+            shadow: bd.shadow,
+            aspect: match bd.aspect {
+                None => 0,
+                Some(a) if (a - 16.0 / 9.0).abs() < 0.01 => 1,
+                Some(a) if (a - 4.0 / 3.0).abs() < 0.01 => 2,
+                Some(_) => 3,
+            },
+        });
+
+        // Color tools.
+        let probe = &ed.color;
+        w.set_show_color(ed.tool == Tool::ColorPicker);
+        let mut info = EdColorInfo::default();
+        if let Some(c) = probe.picked {
+            info.has_pick = true;
+            info.color = sc(c);
+            info.hex = c.to_hex().into();
+            info.rgb = c.to_rgb_string().into();
+            info.hsl = c.to_hsl_string().into();
+            info.oklch = c.to_oklch_string().into();
+        }
+        if let (Some(avg), Some(dark)) = (probe.average, probe.darkest) {
+            info.has_area = true;
+            info.average = sc(avg);
+            info.average_hex = avg.to_hex().into();
+            info.darkest = sc(dark);
+            info.darkest_hex = dark.to_hex().into();
+        }
+        if let (Some(fg), Some(bg)) = (probe.fg, probe.bg) {
+            let ratio = fg.contrast_ratio(bg);
+            let lc = fg.apca_contrast(bg);
+            info.has_contrast = true;
+            info.fg = sc(fg);
+            info.bg = sc(bg);
+            info.fg_hex = fg.to_hex().into();
+            info.bg_hex = bg.to_hex().into();
+            info.ratio = format!("{ratio:.2}:1").into();
+            info.aa = ratio >= 4.5;
+            info.aaa = ratio >= 7.0;
+            info.aa_large = ratio >= 3.0;
+            info.apca = format!("Lc {lc:.1}").into();
+            info.apca_level = apca_level(lc.abs()).into();
+        }
+        w.set_color_info(info);
+
+        // Ruler readout.
+        let scale = ed.doc.state.scale_factor;
+        let retina = (scale - 1.0).abs() > 0.01;
+        let physical = self.physical_units.get() || !retina;
+        let ruler = ed.current_ruler().map(|(a, b)| {
+            let k = if physical { 1.0 } else { 1.0 / scale.max(0.01) };
+            let unit = if physical { "px" } else { "pt" };
+            let len = a.distance(b) * k;
+            let (dx, dy) = ((b.x - a.x).abs() * k, (b.y - a.y).abs() * k);
+            let angle = (b.y - a.y).atan2(b.x - a.x).to_degrees();
+            EdRuler {
+                has: true,
+                length: format!("{len:.0} {unit}").into(),
+                detail: format!("Δx {dx:.0} · Δy {dy:.0} · {angle:.0}°").into(),
+                retina,
+                physical,
+            }
+        });
+        let show_ruler = ed.tool == Tool::Ruler || ed.style_target() == Tool::Ruler;
+        w.set_ruler(ruler.filter(|_| show_ruler).unwrap_or_default());
+    }
+
+    fn sync_status(&self) {
+        let w = &self.window;
+        let ed = self.ed.borrow();
+        let view = self.view.borrow();
+        w.set_zoom_text(format!("{:.0}%", view.zoom * 100.0).into());
+        let r = ed.doc.visible_rect();
+        let (pw, ph) = (r.width.round(), r.height.round());
+        let scale = ed.doc.state.scale_factor;
+        let size = if (scale - 1.0).abs() > 0.01 {
+            format!(
+                "{pw} × {ph} px  ·  {} × {} pt @{scale}x",
+                (pw / scale).round(),
+                (ph / scale).round()
+            )
+        } else {
+            format!("{pw} × {ph} px")
+        };
+        w.set_size_text(size.into());
+        let hint = if ed.editing.is_some() {
+            "Type your text · ⌘↩ or click outside to finish".to_string()
+        } else if self.space_down.get() {
+            "Drag to pan".to_string()
+        } else if let Some(a) = ed.selected.and_then(|id| ed.doc.get(id)) {
+            format!(
+                "{} selected · ⌫ delete · ⌘D duplicate · ⌘[ ⌘] arrange",
+                Tool::for_shape(&a.shape).name()
+            )
+        } else {
+            ed.tool.hint().to_string()
+        };
+        w.set_hint_text(hint.into());
+        w.set_tool(ed.tool.index() as i32);
+        w.set_can_undo(ed.can_undo());
+        w.set_can_redo(ed.can_redo());
+        w.set_modified(ed.modified);
+        w.set_has_file(ed.path.is_some());
+        let title = ed
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Screenshot".into());
+        w.set_doc_title(title.into());
+    }
+
+    fn sync_ocr(&self) {
+        let w = &self.window;
+        let o = self.ocr.borrow();
+        w.set_ocr_visible(o.visible);
+        w.set_ocr_phase(o.phase.index());
+        w.set_ocr_message(o.message.clone().into());
+        w.set_ocr_join(o.join_lines);
+        w.set_ocr_summary(o.summary().into());
+        w.set_ocr_sensitive(o.sensitive.len() as i32);
+        let qr: Vec<EdQr> =
+            o.qr.iter()
+                .map(|q| EdQr {
+                    text: q.text.clone().into(),
+                    is_url: q.text.starts_with("http://") || q.text.starts_with("https://"),
+                })
+                .collect();
+        w.set_ocr_qr(ModelRc::new(VecModel::from(qr)));
+    }
+
+    // ----- feedback -----------------------------------------------------------------
+
+    fn toast(&self, text: &str) {
+        let serial = self.toast_serial.get() + 1;
+        self.toast_serial.set(serial);
+        self.window.set_toast_text(text.into());
+        self.window.set_toast_shown(true);
+        let id = self.id;
+        Timer::single_shot(Duration::from_millis(1800), move || {
+            if let Some(this) = EditorWin::find(id)
+                && this.toast_serial.get() == serial
+            {
+                this.window.set_toast_shown(false);
+            }
+        });
+    }
+
+    fn copy_text(&self, text: &str, done: &str) {
+        match crate::clipboard::copy_text(text) {
+            Ok(()) => self.toast(done),
+            Err(e) => self.toast(&format!("Couldn't copy: {e}")),
+        }
+    }
+
+    // ----- input --------------------------------------------------------------------
+
+    fn select_tool(self: &Rc<Self>, tool: Tool) {
+        self.ed.borrow_mut().set_tool(tool);
+        self.schedule();
+    }
+
+    fn pointer(self: &Rc<Self>, kind: i32, button: i32, x: f32, y: f32, mods: Mods) {
+        self.hover.set((x, y));
+        if self.ocr.borrow().visible {
+            return;
+        }
+        match kind {
+            // Down
+            0 => {
+                if button == 2 || (button == 0 && self.space_down.get()) {
+                    self.pan_from.set(Some((x, y)));
+                    self.schedule();
+                    return;
+                }
+                if button != 0 {
+                    return;
+                }
+                let (p, tol) = self.to_canvas(x, y);
+                let outcome = self.ed.borrow_mut().pointer_down(p, tol, mods);
+                self.handle_outcome(outcome);
+                if self.ed.borrow().is_freehand_drag() {
+                    self.start_hold_timer();
+                }
+                self.schedule();
+            }
+            // Up / cancel
+            1 | 3 => {
+                if self.pan_from.take().is_some() {
+                    self.schedule();
+                    return;
+                }
+                if !self.ed.borrow().is_dragging() {
+                    return;
+                }
+                self.hold_timer.stop();
+                let (p, _) = self.to_canvas(x, y);
+                let outcome = self.ed.borrow_mut().pointer_up(p, mods);
+                self.handle_outcome(outcome);
+                self.schedule();
+            }
+            // Move (hover or drag)
+            _ => {
+                if let Some((px, py)) = self.pan_from.get() {
+                    self.view.borrow_mut().pan(x - px, y - py);
+                    self.pan_from.set(Some((x, y)));
+                    self.schedule();
+                    return;
+                }
+                if self.ed.borrow().is_dragging() {
+                    let (p, _) = self.to_canvas(x, y);
+                    self.ed.borrow_mut().pointer_move(p, mods);
+                    self.schedule();
+                } else {
+                    let kind = self.cursor_kind(&self.ed.borrow(), &self.view.borrow());
+                    self.window.set_cursor_kind(kind);
+                }
+            }
+        }
+    }
+
+    fn to_canvas(&self, x: f32, y: f32) -> (snaptern_core::Point, f32) {
+        let view = self.view.borrow();
+        (view.from_screen(x, y), view.to_canvas_len(7.0))
+    }
+
+    fn start_hold_timer(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.hold_timer
+            .start(TimerMode::Repeated, Duration::from_millis(80), move || {
+                let Some(this) = weak.upgrade() else { return };
+                let (changed, active) = {
+                    let mut ed = this.ed.borrow_mut();
+                    (ed.check_hold(Instant::now()), ed.is_freehand_drag())
+                };
+                if changed {
+                    this.schedule();
+                }
+                if !active {
+                    this.hold_timer.stop();
+                }
+            });
+    }
+
+    fn handle_outcome(&self, outcome: Outcome) {
+        match outcome {
+            Outcome::EditText(_) => self.begin_text_ui(),
+            Outcome::ColorPicked => {
+                let hex = self.ed.borrow().color.picked.map(|c| c.to_hex());
+                if let Some(hex) = hex
+                    && self.ed.borrow().color.area.is_none()
+                {
+                    // Like Shottr: a click copies the HEX value right away.
+                    self.copy_text(&hex, &format!("Copied {hex}"));
+                }
+            }
+            Outcome::None => {}
+        }
+    }
+
+    fn begin_text_ui(&self) {
+        let text = self
+            .ed
+            .borrow()
+            .editing_text()
+            .map(|(_, t)| t)
+            .unwrap_or_default();
+        self.window.set_edit_text(text.into());
+        self.was_editing.set(true);
+        self.sync_overlays();
+        self.window.invoke_focus_text();
+    }
+
+    fn double_click(self: &Rc<Self>, x: f32, y: f32) {
+        if self.ocr.borrow().visible || self.ed.borrow().tool == Tool::Crop {
+            return;
+        }
+        let (p, tol) = self.to_canvas(x, y);
+        let outcome = self.ed.borrow_mut().double_click(p, tol);
+        self.handle_outcome(outcome);
+        self.schedule();
+    }
+
+    fn scroll(self: &Rc<Self>, x: f32, y: f32, dx: f32, dy: f32, cmd: bool, shift: bool) -> bool {
+        {
+            let mut view = self.view.borrow_mut();
+            if cmd {
+                let factor = (dy * 0.003).exp().clamp(0.5, 2.0);
+                let z = view.zoom * factor;
+                view.zoom_at(z, x, y);
+            } else if shift && dx == 0.0 {
+                view.pan(dy, 0.0);
+            } else {
+                view.pan(dx, dy);
+            }
+        }
+        self.schedule();
+        true
+    }
+
+    fn key(self: &Rc<Self>, text: &str, cmd: bool, shift: bool, alt: bool, _repeat: bool) -> bool {
+        use slint::platform::Key;
+        let is = |k: Key| text == SharedString::from(k).as_str();
+        let editing = self.ed.borrow().editing.is_some();
+        if editing {
+            if is(Key::Escape) || (cmd && (is(Key::Return) || text == "\n")) {
+                self.ed.borrow_mut().commit_text();
+                self.schedule();
+                return true;
+            }
+            return false;
+        }
+        if self.ocr.borrow().visible {
+            if is(Key::Escape) {
+                self.close_ocr();
+                return true;
+            }
+            return false;
+        }
+        let lower = text.to_lowercase();
+        let ch = lower.chars().next().unwrap_or('\0');
+        let nudge = if shift { 10.0 } else { 1.0 };
+        let handled = if cmd {
+            match ch {
+                'z' if shift => self.action("redo"),
+                'z' => self.action("undo"),
+                'y' => self.action("redo"),
+                'c' => self.copy_or_copy_selection(),
+                'v' => self.paste(),
+                'd' => self.ed.borrow_mut().duplicate_selected(),
+                's' if shift => self.action("save-project"),
+                's' => self.action("save"),
+                'e' if shift => self.action("export"),
+                '[' | '{' => self.ed.borrow_mut().reorder(false),
+                ']' | '}' => self.ed.borrow_mut().reorder(true),
+                '=' | '+' => self.action("zoom-in"),
+                '-' | '_' => self.action("zoom-out"),
+                '0' => self.action("zoom-actual"),
+                '9' => self.action("zoom-fit"),
+                'i' | 'ˆ' if alt => self.action("toggle-inspector"),
+                't' if shift => self.action("ocr"),
+                'p' if shift => self.action("pin"),
+                'w' => {
+                    let _ = self.window.hide();
+                    self.on_close();
+                    true
+                }
+                _ => false,
+            }
+        } else if is(Key::Delete) || is(Key::Backspace) {
+            self.ed.borrow_mut().delete_selected()
+        } else if is(Key::LeftArrow) {
+            self.ed.borrow_mut().nudge(-nudge, 0.0)
+        } else if is(Key::RightArrow) {
+            self.ed.borrow_mut().nudge(nudge, 0.0)
+        } else if is(Key::UpArrow) {
+            self.ed.borrow_mut().nudge(0.0, -nudge)
+        } else if is(Key::DownArrow) {
+            self.ed.borrow_mut().nudge(0.0, nudge)
+        } else if is(Key::Return) || text == "\n" {
+            let tool = self.ed.borrow().tool;
+            if tool == Tool::Crop {
+                self.action("crop-apply")
+            } else {
+                let sel = self.ed.borrow().selected;
+                let started = sel.is_some_and(|id| self.ed.borrow_mut().start_text_edit(id));
+                if started {
+                    self.begin_text_ui();
+                }
+                started
+            }
+        } else if is(Key::Escape) {
+            self.ed.borrow_mut().escape();
+            true
+        } else if text == " " {
+            if !self.space_down.replace(true) {
+                self.schedule();
+            }
+            true
+        } else if let Some(tool) = Tool::from_shortcut(ch).filter(|_| !alt && text.len() == 1) {
+            self.select_tool(tool);
+            true
+        } else {
+            false
+        };
+        if handled {
+            self.schedule();
+        }
+        handled
+    }
+
+    fn key_released(self: &Rc<Self>, text: &str) -> bool {
+        if text == " " && self.space_down.replace(false) {
+            self.schedule();
+            return true;
+        }
+        false
+    }
+
+    fn copy_or_copy_selection(self: &Rc<Self>) -> bool {
+        let selected = {
+            let ed = self.ed.borrow();
+            ed.selected.and_then(|id| ed.doc.get(id)).cloned()
+        };
+        match selected {
+            Some(a) => {
+                ANNOTATION_CLIPBOARD.with(|c| *c.borrow_mut() = Some(a));
+                self.toast("Annotation copied");
+                true
+            }
+            None => self.action("copy"),
+        }
+    }
+
+    fn paste(self: &Rc<Self>) -> bool {
+        if let Some(a) = ANNOTATION_CLIPBOARD.with(|c| c.borrow().clone()) {
+            self.ed.borrow_mut().paste_annotation(&a);
+            return true;
+        }
+        match crate::clipboard::paste_image() {
+            Some(img) => {
+                self.ed.borrow_mut().insert_image(img);
+                self.view.borrow_mut().manual = false;
+                true
+            }
+            None => {
+                self.toast("No image on the clipboard");
+                false
+            }
+        }
+    }
+
+    // ----- inspector edits ----------------------------------------------------------
+
+    fn style_edit(self: &Rc<Self>, key: &str, v: f32) {
+        {
+            let mut ed = self.ed.borrow_mut();
+            let on = v > 0.5;
+            match key {
+                "width" => ed.edit_style("width", |s| s.width = v.round().max(1.0)),
+                "opacity" => ed.edit_style("opacity", |s| s.opacity = v.clamp(0.05, 1.0)),
+                "fill" => ed.edit_style("fill", |s| {
+                    s.fill = on.then(|| s.stroke.with_alpha(96));
+                }),
+                "line-style" => ed.set_line_style(v as i32),
+                "hand-drawn" => ed.edit_style("hand-drawn", |s| s.hand_drawn = on),
+                "shadow" => ed.edit_style("shadow", |s| s.shadow = on),
+                "amount" => ed.edit_amount(v),
+                "font-size" => ed.edit_text_props("font-size", |t| t.font_size = v.round()),
+                "bold" => ed.edit_text_props("bold", |t| t.bold = on),
+                "text-bg" => {
+                    let stroke = ed.current_style().stroke;
+                    let bg = if stroke.relative_luminance() > 0.5 {
+                        Color::rgba(0, 0, 0, 200)
+                    } else {
+                        Color::WHITE
+                    };
+                    ed.edit_text_props("text-bg", |t| t.background = on.then_some(bg));
+                }
+                _ => {}
+            }
+        }
+        self.schedule();
+    }
+
+    fn set_color(self: &Rc<Self>, c: Color) {
+        self.ed.borrow_mut().edit_style("color", |s| {
+            s.stroke = c.with_alpha(s.stroke.a.max(1));
+            if let Some(f) = s.fill {
+                s.fill = Some(c.with_alpha(f.a));
+            }
+        });
+        self.schedule();
+    }
+
+    fn backdrop_edit(self: &Rc<Self>, key: &str, v: f32) {
+        {
+            let presets = &self.presets;
+            let mut ed = self.ed.borrow_mut();
+            let key_name = format!("backdrop-{key}");
+            ed.mutate_coalesced(&key_name, |doc| {
+                let bd = &mut doc.state.backdrop;
+                match key {
+                    "enabled" => bd.enabled = v > 0.5,
+                    "preset" => {
+                        if let Some(p) = presets.get(v as usize) {
+                            bd.background = p.clone();
+                        }
+                    }
+                    "padding" => bd.padding = v.round(),
+                    "radius" => bd.corner_radius = v.round(),
+                    "shadow" => bd.shadow = v,
+                    "aspect" => {
+                        bd.aspect = match v as i32 {
+                            1 => Some(16.0 / 9.0),
+                            2 => Some(4.0 / 3.0),
+                            3 => Some(1.0),
+                            _ => None,
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        }
+        self.schedule();
+    }
+
+    fn color_copy(&self, key: &str) {
+        let probe = self.ed.borrow().color.clone();
+        let value = match key {
+            "hex" => probe.picked.map(|c| c.to_hex()),
+            "rgb" => probe.picked.map(|c| c.to_rgb_string()),
+            "hsl" => probe.picked.map(|c| c.to_hsl_string()),
+            "oklch" => probe.picked.map(|c| c.to_oklch_string()),
+            "average" => probe.average.map(|c| c.to_hex()),
+            "darkest" => probe.darkest.map(|c| c.to_hex()),
+            _ => None,
+        };
+        if let Some(v) = value {
+            self.copy_text(&v, &format!("Copied {v}"));
+        }
+    }
+
+    // ----- actions ------------------------------------------------------------------
+
+    fn action(self: &Rc<Self>, action: &str) -> bool {
+        match action {
+            "undo" => {
+                self.ed.borrow_mut().undo();
+            }
+            "redo" => {
+                self.ed.borrow_mut().redo();
+            }
+            "copy" => {
+                ANNOTATION_CLIPBOARD.with(|c| c.borrow_mut().take());
+                let img = self.export();
+                match crate::clipboard::copy_image(&img) {
+                    Ok(()) => self.toast("Copied to Clipboard"),
+                    Err(e) => self.toast(&format!("Couldn't copy: {e}")),
+                }
+            }
+            "save" => {
+                let img = self.export();
+                match crate::capture_flow::save_image(&self.app, &img) {
+                    Ok(path) => {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        self.ed.borrow_mut().mark_saved(Some(path));
+                        self.toast(&format!("Saved {name}"));
+                    }
+                    Err(e) => self.toast(&format!("Couldn't save: {e}")),
+                }
+            }
+            "save-project" => self.save_project(),
+            "export" => self.export_as(),
+            "insert-image" => self.insert_image_dialog(),
+            "pin" => {
+                let img = self.export();
+                crate::pin::pin_image(&self.app, img);
+            }
+            "ocr" => self.start_ocr(),
+            "ocr-close" => self.close_ocr(),
+            "open-models-dir" => {
+                if let Some(dir) = snaptern_ml::model_dirs().first() {
+                    let _ = std::fs::create_dir_all(dir);
+                    open_external(&dir.display().to_string());
+                }
+            }
+            "remove-background" => self.remove_background(),
+            "rotate-cw" => self.ed.borrow_mut().rotate(true),
+            "rotate-ccw" => self.ed.borrow_mut().rotate(false),
+            "open-folder" => {
+                if let Some(p) = self.ed.borrow().path.clone() {
+                    reveal(&p);
+                }
+            }
+            "toggle-inspector" => {
+                let v = !self.window.get_inspector_visible();
+                self.window.set_inspector_visible(v);
+            }
+            "zoom-in" | "zoom-out" => self.view.borrow_mut().zoom_step(action == "zoom-in"),
+            "zoom-actual" => self.view.borrow_mut().actual_size(),
+            "zoom-fit" => self.view.borrow_mut().fit(),
+            "crop-apply" => self.ed.borrow_mut().apply_crop(),
+            "crop-cancel" => self.ed.borrow_mut().set_tool(Tool::Select),
+            "crop-reset" => {
+                let mut ed = self.ed.borrow_mut();
+                ed.crop_draft = Some(ed.doc.canvas_rect());
+            }
+            _ => {
+                log::warn!("unknown editor action {action}");
+                return false;
+            }
+        }
+        self.schedule();
+        true
+    }
+
+    /// Flattened full-resolution output of the current document.
+    fn export(&self) -> image::RgbaImage {
+        let mut ed = self.ed.borrow_mut();
+        ed.finish_interaction();
+        snaptern_render::export(&ed.doc)
+    }
+
+    fn default_file_stem(&self) -> String {
+        self.ed
+            .borrow()
+            .path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Screenshot".into())
+    }
+
+    fn save_project(&self) {
+        let stem = self.default_file_stem();
+        let dir = self.app.settings.borrow().save_dir.clone();
+        let Some(mut path) = rfd::FileDialog::new()
+            .set_title("Save Project")
+            .set_directory(&dir)
+            .set_file_name(format!("{stem}.snaptern"))
+            .add_filter("Snaptern Project", &["snaptern"])
+            .save_file()
+        else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension("snaptern");
+        }
+        let doc = {
+            let mut ed = self.ed.borrow_mut();
+            ed.finish_interaction();
+            ed.doc.clone()
+        };
+        match snaptern_core::project::save_project(&doc, &path) {
+            Ok(()) => {
+                self.ed.borrow_mut().mark_saved(Some(path.clone()));
+                self.app.add_recent(path.clone());
+                self.toast(&format!(
+                    "Saved {}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+            Err(e) => self.toast(&format!("Couldn't save project: {e}")),
+        }
+    }
+
+    fn export_as(&self) {
+        let stem = self.default_file_stem();
+        let dir = self.app.settings.borrow().save_dir.clone();
+        let Some(mut path) = rfd::FileDialog::new()
+            .set_title("Export As")
+            .set_directory(&dir)
+            .set_file_name(format!("{stem}.png"))
+            .add_filter("PNG", &["png"])
+            .add_filter("JPEG", &["jpg", "jpeg"])
+            .add_filter("WebP", &["webp"])
+            .save_file()
+        else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension("png");
+        }
+        let img = self.export();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("png")
+            .to_ascii_lowercase();
+        let result = if ext == "jpg" || ext == "jpeg" {
+            image::DynamicImage::ImageRgba8(img).to_rgb8().save(&path)
+        } else {
+            img.save(&path)
+        };
+        match result {
+            Ok(()) => {
+                self.ed.borrow_mut().mark_saved(Some(path.clone()));
+                self.toast(&format!(
+                    "Exported {}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+            Err(e) => self.toast(&format!("Couldn't export: {e}")),
+        }
+    }
+
+    fn insert_image_dialog(&self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Insert Image")
+            .add_filter(
+                "Images",
+                &["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"],
+            )
+            .pick_file()
+        else {
+            return;
+        };
+        match crate::imaging::load(&path) {
+            Ok(img) => {
+                self.ed.borrow_mut().insert_image(img);
+                self.view.borrow_mut().manual = false;
+            }
+            Err(e) => self.toast(&format!("Couldn't open image: {e}")),
+        }
+    }
+
+    fn start_ocr(self: &Rc<Self>) {
+        let (base, origin) = {
+            let mut ed = self.ed.borrow_mut();
+            ed.finish_interaction();
+            (ed.doc.base.clone(), ed.doc.state.base_offset)
+        };
+        let join = self.app.settings.borrow().ocr_join_lines;
+        self.ocr.borrow_mut().start(origin, join);
+        self.window.set_ocr_text(SharedString::new());
+        self.sync_ocr();
+        let id = self.id;
+        std::thread::spawn(move || {
+            let result = ocr::run(&base);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(this) = EditorWin::find(id) {
+                    this.finish_ocr(result);
+                }
+            });
+        });
+    }
+
+    fn finish_ocr(self: &Rc<Self>, result: ocr::OcrResult) {
+        let text = {
+            let mut o = self.ocr.borrow_mut();
+            if !o.visible {
+                return;
+            }
+            o.finish(result);
+            o.text()
+        };
+        self.window.set_ocr_text(text.into());
+        self.sync_ocr();
+        self.schedule();
+    }
+
+    fn close_ocr(self: &Rc<Self>) {
+        self.ocr.borrow_mut().visible = false;
+        self.ocr.borrow_mut().query.clear();
+        self.sync_ocr();
+        self.window.invoke_focus_canvas();
+        self.schedule();
+    }
+
+    fn remove_background(self: &Rc<Self>) {
+        if !snaptern_ml::background_removal_available() {
+            self.toast("Background removal model isn't installed");
+            return;
+        }
+        let base = self.ed.borrow().doc.base.clone();
+        self.window.set_busy(true);
+        self.window.set_busy_text("Removing background…".into());
+        let id = self.id;
+        std::thread::spawn(move || {
+            let result = snaptern_ml::remove_background(&base).map_err(|e| e.to_string());
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(this) = EditorWin::find(id) else {
+                    return;
+                };
+                this.window.set_busy(false);
+                match result {
+                    Ok(img) => {
+                        this.ed.borrow_mut().replace_base(img);
+                        this.toast("Background removed");
+                    }
+                    Err(e) => this.toast(&format!("Couldn't remove background: {e}")),
+                }
+                this.schedule();
+            });
+        });
+    }
+
+    fn on_close(&self) {
+        let doc = {
+            let mut ed = self.ed.borrow_mut();
+            ed.finish_interaction();
+            ed.doc.clone()
+        };
+        // Keep the document editable for "reopen last screenshot".
+        std::thread::spawn(move || {
+            let path = last_project_path();
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = snaptern_core::project::save_project(&doc, &path) {
+                log::warn!("saving last document: {e}");
+            }
+        });
+        let id = self.id;
+        // Drop the window outside of its own callback.
+        Timer::single_shot(Duration::ZERO, move || {
+            EDITORS.with(|e| e.borrow_mut().retain(|w| w.id != id));
+        });
+    }
+}
+
+fn apca_level(lc: f32) -> &'static str {
+    match lc {
+        l if l >= 90.0 => "Preferred body text",
+        l if l >= 75.0 => "Body text",
+        l if l >= 60.0 => "Content text",
+        l if l >= 45.0 => "Large text",
+        l if l >= 30.0 => "Spot text only",
+        _ => "Too low",
+    }
+}

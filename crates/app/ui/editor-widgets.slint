@@ -1,0 +1,296 @@
+// Editor-specific data types and small widgets (inspector rows, badges, value rows).
+import { Theme, ToolButton } from "theme.slint";
+import { Slider, Switch, LineEdit } from "std-widgets.slint";
+
+export struct EdTool {
+    icon: image,
+    name: string,
+    key: string,
+    // Draw a separator after this tool.
+    group-end: bool,
+}
+
+export struct EdHandle {
+    x: length,
+    y: length,
+    // 0 = square corner/end handle, 1 = round control handle (curve).
+    kind: int,
+}
+
+export struct EdRect {
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+}
+
+export struct EdStyle {
+    target: string,
+    show-color: bool,
+    show-width: bool,
+    show-fill: bool,
+    show-line-style: bool,
+    show-hand-drawn: bool,
+    show-shadow: bool,
+    show-text: bool,
+    amount-label: string,
+    amount: float,
+    amount-min: float,
+    amount-max: float,
+    amount-text: string,
+    color: color,
+    color-index: int,
+    hex: string,
+    width: float,
+    fill: bool,
+    opacity: float,
+    line-style: int,
+    hand-drawn: bool,
+    shadow: bool,
+    font-size: float,
+    bold: bool,
+    text-bg: bool,
+}
+
+export struct EdBackdrop {
+    enabled: bool,
+    preset: int,
+    padding: float,
+    radius: float,
+    shadow: float,
+    aspect: int,
+}
+
+export struct EdBackdropPreset {
+    a: color,
+    b: color,
+    angle: float,
+}
+
+export struct EdBackdropView {
+    enabled: bool,
+    rect: EdRect,
+    a: color,
+    b: color,
+    angle: float,
+    radius: length,
+    shadow: float,
+}
+
+export struct EdColorInfo {
+    has-pick: bool,
+    color: color,
+    hex: string,
+    rgb: string,
+    hsl: string,
+    oklch: string,
+    has-area: bool,
+    average: color,
+    average-hex: string,
+    darkest: color,
+    darkest-hex: string,
+    has-contrast: bool,
+    fg: color,
+    bg: color,
+    fg-hex: string,
+    bg-hex: string,
+    ratio: string,
+    aa: bool,
+    aaa: bool,
+    aa-large: bool,
+    apca: string,
+    apca-level: string,
+}
+
+export struct EdRuler {
+    has: bool,
+    length: string,
+    detail: string,
+    retina: bool,
+    physical: bool,
+}
+
+export struct EdTextEdit {
+    active: bool,
+    x: length,
+    y: length,
+    font-size: length,
+    color: color,
+    bold: bool,
+    has-bg: bool,
+    bg: color,
+}
+
+export struct EdQr {
+    text: string,
+    is-url: bool,
+}
+
+// Section in the right inspector: small bold title, then content.
+export component InspectorSection inherits Rectangle {
+    in property <string> title;
+    in property <bool> separator: true;
+    VerticalLayout {
+        padding-top: 14px;
+        padding-bottom: 16px;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        if root.title != "": HorizontalLayout {
+            Text {
+                text: root.title;
+                font-size: Theme.font-body;
+                font-weight: 600;
+                color: Theme.text;
+                vertical-alignment: center;
+            }
+        }
+        @children
+    }
+    if separator: Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.separator;
+    }
+}
+
+// Label on the left, content on the right, vertically centered.
+export component InspectorRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <length> label-width: 74px;
+    spacing: 8px;
+    min-height: 24px;
+    Text {
+        width: root.label-width;
+        text: root.label;
+        font-size: Theme.font-body;
+        color: Theme.text-secondary;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    @children
+}
+
+// Slider with a right-aligned value readout.
+export component SliderRow inherits InspectorRow {
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <float> value;
+    in property <float> step: 1;
+    in property <string> value-text;
+    callback changed(float);
+    Slider {
+        horizontal-stretch: 1;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        value: root.value;
+        step: root.step;
+        changed(v) => { root.changed(v); }
+    }
+    Text {
+        width: 40px;
+        text: root.value-text;
+        font-size: Theme.font-small + 1px;
+        color: Theme.text-secondary;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+// Label + macOS switch.
+export component ToggleRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <bool> checked;
+    callback toggled(bool);
+    min-height: 24px;
+    Text {
+        horizontal-stretch: 1;
+        text: root.label;
+        font-size: Theme.font-body;
+        color: Theme.text;
+        vertical-alignment: center;
+    }
+    sw := Switch {
+        checked: root.checked;
+        toggled => { root.toggled(self.checked); }
+    }
+}
+
+// "HEX   #FF3B30   [copy]" row of the color inspector.
+export component ColorValueRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    callback copy();
+    spacing: 6px;
+    height: 26px;
+    Text {
+        width: 46px;
+        text: root.label;
+        font-size: Theme.font-small;
+        font-weight: 600;
+        color: Theme.text-secondary;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        horizontal-stretch: 1;
+        border-radius: Theme.radius-small;
+        background: Theme.dark ? #ffffff0d : #0000000a;
+        Text {
+            x: 8px;
+            width: parent.width - 16px;
+            text: root.value;
+            font-size: Theme.font-small + 1px;
+            color: Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    ToolButton {
+        size: 26px;
+        icon-size: 14px;
+        icon: @image-url("icons/copy.svg");
+        tooltip: "Copy " + root.label;
+        clicked => { root.copy(); }
+    }
+}
+
+// Pass/fail badge for contrast levels.
+export component Badge inherits Rectangle {
+    in property <string> text;
+    in property <bool> pass;
+    height: 20px;
+    width: label.preferred-width + 14px;
+    border-radius: 10px;
+    background: pass ? (Theme.dark ? #30d15833 : #34c75926) : (Theme.dark ? #ffffff14 : #0000000d);
+    label := Text {
+        text: (root.pass ? "✓ " : "✕ ") + root.text;
+        font-size: Theme.font-small;
+        font-weight: 600;
+        color: root.pass ? (Theme.dark ? #30d158 : #248a3d) : Theme.text-secondary;
+    }
+}
+
+// Three pulsing dots used while background work runs (software-renderer friendly).
+export component BusyDots inherits HorizontalLayout {
+    in property <color> dot-color: Theme.text-secondary;
+    spacing: 5px;
+    alignment: center;
+    for i in 3: Rectangle {
+        width: 7px;
+        height: 7px;
+        border-radius: 3.5px;
+        background: root.dot-color;
+        opacity: 0.35 + 0.65 * max(0, sin((animation-tick() / 1ms / 300 - i * 0.9) * 1rad));
+    }
+}
+
+// Rounded swatch tile for color values.
+export component SwatchTile inherits Rectangle {
+    in property <color> swatch;
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    background: swatch;
+    border-width: 0.5px;
+    border-color: Theme.border;
+}

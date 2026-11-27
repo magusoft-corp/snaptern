@@ -1,0 +1,249 @@
+// OCR sheet: recognized text, search, QR codes and sensitive-info redaction.
+import { Theme, PillButton, ToolButton, Separator } from "theme.slint";
+import { TextEdit, LineEdit, Switch, ScrollView } from "std-widgets.slint";
+import { BusyDots, EdQr } from "editor-widgets.slint";
+
+export component OcrSheet inherits Rectangle {
+    // 0 = running, 1 = results, 2 = models missing, 3 = error
+    in property <int> phase;
+    in property <string> message;
+    in-out property <string> text;
+    in property <bool> join-lines;
+    in property <string> summary;
+    in property <[EdQr]> qr-codes;
+    in property <int> sensitive-count;
+    in property <string> models-dir;
+
+    callback close();
+    callback copy-text(string);
+    callback join-toggled(bool);
+    callback search(string);
+    callback qr-copy(int);
+    callback qr-open(int);
+    callback redact(bool);
+    callback open-models-dir();
+
+    width: 540px;
+    height: layout.preferred-height;
+    border-radius: Theme.radius-large;
+    background: Theme.content-bg;
+    border-width: 0.5px;
+    border-color: Theme.border;
+    drop-shadow-blur: 30px;
+    drop-shadow-offset-y: 10px;
+    drop-shadow-color: #0000004d;
+
+    // Swallow clicks so they don't reach the canvas below.
+    TouchArea { }
+
+    layout := VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+
+        HorizontalLayout {
+            spacing: 10px;
+            Image {
+                source: @image-url("icons/scan-text.svg");
+                width: 20px;
+                height: 20px;
+                colorize: Theme.accent;
+                y: (parent.height - self.height) / 2;
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Text {
+                    text: "Recognized Text";
+                    font-size: Theme.font-headline;
+                    font-weight: 600;
+                    color: Theme.text;
+                }
+                if root.summary != "" && root.phase == 1: Text {
+                    text: root.summary;
+                    font-size: Theme.font-small + 1px;
+                    color: Theme.text-secondary;
+                }
+            }
+            ToolButton {
+                icon: @image-url("icons/x.svg");
+                tooltip: "Close";
+                clicked => { root.close(); }
+            }
+        }
+
+        if root.phase == 0: VerticalLayout {
+            height: 220px;
+            alignment: center;
+            spacing: 14px;
+            BusyDots { }
+            Text {
+                text: "Reading text…";
+                horizontal-alignment: center;
+                font-size: Theme.font-body;
+                color: Theme.text-secondary;
+            }
+        }
+
+        if root.phase == 2 || root.phase == 3: VerticalLayout {
+            padding-top: 18px;
+            padding-bottom: 12px;
+            spacing: 10px;
+            alignment: center;
+            Rectangle {
+                height: 56px;
+                Rectangle {
+                    width: 56px;
+                    height: 56px;
+                    border-radius: 28px;
+                    background: Theme.dark ? #ffffff10 : #0000000a;
+                    Image {
+                        source: @image-url("icons/scan-text.svg");
+                        width: 26px;
+                        colorize: Theme.text-secondary;
+                    }
+                }
+            }
+            Text {
+                text: root.phase == 2 ? "Text recognition isn't installed" : "Text recognition failed";
+                horizontal-alignment: center;
+                font-size: Theme.font-headline;
+                font-weight: 600;
+                color: Theme.text;
+            }
+            Text {
+                text: root.message;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                font-size: Theme.font-body;
+                color: Theme.text-secondary;
+            }
+            if root.phase == 2: Rectangle {
+                height: 30px;
+                border-radius: Theme.radius-small;
+                background: Theme.dark ? #ffffff0d : #0000000a;
+                Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    text: root.models-dir;
+                    font-size: Theme.font-small + 1px;
+                    color: Theme.text;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+            }
+            if root.phase == 2: HorizontalLayout {
+                alignment: center;
+                PillButton {
+                    icon: @image-url("icons/folder-open.svg");
+                    text: "Open Models Folder";
+                    clicked => { root.open-models-dir(); }
+                }
+            }
+        }
+
+        if root.phase == 1: VerticalLayout {
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 10px;
+                search := LineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: "Search in text";
+                    accessible-label: "Search recognized text";
+                    edited(t) => { root.search(t); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "Join lines";
+                        font-size: Theme.font-body;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    Switch {
+                        checked: root.join-lines;
+                        accessible-label: "Join lines";
+                        toggled => { root.join-toggled(self.checked); }
+                    }
+                }
+            }
+            TextEdit {
+                height: 210px;
+                text <=> root.text;
+                font-size: Theme.font-body;
+                wrap: word-wrap;
+                accessible-label: "Recognized text";
+            }
+            if root.qr-codes.length > 0: VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: root.qr-codes.length == 1 ? "QR code" : root.qr-codes.length + " QR codes";
+                    font-size: Theme.font-small;
+                    font-weight: 600;
+                    color: Theme.text-secondary;
+                }
+                for qr[i] in root.qr-codes: Rectangle {
+                    height: 36px;
+                    border-radius: Theme.radius;
+                    background: Theme.dark ? #ffffff0d : #00000008;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 4px;
+                        spacing: 8px;
+                        Image {
+                            source: @image-url("icons/qr-code.svg");
+                            width: 16px;
+                            height: 16px;
+                            colorize: Theme.text-secondary;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: qr.text;
+                            font-size: Theme.font-body;
+                            color: Theme.text;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        ToolButton {
+                            size: 28px;
+                            icon-size: 15px;
+                            y: 4px;
+                            icon: @image-url("icons/copy.svg");
+                            tooltip: "Copy";
+                            clicked => { root.qr-copy(i); }
+                        }
+                        if qr.is-url: ToolButton {
+                            size: 28px;
+                            icon-size: 15px;
+                            y: 4px;
+                            icon: @image-url("icons/external-link.svg");
+                            tooltip: "Open link";
+                            clicked => { root.qr-open(i); }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                PillButton {
+                    icon: @image-url("icons/eye-off.svg");
+                    text: root.sensitive-count > 0 ? "Redact " + root.sensitive-count + " Sensitive" : "Redact Sensitive";
+                    enabled: root.sensitive-count > 0;
+                    clicked => { root.redact(false); }
+                }
+                PillButton {
+                    icon: @image-url("icons/droplets.svg");
+                    text: "Blur";
+                    enabled: root.sensitive-count > 0;
+                    clicked => { root.redact(true); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                PillButton {
+                    icon: @image-url("icons/copy.svg");
+                    text: "Copy Text";
+                    primary: true;
+                    clicked => { root.copy-text(root.text); }
+                }
+            }
+        }
+    }
+}

@@ -1,9 +1,749 @@
-import { Theme, PillButton } from "theme.slint";
+// Image editor window: unified toolbar, canvas, inspector, status bar, OCR sheet.
+import { Theme, ToolButton, PillButton, VSeparator, Toast, HudPanel } from "theme.slint";
+import { Palette } from "std-widgets.slint";
+import {
+    EdTool, EdHandle, EdRect, EdStyle, EdBackdrop, EdBackdropPreset, EdBackdropView,
+    EdColorInfo, EdRuler, EdTextEdit, EdQr, BusyDots
+} from "editor-widgets.slint";
+import { Inspector } from "editor-inspector.slint";
+import { OcrSheet } from "editor-ocr.slint";
 
 export component EditorWindow inherits Window {
-    title: "Snaptern";
+    title: root.doc-title + (root.modified ? " — Edited" : "");
+    icon: @image-url("icons/aperture.svg");
     background: Theme.window-bg;
-    preferred-width: 640px;
-    preferred-height: 400px;
-    Text { text: "EditorWindow"; color: Theme.text; }
+    default-font-family: Theme.font-family;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 760px;
+    min-height: 480px;
+
+    // ----- document / view -----
+    in property <string> doc-title: "Snaptern";
+    in property <bool> modified;
+    in property <image> canvas-image;
+    in property <EdRect> image-rect;
+    in property <EdRect> frame-rect;
+    in property <bool> frame-shadow: true;
+    in property <EdBackdropView> backdrop-view;
+    in property <int> cursor-kind;
+    out property <length> canvas-width: canvas.width;
+    out property <length> canvas-height: canvas.height;
+
+    // ----- overlays -----
+    in property <bool> has-selection;
+    in property <EdRect> selection-rect;
+    in property <[EdHandle]> handles;
+    in property <bool> crop-active;
+    in property <EdRect> crop-rect;
+    in property <string> crop-size;
+    in property <[EdRect]> highlights;
+    in property <bool> has-color-area;
+    in property <EdRect> color-area;
+    in property <EdTextEdit> text-edit;
+    in-out property <string> edit-text;
+
+    // ----- toolbar / status -----
+    in property <int> tool: 1;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <string> zoom-text: "100%";
+    in property <string> size-text;
+    in property <string> hint-text;
+    in-out property <bool> inspector-visible: true;
+
+    // ----- inspector -----
+    in property <EdStyle> style;
+    in property <[color]> palette;
+    in property <EdBackdrop> backdrop;
+    in property <[EdBackdropPreset]> presets;
+    in property <EdColorInfo> color-info;
+    in property <bool> show-color;
+    in property <EdRuler> ruler;
+
+    // ----- OCR sheet -----
+    in property <bool> ocr-visible;
+    in property <int> ocr-phase;
+    in property <string> ocr-message;
+    in-out property <string> ocr-text;
+    in property <bool> ocr-join;
+    in property <string> ocr-summary;
+    in property <[EdQr]> ocr-qr;
+    in property <int> ocr-sensitive;
+    in property <string> models-dir;
+
+    // ----- feedback -----
+    in property <string> toast-text;
+    in property <bool> toast-shown;
+    in property <bool> busy;
+    in property <string> busy-text;
+    in property <bool> remove-bg-available: true;
+    in property <bool> has-file;
+
+    callback tool-clicked(int);
+    callback action(string);
+    callback canvas-pointer(int, int, length, length, bool, bool, bool);
+    callback canvas-double(length, length);
+    callback canvas-scroll(length, length, length, length, bool, bool) -> bool;
+    callback canvas-resized();
+    callback key(string, bool, bool, bool, bool) -> bool;
+    callback key-released(string) -> bool;
+    callback text-edited(string);
+    callback style-edit(string, float);
+    callback hex-edit(string);
+    callback palette-pick(int);
+    callback backdrop-edit(string, float);
+    callback color-copy(string);
+    callback color-swap();
+    callback ruler-units(int);
+    callback ocr-copy(string);
+    callback ocr-join-toggled(bool);
+    callback ocr-search(string);
+    callback qr-copy(int);
+    callback qr-open(int);
+    callback ocr-redact(bool);
+
+    public function focus-canvas() {
+        keys.focus();
+    }
+
+    public function focus-text() {
+        text-input.focus();
+    }
+
+    public function set-dark(dark: bool) {
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    property <[EdTool]> tools: [
+        { icon: @image-url("icons/mouse-pointer-2.svg"), name: "Select", key: "V", group-end: true },
+        { icon: @image-url("icons/move-up-right.svg"), name: "Arrow", key: "A" },
+        { icon: @image-url("icons/slash.svg"), name: "Line", key: "L" },
+        { icon: @image-url("icons/square.svg"), name: "Rectangle", key: "R" },
+        { icon: @image-url("icons/circle.svg"), name: "Ellipse", key: "O" },
+        { icon: @image-url("icons/pencil.svg"), name: "Pen", key: "P" },
+        { icon: @image-url("icons/highlighter.svg"), name: "Highlighter", key: "H" },
+        { icon: @image-url("icons/type.svg"), name: "Text", key: "T" },
+        { icon: @image-url("icons/counter.svg"), name: "Counter", key: "N", group-end: true },
+        { icon: @image-url("icons/droplets.svg"), name: "Blur", key: "B" },
+        { icon: @image-url("icons/grid-3x3.svg"), name: "Pixelate", key: "X" },
+        { icon: @image-url("icons/eye-off.svg"), name: "Redact", key: "K" },
+        { icon: @image-url("icons/flashlight.svg"), name: "Spotlight", key: "S" },
+        { icon: @image-url("icons/zoom-in.svg"), name: "Magnifier", key: "M", group-end: true },
+        { icon: @image-url("icons/ruler.svg"), name: "Ruler", key: "U" },
+        { icon: @image-url("icons/crop.svg"), name: "Crop", key: "C" },
+        { icon: @image-url("icons/pipette.svg"), name: "Color Picker", key: "I" },
+    ];
+
+    keys := FocusScope {
+        key-pressed(ev) => {
+            if root.key(ev.text, ev.modifiers.control || ev.modifiers.meta, ev.modifiers.shift, ev.modifiers.alt, ev.repeat) {
+                return accept;
+            }
+            return reject;
+        }
+        key-released(ev) => {
+            if root.key-released(ev.text) {
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            // ================= Toolbar =================
+            toolbar := Rectangle {
+                height: Theme.toolbar-height;
+                background: Theme.toolbar-bg;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 2px;
+                    alignment: start;
+                    for t[i] in root.tools: HorizontalLayout {
+                        spacing: 2px;
+                        ToolButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: t.icon;
+                            tooltip: t.name + "  " + t.key;
+                            checked: i == root.tool;
+                            clicked => { root.tool-clicked(i); }
+                        }
+                        if t.group-end: Rectangle {
+                            width: 13px;
+                            VSeparator {
+                                x: 6px;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        width: 13px;
+                        VSeparator {
+                            x: 6px;
+                        }
+                    }
+                    ToolButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: @image-url("icons/undo-2.svg");
+                        tooltip: "Undo  ⌘Z";
+                        enabled: root.can-undo;
+                        clicked => { root.action("undo"); }
+                    }
+                    ToolButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: @image-url("icons/redo-2.svg");
+                        tooltip: "Redo  ⇧⌘Z";
+                        enabled: root.can-redo;
+                        clicked => { root.action("redo"); }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 8px;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        PillButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: @image-url("icons/scan-text.svg");
+                            text: "Copy Text";
+                            clicked => { root.action("ocr"); }
+                        }
+                        ToolButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: @image-url("icons/pin.svg");
+                            tooltip: "Pin to Screen";
+                            clicked => { root.action("pin"); }
+                        }
+                        PillButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: @image-url("icons/copy.svg");
+                            text: "Copy";
+                            primary: true;
+                            clicked => { root.action("copy"); }
+                        }
+                        PillButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: @image-url("icons/download.svg");
+                            text: "Save";
+                            clicked => { root.action("save"); }
+                        }
+                        more := ToolButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: @image-url("icons/ellipsis.svg");
+                            tooltip: "More";
+                            clicked => { more-menu.show({ x: self.x - 150px, y: self.y + self.height + 4px }); }
+                        }
+                        ToolButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: @image-url("icons/panel-right.svg");
+                            tooltip: "Inspector  ⌥⌘I";
+                            checked: root.inspector-visible;
+                            clicked => { root.action("toggle-inspector"); }
+                        }
+                    }
+                }
+                more-menu := ContextMenuArea {
+                    Menu {
+                        MenuItem {
+                            title: "Save Project…";
+                            icon: @image-url("icons/file-down.svg");
+                            activated => { root.action("save-project"); }
+                        }
+                        MenuItem {
+                            title: "Export As…";
+                            icon: @image-url("icons/share-2.svg");
+                            activated => { root.action("export"); }
+                        }
+                        MenuItem {
+                            title: "Insert Image…";
+                            icon: @image-url("icons/image-plus.svg");
+                            activated => { root.action("insert-image"); }
+                        }
+                        MenuSeparator { }
+                        MenuItem {
+                            title: "Remove Background";
+                            icon: @image-url("icons/wand-sparkles.svg");
+                            enabled: root.remove-bg-available;
+                            activated => { root.action("remove-background"); }
+                        }
+                        MenuItem {
+                            title: "Rotate Right";
+                            icon: @image-url("icons/rotate-cw.svg");
+                            activated => { root.action("rotate-cw"); }
+                        }
+                        MenuItem {
+                            title: "Rotate Left";
+                            icon: @image-url("icons/rotate-ccw.svg");
+                            activated => { root.action("rotate-ccw"); }
+                        }
+                        MenuSeparator { }
+                        MenuItem {
+                            title: "Open Containing Folder";
+                            icon: @image-url("icons/folder-open.svg");
+                            enabled: root.has-file;
+                            activated => { root.action("open-folder"); }
+                        }
+                    }
+                }
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.separator;
+                }
+            }
+
+            // ================= Canvas + inspector =================
+            HorizontalLayout {
+                vertical-stretch: 1;
+                canvas := Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.canvas-bg;
+                    clip: true;
+                    changed width => { root.canvas-resized(); }
+                    changed height => { root.canvas-resized(); }
+
+                    // Backdrop preview (exported output is rendered by snaptern-render).
+                    if root.backdrop-view.enabled: Rectangle {
+                        x: root.backdrop-view.rect.x;
+                        y: root.backdrop-view.rect.y;
+                        width: root.backdrop-view.rect.w;
+                        height: root.backdrop-view.rect.h;
+                        background: @linear-gradient(root.backdrop-view.angle * 1deg, root.backdrop-view.a 0%, root.backdrop-view.b 100%);
+                        drop-shadow-blur: 18px;
+                        drop-shadow-color: #00000040;
+                        drop-shadow-offset-y: 4px;
+                    }
+
+                    // Paper under the image: drop shadow on the neutral canvas.
+                    Rectangle {
+                        x: root.frame-rect.x;
+                        y: root.frame-rect.y;
+                        width: root.frame-rect.w;
+                        height: root.frame-rect.h;
+                        border-radius: root.backdrop-view.enabled ? root.backdrop-view.radius : 0;
+                        background: #ffffff;
+                        drop-shadow-blur: root.backdrop-view.enabled ? 40px * root.backdrop-view.shadow : (root.frame-shadow ? 22px : 0);
+                        drop-shadow-offset-y: root.backdrop-view.enabled ? 14px * root.backdrop-view.shadow : 4px;
+                        drop-shadow-color: root.backdrop-view.enabled ? #00000080 : (Theme.dark ? #00000099 : #00000040);
+                    }
+
+                    Rectangle {
+                        x: root.frame-rect.x;
+                        y: root.frame-rect.y;
+                        width: root.frame-rect.w;
+                        height: root.frame-rect.h;
+                        border-radius: root.backdrop-view.enabled ? root.backdrop-view.radius : 0;
+                        clip: root.backdrop-view.enabled && root.backdrop-view.radius > 0;
+                        Image {
+                            x: root.image-rect.x - parent.x;
+                            y: root.image-rect.y - parent.y;
+                            width: root.image-rect.w;
+                            height: root.image-rect.h;
+                            source: root.canvas-image;
+                            image-fit: fill;
+                        }
+                    }
+
+                    // OCR search matches.
+                    for r in root.highlights: Rectangle {
+                        x: r.x - 2px;
+                        y: r.y - 2px;
+                        width: r.w + 4px;
+                        height: r.h + 4px;
+                        border-radius: 3px;
+                        background: #ffcc0055;
+                        border-width: 1.5px;
+                        border-color: #ffb300;
+                    }
+
+                    // Color picker area.
+                    if root.has-color-area: Rectangle {
+                        x: root.color-area.x;
+                        y: root.color-area.y;
+                        width: root.color-area.w;
+                        height: root.color-area.h;
+                        border-width: 1px;
+                        border-color: #ffffff;
+                        background: #007aff1f;
+                        Rectangle {
+                            x: -1px;
+                            y: -1px;
+                            width: parent.width + 2px;
+                            height: parent.height + 2px;
+                            border-width: 1px;
+                            border-color: #00000066;
+                        }
+                    }
+
+                    // Selection: hairline bounds + handles.
+                    if root.has-selection && !root.text-edit.active: Rectangle {
+                        x: root.selection-rect.x;
+                        y: root.selection-rect.y;
+                        width: root.selection-rect.w;
+                        height: root.selection-rect.h;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+                        border-radius: 2px;
+                    }
+                    for h in root.handles: Rectangle {
+                        x: h.x - self.width / 2;
+                        y: h.y - self.height / 2;
+                        width: h.kind == 1 ? 12px : 10px;
+                        height: self.width;
+                        border-radius: h.kind == 1 ? self.width / 2 : 2.5px;
+                        background: h.kind == 1 ? Theme.accent : #ffffff;
+                        border-width: h.kind == 1 ? 2px : 1px;
+                        border-color: h.kind == 1 ? #ffffff : Theme.accent;
+                        drop-shadow-blur: 3px;
+                        drop-shadow-color: #00000040;
+                    }
+
+                    // Crop: dim outside, frame, thirds, handles, size badge.
+                    if root.crop-active: Rectangle {
+                        property <EdRect> c: root.crop-rect;
+                        Rectangle {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: max(0, c.y);
+                            background: Theme.overlay-dim;
+                        }
+                        Rectangle {
+                            x: 0;
+                            y: c.y + c.h;
+                            width: parent.width;
+                            height: max(0, parent.height - c.y - c.h);
+                            background: Theme.overlay-dim;
+                        }
+                        Rectangle {
+                            x: 0;
+                            y: c.y;
+                            width: max(0, c.x);
+                            height: c.h;
+                            background: Theme.overlay-dim;
+                        }
+                        Rectangle {
+                            x: c.x + c.w;
+                            y: c.y;
+                            width: max(0, parent.width - c.x - c.w);
+                            height: c.h;
+                            background: Theme.overlay-dim;
+                        }
+                        Rectangle {
+                            x: c.x;
+                            y: c.y;
+                            width: c.w;
+                            height: c.h;
+                            border-width: 1px;
+                            border-color: #ffffff;
+                            for i in 2: Rectangle {
+                                x: parent.width * (i + 1) / 3;
+                                width: 1px;
+                                background: #ffffff59;
+                            }
+                            for i in 2: Rectangle {
+                                y: parent.height * (i + 1) / 3;
+                                height: 1px;
+                                background: #ffffff59;
+                            }
+                        }
+                        // L-shaped corner grips and edge bars.
+                        for corner in [
+                            { x: c.x, y: c.y, sx: 1, sy: 1 },
+                            { x: c.x + c.w, y: c.y, sx: -1, sy: 1 },
+                            { x: c.x + c.w, y: c.y + c.h, sx: -1, sy: -1 },
+                            { x: c.x, y: c.y + c.h, sx: 1, sy: -1 },
+                        ]: Rectangle {
+                            Rectangle {
+                                x: corner.sx > 0 ? corner.x - 3px : corner.x - 18px;
+                                y: corner.sy > 0 ? corner.y - 3px : corner.y - 1px;
+                                width: 21px;
+                                height: 4px;
+                                background: #ffffff;
+                                drop-shadow-blur: 2px;
+                                drop-shadow-color: #00000060;
+                            }
+                            Rectangle {
+                                x: corner.sx > 0 ? corner.x - 3px : corner.x - 1px;
+                                y: corner.sy > 0 ? corner.y - 3px : corner.y - 18px;
+                                width: 4px;
+                                height: 21px;
+                                background: #ffffff;
+                                drop-shadow-blur: 2px;
+                                drop-shadow-color: #00000060;
+                            }
+                        }
+                        for edge in [
+                            { x: c.x + c.w / 2 - 10px, y: c.y - 3px, w: 20px, h: 4px },
+                            { x: c.x + c.w / 2 - 10px, y: c.y + c.h - 1px, w: 20px, h: 4px },
+                            { x: c.x - 3px, y: c.y + c.h / 2 - 10px, w: 4px, h: 20px },
+                            { x: c.x + c.w - 1px, y: c.y + c.h / 2 - 10px, w: 4px, h: 20px },
+                        ]: Rectangle {
+                            x: edge.x;
+                            y: edge.y;
+                            width: edge.w;
+                            height: edge.h;
+                            background: #ffffff;
+                            drop-shadow-blur: 2px;
+                            drop-shadow-color: #00000060;
+                        }
+                        Rectangle {
+                            x: c.x + (c.w - self.width) / 2;
+                            y: c.y + c.h + 10px > parent.height - 30px ? c.y + c.h - 32px : c.y + c.h + 10px;
+                            width: size-label.preferred-width + 16px;
+                            height: 22px;
+                            border-radius: 11px;
+                            background: #1c1c1ee6;
+                            size-label := Text {
+                                text: root.crop-size;
+                                font-size: Theme.font-small;
+                                font-weight: 500;
+                                color: #ffffff;
+                            }
+                        }
+                    }
+
+                    canvas-touch := TouchArea {
+                        mouse-cursor: root.cursor-kind == 1 ? MouseCursor.crosshair
+                            : root.cursor-kind == 2 ? MouseCursor.move
+                            : root.cursor-kind == 3 ? MouseCursor.text
+                            : root.cursor-kind == 4 ? MouseCursor.grab
+                            : root.cursor-kind == 5 ? MouseCursor.grabbing
+                            : root.cursor-kind == 6 ? MouseCursor.pointer
+                            : MouseCursor.default;
+                        pointer-event(ev) => {
+                            root.canvas-pointer(
+                                ev.kind == PointerEventKind.down ? 0 : ev.kind == PointerEventKind.up ? 1 : ev.kind == PointerEventKind.move ? 2 : 3,
+                                ev.button == PointerEventButton.left ? 0 : ev.button == PointerEventButton.right ? 1 : ev.button == PointerEventButton.middle ? 2 : 3,
+                                self.mouse-x, self.mouse-y,
+                                ev.modifiers.shift, ev.modifiers.alt, ev.modifiers.control || ev.modifiers.meta);
+                            if ev.kind == PointerEventKind.down && !root.text-edit.active {
+                                keys.focus();
+                            }
+                        }
+                        double-clicked => {
+                            root.canvas-double(self.mouse-x, self.mouse-y);
+                        }
+                        scroll-event(ev) => {
+                            if root.canvas-scroll(self.mouse-x, self.mouse-y, ev.delta-x, ev.delta-y, ev.modifiers.control || ev.modifiers.meta, ev.modifiers.shift) {
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+
+                    // Inline text editor placed over the annotation being edited.
+                    Rectangle {
+                        visible: root.text-edit.active;
+                        x: root.text-edit.x - 6px;
+                        y: root.text-edit.y - 3px;
+                        width: max(text-input.preferred-width, root.text-edit.font-size * 2) + 12px;
+                        height: text-input.preferred-height + 6px;
+                        border-radius: root.text-edit.has-bg ? self.height / 4 : 3px;
+                        background: root.text-edit.has-bg ? root.text-edit.bg : transparent;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+                        text-input := TextInput {
+                            x: 6px;
+                            y: 3px;
+                            width: max(self.preferred-width, root.text-edit.font-size * 2);
+                            text <=> root.edit-text;
+                            single-line: false;
+                            enabled: root.text-edit.active;
+                            font-size: root.text-edit.font-size;
+                            font-weight: root.text-edit.bold ? 700 : 500;
+                            color: root.text-edit.color;
+                            selection-background-color: #007aff55;
+                            accessible-label: "Annotation text";
+                            edited => { root.text-edited(self.text); }
+                        }
+                    }
+
+                    // Crop actions HUD.
+                    if root.crop-active: HudPanel {
+                        x: (parent.width - self.width) / 2;
+                        y: 14px;
+                        width: crop-bar.preferred-width;
+                        height: 44px;
+                        crop-bar := HorizontalLayout {
+                            padding: 8px;
+                            padding-left: 14px;
+                            spacing: 8px;
+                            Text {
+                                text: "Crop";
+                                font-size: Theme.font-body;
+                                font-weight: 600;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { width: 8px; }
+                            PillButton {
+                                text: "Reset";
+                                clicked => { root.action("crop-reset"); }
+                            }
+                            PillButton {
+                                text: "Cancel";
+                                clicked => { root.action("crop-cancel"); }
+                            }
+                            PillButton {
+                                icon: @image-url("icons/check.svg");
+                                text: "Apply";
+                                primary: true;
+                                clicked => { root.action("crop-apply"); }
+                            }
+                        }
+                    }
+
+                    // Long-running work (background removal).
+                    if root.busy: HudPanel {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 220px;
+                        height: 92px;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 12px;
+                            BusyDots { }
+                            Text {
+                                text: root.busy-text;
+                                horizontal-alignment: center;
+                                font-size: Theme.font-body;
+                                color: Theme.text;
+                            }
+                        }
+                    }
+
+                    Toast {
+                        x: (parent.width - self.width) / 2;
+                        y: parent.height - self.height - 22px;
+                        text: root.toast-text;
+                        shown: root.toast-shown;
+                    }
+                }
+
+                if root.inspector-visible: Inspector {
+                    width: 264px;
+                    style: root.style;
+                    palette: root.palette;
+                    backdrop: root.backdrop;
+                    presets: root.presets;
+                    color-info: root.color-info;
+                    show-color: root.show-color;
+                    ruler: root.ruler;
+                    style-edit(k, v) => { root.style-edit(k, v); }
+                    hex-edit(t) => { root.hex-edit(t); }
+                    palette-pick(i) => { root.palette-pick(i); }
+                    backdrop-edit(k, v) => { root.backdrop-edit(k, v); }
+                    color-copy(k) => { root.color-copy(k); }
+                    color-swap => { root.color-swap(); }
+                    ruler-units(i) => { root.ruler-units(i); }
+                }
+            }
+
+            // ================= Status bar =================
+            Rectangle {
+                height: 28px;
+                background: Theme.toolbar-bg;
+                Rectangle {
+                    y: 0;
+                    height: 1px;
+                    background: Theme.separator;
+                }
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 14px;
+                    spacing: 2px;
+                    ToolButton {
+                        y: (parent.height - self.height) / 2;
+                        size: 22px;
+                        icon-size: 13px;
+                        icon: @image-url("icons/zoom-out.svg");
+                        tooltip: "Zoom Out  ⌘−";
+                        clicked => { root.action("zoom-out"); }
+                    }
+                    Rectangle {
+                        width: 52px;
+                        accessible-role: button;
+                        accessible-label: "Actual size";
+                        Text {
+                            text: root.zoom-text;
+                            font-size: Theme.font-small + 1px;
+                            font-weight: 500;
+                            color: Theme.text;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.action("zoom-actual"); }
+                        }
+                    }
+                    ToolButton {
+                        y: (parent.height - self.height) / 2;
+                        size: 22px;
+                        icon-size: 13px;
+                        icon: @image-url("icons/zoom-in.svg");
+                        tooltip: "Zoom In  ⌘+";
+                        clicked => { root.action("zoom-in"); }
+                    }
+                    ToolButton {
+                        y: (parent.height - self.height) / 2;
+                        size: 22px;
+                        icon-size: 13px;
+                        icon: @image-url("icons/maximize.svg");
+                        tooltip: "Zoom to Fit  ⌘9";
+                        clicked => { root.action("zoom-fit"); }
+                    }
+                    Rectangle {
+                        width: 17px;
+                        VSeparator {
+                            height: 14px;
+                        }
+                    }
+                    Text {
+                        text: root.size-text;
+                        font-size: Theme.font-small + 1px;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: root.hint-text;
+                        font-size: Theme.font-small + 1px;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+
+        // ================= OCR sheet =================
+        if root.ocr-visible: Rectangle {
+            background: #00000026;
+            TouchArea {
+                clicked => { root.action("ocr-close"); }
+            }
+            OcrSheet {
+                x: (parent.width - self.width) / 2;
+                y: Theme.toolbar-height;
+                phase: root.ocr-phase;
+                message: root.ocr-message;
+                text <=> root.ocr-text;
+                join-lines: root.ocr-join;
+                summary: root.ocr-summary;
+                qr-codes: root.ocr-qr;
+                sensitive-count: root.ocr-sensitive;
+                models-dir: root.models-dir;
+                close => { root.action("ocr-close"); }
+                copy-text(t) => { root.ocr-copy(t); }
+                join-toggled(b) => { root.ocr-join-toggled(b); }
+                search(t) => { root.ocr-search(t); }
+                qr-copy(i) => { root.qr-copy(i); }
+                qr-open(i) => { root.qr-open(i); }
+                redact(blur) => { root.ocr-redact(blur); }
+                open-models-dir => { root.action("open-models-dir"); }
+            }
+        }
+    }
 }

@@ -1,0 +1,1654 @@
+//! Editor model: document, tools, pointer gestures, selection and undo/redo.
+//! Pure logic (no Slint), so every interaction is unit-testable.
+
+use image::RgbaImage;
+use snaptern_core::annotation::recognize_shape;
+use snaptern_core::color::{average_color, darkest_color};
+use snaptern_core::{
+    AnnotationId, Color, DocState, Document, History, LineStyle, Point, Rect, Shape, Style,
+    TextAlign,
+};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const HISTORY_LIMIT: usize = 200;
+/// How long the pointer must rest for Draw & Hold shape recognition.
+pub const HOLD_DELAY: Duration = Duration::from_millis(600);
+/// Consecutive edits of the same inspector control within this window merge into one undo step.
+const COALESCE: Duration = Duration::from_millis(900);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tool {
+    Select,
+    Arrow,
+    Line,
+    Rect,
+    Ellipse,
+    Pen,
+    Highlighter,
+    Text,
+    Counter,
+    Blur,
+    Pixelate,
+    Redact,
+    Spotlight,
+    Magnifier,
+    Ruler,
+    Crop,
+    ColorPicker,
+}
+
+impl Tool {
+    /// Toolbar order (the Slint side lists icons in the same order).
+    pub const ALL: [Tool; 17] = [
+        Tool::Select,
+        Tool::Arrow,
+        Tool::Line,
+        Tool::Rect,
+        Tool::Ellipse,
+        Tool::Pen,
+        Tool::Highlighter,
+        Tool::Text,
+        Tool::Counter,
+        Tool::Blur,
+        Tool::Pixelate,
+        Tool::Redact,
+        Tool::Spotlight,
+        Tool::Magnifier,
+        Tool::Ruler,
+        Tool::Crop,
+        Tool::ColorPicker,
+    ];
+
+    pub fn index(self) -> usize {
+        Tool::ALL.iter().position(|t| *t == self).unwrap_or(0)
+    }
+
+    pub fn from_index(i: usize) -> Tool {
+        Tool::ALL.get(i).copied().unwrap_or(Tool::Select)
+    }
+
+    pub fn shortcut(self) -> char {
+        match self {
+            Tool::Select => 'v',
+            Tool::Arrow => 'a',
+            Tool::Line => 'l',
+            Tool::Rect => 'r',
+            Tool::Ellipse => 'o',
+            Tool::Pen => 'p',
+            Tool::Highlighter => 'h',
+            Tool::Text => 't',
+            Tool::Counter => 'n',
+            Tool::Blur => 'b',
+            Tool::Pixelate => 'x',
+            Tool::Redact => 'k',
+            Tool::Spotlight => 's',
+            Tool::Magnifier => 'm',
+            Tool::Ruler => 'u',
+            Tool::Crop => 'c',
+            Tool::ColorPicker => 'i',
+        }
+    }
+
+    pub fn from_shortcut(c: char) -> Option<Tool> {
+        let c = c.to_ascii_lowercase();
+        Tool::ALL.iter().copied().find(|t| t.shortcut() == c)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Tool::Select => "Select",
+            Tool::Arrow => "Arrow",
+            Tool::Line => "Line",
+            Tool::Rect => "Rectangle",
+            Tool::Ellipse => "Ellipse",
+            Tool::Pen => "Pen",
+            Tool::Highlighter => "Highlighter",
+            Tool::Text => "Text",
+            Tool::Counter => "Counter",
+            Tool::Blur => "Blur",
+            Tool::Pixelate => "Pixelate",
+            Tool::Redact => "Redact",
+            Tool::Spotlight => "Spotlight",
+            Tool::Magnifier => "Magnifier",
+            Tool::Ruler => "Ruler",
+            Tool::Crop => "Crop",
+            Tool::ColorPicker => "Color Picker",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Tool::Select => "Click to select · drag to move · ⌫ deletes",
+            Tool::Arrow => "Drag to draw · ⇧ snaps to 45° · drag the middle handle to curve",
+            Tool::Line => "Drag to draw · ⇧ snaps to 45°",
+            Tool::Rect => "Drag to draw · ⇧ for a square",
+            Tool::Ellipse => "Drag to draw · ⇧ for a circle",
+            Tool::Pen => "Draw freely · hold still to turn the stroke into a shape",
+            Tool::Highlighter => "Drag across text to highlight it",
+            Tool::Text => "Click to add text · double-click text to edit",
+            Tool::Counter => "Click to place numbered steps",
+            Tool::Blur => "Drag over the area to blur",
+            Tool::Pixelate => "Drag over the area to pixelate",
+            Tool::Redact => "Drag to cover content with a solid box",
+            Tool::Spotlight => "Drag to highlight an area and dim the rest",
+            Tool::Magnifier => "Press on the detail, drag to place the loupe",
+            Tool::Ruler => "Drag to measure · ⇧ snaps to 45°",
+            Tool::Crop => "Drag the handles · Return to apply · Esc to cancel",
+            Tool::ColorPicker => "Click to pick · ⇧-click for background · drag for area colors",
+        }
+    }
+
+    /// Which tool's style controls apply to an existing shape.
+    pub fn for_shape(shape: &Shape) -> Tool {
+        match shape {
+            Shape::Arrow { .. } => Tool::Arrow,
+            Shape::Line { .. } => Tool::Line,
+            Shape::Rect { .. } => Tool::Rect,
+            Shape::Ellipse { .. } => Tool::Ellipse,
+            Shape::Freehand { .. } => Tool::Pen,
+            Shape::Highlighter { .. } => Tool::Highlighter,
+            Shape::Text { .. } => Tool::Text,
+            Shape::Counter { .. } => Tool::Counter,
+            Shape::Blur { .. } => Tool::Blur,
+            Shape::Pixelate { .. } => Tool::Pixelate,
+            Shape::Redact { .. } => Tool::Redact,
+            Shape::Spotlight { .. } => Tool::Spotlight,
+            Shape::Magnifier { .. } => Tool::Magnifier,
+            Shape::Measure { .. } => Tool::Ruler,
+            Shape::Image { .. } => Tool::Select,
+        }
+    }
+
+    pub fn draws(self) -> bool {
+        !matches!(self, Tool::Select | Tool::Crop | Tool::ColorPicker)
+    }
+}
+
+/// Which inspector controls make sense for a tool.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    pub color: bool,
+    pub width: bool,
+    pub fill: bool,
+    pub line_style: bool,
+    pub hand_drawn: bool,
+    pub shadow: bool,
+    pub text: bool,
+    /// Blur radius, pixel size, spotlight dim or magnifier zoom.
+    pub amount: Option<&'static str>,
+}
+
+impl Capabilities {
+    pub fn of(tool: Tool) -> Self {
+        use Tool::*;
+        Capabilities {
+            color: !matches!(
+                tool,
+                Select | Blur | Pixelate | Spotlight | Crop | ColorPicker
+            ),
+            width: matches!(
+                tool,
+                Arrow | Line | Rect | Ellipse | Pen | Highlighter | Magnifier | Ruler
+            ),
+            fill: matches!(tool, Rect | Ellipse),
+            line_style: matches!(tool, Arrow | Line | Rect | Ellipse | Pen | Ruler),
+            hand_drawn: matches!(tool, Arrow | Line | Rect | Ellipse | Text),
+            shadow: matches!(
+                tool,
+                Arrow | Line | Rect | Ellipse | Pen | Text | Counter | Magnifier
+            ),
+            text: tool == Text,
+            amount: match tool {
+                Blur => Some("Blur radius"),
+                Pixelate => Some("Pixel size"),
+                Spotlight => Some("Dim"),
+                Magnifier => Some("Zoom"),
+                _ => None,
+            },
+        }
+    }
+
+    pub fn any(&self) -> bool {
+        self.color || self.width || self.amount.is_some() || self.text
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub shift: bool,
+    pub alt: bool,
+    pub cmd: bool,
+}
+
+/// What the UI must do after a pointer event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    None,
+    /// Show the inline text editor for this annotation.
+    EditText(AnnotationId),
+    /// A color was picked; show the color inspector.
+    ColorPicked,
+}
+
+#[derive(Debug, Clone)]
+enum Drag {
+    Create {
+        id: AnnotationId,
+        start: Point,
+    },
+    Freehand {
+        id: AnnotationId,
+        anchor: Point,
+        since: Instant,
+    },
+    /// Freehand stroke that was turned into a clean shape; ignore further motion.
+    Recognized,
+    Move {
+        id: AnnotationId,
+        last: Point,
+    },
+    Handle {
+        id: AnnotationId,
+        index: usize,
+    },
+    CropNew {
+        start: Point,
+    },
+    CropMove {
+        last: Point,
+    },
+    CropHandle {
+        index: usize,
+    },
+    ColorArea {
+        start: Point,
+    },
+}
+
+/// Color picker results shown in the inspector.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ColorProbe {
+    pub picked: Option<Color>,
+    pub average: Option<Color>,
+    pub darkest: Option<Color>,
+    /// Text color for the contrast checker.
+    pub fg: Option<Color>,
+    /// Background color for the contrast checker.
+    pub bg: Option<Color>,
+    /// Area being measured (canvas space), shown on the canvas.
+    pub area: Option<Rect>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextDefaults {
+    pub font_size: f32,
+    pub bold: bool,
+    pub background: Option<Color>,
+}
+
+pub struct Editor {
+    pub doc: Document,
+    history: History,
+    /// Parallel to `history`: the base image replaced by each undo step, if any.
+    base_undo: Vec<Option<Arc<RgbaImage>>>,
+    base_redo: Vec<Option<Arc<RgbaImage>>>,
+    pub tool: Tool,
+    pub selected: Option<AnnotationId>,
+    styles: HashMap<Tool, Style>,
+    amounts: HashMap<Tool, f32>,
+    pub text: TextDefaults,
+    drag: Option<Drag>,
+    gesture_before: Option<DocState>,
+    last_edit: Option<(String, Instant)>,
+    /// Crop rect being edited while the crop tool is active.
+    pub crop_draft: Option<Rect>,
+    /// Text annotation being edited inline (not drawn by the renderer).
+    pub editing: Option<AnnotationId>,
+    /// Bumped on every change that affects rendering.
+    pub generation: u64,
+    /// Bumped when the base image is replaced (renderer caches must be dropped).
+    pub base_generation: u64,
+    pub color: ColorProbe,
+    /// Last measured ruler, in canvas pixels.
+    pub ruler: Option<(Point, Point)>,
+    /// File this document was opened from or last saved to.
+    pub path: Option<PathBuf>,
+    /// Unsaved changes since open/save.
+    pub modified: bool,
+}
+
+pub fn default_style(tool: Tool) -> Style {
+    let base = Style::default();
+    match tool {
+        Tool::Arrow => Style { width: 5.0, ..base },
+        Tool::Highlighter => Style {
+            stroke: Color::YELLOW,
+            width: 20.0,
+            shadow: false,
+            ..base
+        },
+        Tool::Pen => Style {
+            width: 4.0,
+            shadow: false,
+            ..base
+        },
+        Tool::Counter => Style {
+            fill: Some(Color::RED),
+            ..base
+        },
+        Tool::Blur | Tool::Pixelate | Tool::Spotlight | Tool::Crop | Tool::ColorPicker => Style {
+            shadow: false,
+            ..base
+        },
+        Tool::Redact => Style {
+            stroke: Color::BLACK,
+            fill: Some(Color::BLACK),
+            shadow: false,
+            ..base
+        },
+        Tool::Magnifier => Style {
+            stroke: Color::WHITE,
+            width: 4.0,
+            ..base
+        },
+        Tool::Ruler => Style {
+            stroke: Color::BLUE,
+            width: 2.0,
+            shadow: false,
+            ..base
+        },
+        _ => base,
+    }
+}
+
+fn default_amount(tool: Tool) -> f32 {
+    match tool {
+        Tool::Blur => 14.0,
+        Tool::Pixelate => 12.0,
+        Tool::Spotlight => 0.55,
+        Tool::Magnifier => 2.0,
+        _ => 0.0,
+    }
+}
+
+/// Snaps `p` so the segment from `origin` is a multiple of 45°.
+pub fn snap_45(origin: Point, p: Point) -> Point {
+    let (dx, dy) = (p.x - origin.x, p.y - origin.y);
+    let len = (dx * dx + dy * dy).sqrt();
+    let step = std::f32::consts::FRAC_PI_4;
+    let angle = (dy.atan2(dx) / step).round() * step;
+    Point::new(origin.x + len * angle.cos(), origin.y + len * angle.sin())
+}
+
+/// Rect from a drag; `square` keeps sides equal (Shift).
+pub fn drag_rect(start: Point, p: Point, square: bool) -> Rect {
+    if !square {
+        return Rect::from_points(start, p);
+    }
+    let side = (p.x - start.x).abs().max((p.y - start.y).abs());
+    let q = Point::new(
+        start.x + side * (p.x - start.x).signum(),
+        start.y + side * (p.y - start.y).signum(),
+    );
+    Rect::from_points(start, q)
+}
+
+/// Crop rect handles: 4 corners then 4 edge midpoints.
+pub fn crop_handles(r: Rect) -> [Point; 8] {
+    let c = r.center();
+    [
+        Point::new(r.x, r.y),
+        Point::new(r.right(), r.y),
+        Point::new(r.right(), r.bottom()),
+        Point::new(r.x, r.bottom()),
+        Point::new(c.x, r.y),
+        Point::new(r.right(), c.y),
+        Point::new(c.x, r.bottom()),
+        Point::new(r.x, c.y),
+    ]
+}
+
+fn move_crop_handle(r: Rect, index: usize, p: Point) -> Rect {
+    let (mut x0, mut y0, mut x1, mut y1) = (r.x, r.y, r.right(), r.bottom());
+    match index {
+        0 => (x0, y0) = (p.x, p.y),
+        1 => (x1, y0) = (p.x, p.y),
+        2 => (x1, y1) = (p.x, p.y),
+        3 => (x0, y1) = (p.x, p.y),
+        4 => y0 = p.y,
+        5 => x1 = p.x,
+        6 => y1 = p.y,
+        _ => x0 = p.x,
+    }
+    Rect::from_points(Point::new(x0, y0), Point::new(x1, y1))
+}
+
+impl Editor {
+    pub fn new(doc: Document) -> Self {
+        let styles = Tool::ALL.iter().map(|t| (*t, default_style(*t))).collect();
+        let amounts = Tool::ALL.iter().map(|t| (*t, default_amount(*t))).collect();
+        Self {
+            doc,
+            history: History::new(HISTORY_LIMIT),
+            base_undo: Vec::new(),
+            base_redo: Vec::new(),
+            tool: Tool::Arrow,
+            selected: None,
+            styles,
+            amounts,
+            text: TextDefaults {
+                font_size: 28.0,
+                bold: true,
+                background: None,
+            },
+            drag: None,
+            gesture_before: None,
+            last_edit: None,
+            crop_draft: None,
+            editing: None,
+            generation: 1,
+            base_generation: 1,
+            color: ColorProbe::default(),
+            ruler: None,
+            path: None,
+            modified: false,
+        }
+    }
+
+    /// Applies user defaults from settings (stroke width and color).
+    pub fn apply_defaults(&mut self, width: f32, color: Option<Color>) {
+        for tool in [
+            Tool::Arrow,
+            Tool::Line,
+            Tool::Rect,
+            Tool::Ellipse,
+            Tool::Pen,
+            Tool::Text,
+        ] {
+            let s = self.styles.get_mut(&tool).unwrap();
+            if width > 0.0 && tool != Tool::Arrow {
+                s.width = width;
+            }
+            if let Some(c) = color {
+                s.stroke = c;
+            }
+        }
+        if let Some(c) = color {
+            self.styles.get_mut(&Tool::Counter).unwrap().fill = Some(c);
+        }
+    }
+
+    // ----- history -------------------------------------------------------------------
+
+    fn touch(&mut self) {
+        self.generation += 1;
+        self.modified = true;
+    }
+
+    fn push_history(&mut self, before: &DocState, base: Option<Arc<RgbaImage>>) {
+        self.history.record(before);
+        self.base_undo.push(base);
+        if self.base_undo.len() > HISTORY_LIMIT {
+            self.base_undo.remove(0);
+        }
+        self.base_redo.clear();
+    }
+
+    /// Records an undo point and applies `f` as one step.
+    pub fn mutate<R>(&mut self, f: impl FnOnce(&mut Document) -> R) -> R {
+        self.last_edit = None;
+        let before = self.doc.state.clone();
+        let r = f(&mut self.doc);
+        if self.doc.state != before {
+            self.push_history(&before, None);
+            self.touch();
+        }
+        r
+    }
+
+    /// Like [`mutate`](Self::mutate), but repeated edits with the same `key` in quick
+    /// succession (slider drags) merge into a single undo step.
+    pub fn mutate_coalesced(&mut self, key: &str, f: impl FnOnce(&mut Document)) {
+        let now = Instant::now();
+        let merge = matches!(&self.last_edit, Some((k, t)) if k == key && now - *t < COALESCE);
+        let before = self.doc.state.clone();
+        f(&mut self.doc);
+        if self.doc.state != before {
+            if !merge {
+                self.push_history(&before, None);
+            }
+            self.touch();
+        }
+        self.last_edit = Some((key.to_string(), now));
+    }
+
+    /// Replaces the base image as one undoable step (e.g. background removal).
+    pub fn replace_base(&mut self, image: RgbaImage) {
+        let before = self.doc.state.clone();
+        let old = std::mem::replace(&mut self.doc.base, Arc::new(image));
+        self.push_history(&before, Some(old));
+        self.base_generation += 1;
+        self.touch();
+    }
+
+    fn begin_gesture(&mut self) {
+        self.last_edit = None;
+        if self.gesture_before.is_none() {
+            self.gesture_before = Some(self.doc.state.clone());
+        }
+    }
+
+    fn end_gesture(&mut self) {
+        if let Some(before) = self.gesture_before.take()
+            && before != self.doc.state
+        {
+            self.push_history(&before, None);
+            self.modified = true;
+        }
+    }
+
+    /// Abandons the gesture in progress, restoring the document as it was before it.
+    fn cancel_gesture(&mut self) {
+        if let Some(before) = self.gesture_before.take() {
+            self.doc.state = before;
+            self.generation += 1;
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.finish_interaction();
+        if !self.history.undo(&mut self.doc.state) {
+            return false;
+        }
+        if let Some(Some(old)) = self
+            .base_undo
+            .pop()
+            .map(|b| b.map(|old| std::mem::replace(&mut self.doc.base, old)))
+        {
+            self.base_redo.push(Some(old));
+            self.base_generation += 1;
+        } else {
+            self.base_redo.push(None);
+        }
+        self.after_history_jump();
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.finish_interaction();
+        if !self.history.redo(&mut self.doc.state) {
+            return false;
+        }
+        if let Some(Some(new)) = self
+            .base_redo
+            .pop()
+            .map(|b| b.map(|new| std::mem::replace(&mut self.doc.base, new)))
+        {
+            self.base_undo.push(Some(new));
+            self.base_generation += 1;
+        } else {
+            self.base_undo.push(None);
+        }
+        self.after_history_jump();
+        true
+    }
+
+    fn after_history_jump(&mut self) {
+        if self.selected.is_some_and(|id| self.doc.get(id).is_none()) {
+            self.selected = None;
+        }
+        if self.tool == Tool::Crop {
+            self.crop_draft = Some(self.doc.state.crop.unwrap_or(self.doc.canvas_rect()));
+        }
+        self.touch();
+    }
+
+    /// Ends any drag or inline edit in progress (before undo, tool switch, save…).
+    pub fn finish_interaction(&mut self) {
+        if self.editing.is_some() {
+            self.commit_text();
+        }
+        if self.drag.take().is_some() {
+            self.end_gesture();
+        }
+    }
+
+    // ----- tools and styles ----------------------------------------------------------
+
+    pub fn set_tool(&mut self, tool: Tool) {
+        self.finish_interaction();
+        if self.tool == Tool::Crop && tool != Tool::Crop {
+            self.crop_draft = None;
+        }
+        self.tool = tool;
+        if tool == Tool::Crop {
+            self.selected = None;
+            self.crop_draft = Some(self.doc.state.crop.unwrap_or(self.doc.canvas_rect()));
+        }
+        if tool != Tool::ColorPicker {
+            self.color.area = None;
+        }
+        self.touch_view();
+    }
+
+    /// Something visible changed that does not modify the document.
+    fn touch_view(&mut self) {
+        self.generation += 1;
+    }
+
+    /// Tool whose style the inspector edits: the selection's, else the active tool's.
+    pub fn style_target(&self) -> Tool {
+        self.selected
+            .and_then(|id| self.doc.get(id))
+            .map(|a| Tool::for_shape(&a.shape))
+            .unwrap_or(self.tool)
+    }
+
+    /// The style shown in the inspector.
+    pub fn current_style(&self) -> Style {
+        self.selected
+            .and_then(|id| self.doc.get(id))
+            .map(|a| a.style.clone())
+            .unwrap_or_else(|| self.styles[&self.tool].clone())
+    }
+
+    pub fn tool_style(&self, tool: Tool) -> Style {
+        self.styles[&tool].clone()
+    }
+
+    /// Edits the style of the selection (one coalesced undo step) and of the tool defaults.
+    pub fn edit_style(&mut self, key: &str, f: impl Fn(&mut Style)) {
+        let target = self.style_target();
+        if let Some(s) = self.styles.get_mut(&target) {
+            f(s);
+        }
+        if let Some(id) = self.selected {
+            self.mutate_coalesced(key, |doc| {
+                if let Some(a) = doc.get_mut(id) {
+                    f(&mut a.style);
+                }
+            });
+        } else {
+            self.touch_view();
+        }
+    }
+
+    /// Text properties of the selection or the defaults.
+    pub fn current_text(&self) -> TextDefaults {
+        if let Some(Shape::Text {
+            font_size,
+            bold,
+            background,
+            ..
+        }) = self
+            .selected
+            .and_then(|id| self.doc.get(id))
+            .map(|a| &a.shape)
+        {
+            return TextDefaults {
+                font_size: *font_size,
+                bold: *bold,
+                background: *background,
+            };
+        }
+        self.text.clone()
+    }
+
+    pub fn edit_text_props(&mut self, key: &str, f: impl Fn(&mut TextDefaults)) {
+        f(&mut self.text);
+        let Some(id) = self.selected else {
+            self.touch_view();
+            return;
+        };
+        self.mutate_coalesced(key, |doc| {
+            if let Some(Shape::Text {
+                font_size,
+                bold,
+                background,
+                ..
+            }) = doc.get_mut(id).map(|a| &mut a.shape)
+            {
+                let mut t = TextDefaults {
+                    font_size: *font_size,
+                    bold: *bold,
+                    background: *background,
+                };
+                f(&mut t);
+                (*font_size, *bold, *background) = (t.font_size, t.bold, t.background);
+            }
+        });
+    }
+
+    /// Blur radius / pixel size / dim / zoom of the selection or the tool default.
+    pub fn current_amount(&self) -> f32 {
+        let from_shape =
+            self.selected
+                .and_then(|id| self.doc.get(id))
+                .and_then(|a| match a.shape {
+                    Shape::Blur { radius, .. } => Some(radius),
+                    Shape::Pixelate { block, .. } => Some(block),
+                    Shape::Spotlight { dim, .. } => Some(dim),
+                    Shape::Magnifier { zoom, .. } => Some(zoom),
+                    _ => None,
+                });
+        from_shape.unwrap_or(self.amounts[&self.style_target()])
+    }
+
+    pub fn edit_amount(&mut self, value: f32) {
+        let target = self.style_target();
+        self.amounts.insert(target, value);
+        let Some(id) = self.selected else {
+            self.touch_view();
+            return;
+        };
+        self.mutate_coalesced("amount", |doc| {
+            if let Some(a) = doc.get_mut(id) {
+                match &mut a.shape {
+                    Shape::Blur { radius, .. } => *radius = value,
+                    Shape::Pixelate { block, .. } => *block = value,
+                    Shape::Spotlight { dim, .. } => *dim = value,
+                    Shape::Magnifier { zoom, .. } => *zoom = value,
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    // ----- selection commands --------------------------------------------------------
+
+    pub fn delete_selected(&mut self) -> bool {
+        let Some(id) = self.selected.take() else {
+            return false;
+        };
+        self.mutate(|doc| doc.remove(id));
+        true
+    }
+
+    pub fn duplicate_selected(&mut self) -> bool {
+        let Some(id) = self.selected else {
+            return false;
+        };
+        self.selected = self.mutate(|doc| doc.duplicate(id));
+        true
+    }
+
+    pub fn nudge(&mut self, dx: f32, dy: f32) -> bool {
+        let Some(id) = self.selected else {
+            return false;
+        };
+        self.mutate_coalesced("nudge", |doc| {
+            if let Some(a) = doc.get_mut(id) {
+                a.translate(dx, dy);
+            }
+        });
+        true
+    }
+
+    pub fn reorder(&mut self, to_front: bool) -> bool {
+        let Some(id) = self.selected else {
+            return false;
+        };
+        self.mutate(|doc| {
+            if to_front {
+                doc.bring_to_front(id)
+            } else {
+                doc.send_to_back(id)
+            }
+        });
+        true
+    }
+
+    /// Escape: cancel the gesture/crop, otherwise deselect, otherwise back to Select.
+    pub fn escape(&mut self) {
+        if self.editing.is_some() {
+            self.commit_text();
+        } else if self.tool == Tool::Crop {
+            self.set_tool(Tool::Select);
+        } else if self.selected.is_some() {
+            self.selected = None;
+            self.touch_view();
+        } else if self.tool != Tool::Select {
+            self.set_tool(Tool::Select);
+        }
+    }
+
+    pub fn apply_crop(&mut self) {
+        let Some(draft) = self.crop_draft else {
+            return;
+        };
+        let canvas = self.doc.canvas_rect();
+        let crop = draft.intersect(&canvas).map(|r| {
+            Rect::new(
+                r.x.round(),
+                r.y.round(),
+                r.width.round().max(1.0),
+                r.height.round().max(1.0),
+            )
+        });
+        let crop = crop.filter(|r| *r != canvas);
+        self.mutate(|doc| doc.state.crop = crop);
+        self.crop_draft = None;
+        self.tool = Tool::Select;
+        self.touch_view();
+    }
+
+    pub fn rotate(&mut self, clockwise: bool) {
+        self.mutate(|doc| {
+            doc.state.rotation = if clockwise {
+                doc.state.rotation.rotate_cw()
+            } else {
+                doc.state.rotation.rotate_ccw()
+            }
+        });
+    }
+
+    /// Adds a pasted/dropped image next to the content (combine screenshots).
+    pub fn insert_image(&mut self, image: RgbaImage) {
+        self.finish_interaction();
+        let id = self.mutate(|doc| {
+            let at = doc.state.crop.map(|c| Point::new(c.right() + 16.0, c.y));
+            let id = doc.insert_image(image, at);
+            if let Some(crop) = doc.state.crop
+                && let Some(a) = doc.get(id)
+            {
+                doc.state.crop = Some(crop.union(&a.bounds()));
+            }
+            id
+        });
+        self.selected = Some(id);
+        self.tool = Tool::Select;
+    }
+
+    /// Pastes a copied annotation, offset so it doesn't cover the original.
+    pub fn paste_annotation(&mut self, a: &snaptern_core::Annotation) {
+        self.finish_interaction();
+        let id = self.mutate(|doc| {
+            let id = doc.add(a.shape.clone(), a.style.clone());
+            if let Some(new) = doc.get_mut(id) {
+                new.translate(16.0, 16.0);
+            }
+            id
+        });
+        self.selected = Some(id);
+    }
+
+    /// Adds redaction boxes (or blurs) over canvas rects in one undo step.
+    pub fn redact_rects(&mut self, rects: &[Rect], blur: bool) -> usize {
+        self.finish_interaction();
+        let style = if blur {
+            self.styles[&Tool::Blur].clone()
+        } else {
+            self.styles[&Tool::Redact].clone()
+        };
+        let radius = self.amounts[&Tool::Blur];
+        self.mutate(|doc| {
+            for r in rects {
+                let rect = r.inflate(3.0);
+                let shape = if blur {
+                    Shape::Blur { rect, radius }
+                } else {
+                    Shape::Redact { rect }
+                };
+                doc.add(shape, style.clone());
+            }
+        });
+        rects.len()
+    }
+
+    // ----- inline text ---------------------------------------------------------------
+
+    pub fn start_text_edit(&mut self, id: AnnotationId) -> bool {
+        if !matches!(self.doc.get(id).map(|a| &a.shape), Some(Shape::Text { .. })) {
+            return false;
+        }
+        self.begin_gesture();
+        self.editing = Some(id);
+        self.selected = Some(id);
+        self.touch_view();
+        true
+    }
+
+    pub fn editing_text(&self) -> Option<(AnnotationId, String)> {
+        let id = self.editing?;
+        match &self.doc.get(id)?.shape {
+            Shape::Text { text, .. } => Some((id, text.clone())),
+            _ => None,
+        }
+    }
+
+    pub fn update_text(&mut self, value: &str) {
+        let Some(id) = self.editing else { return };
+        if let Some(Shape::Text { text, .. }) = self.doc.get_mut(id).map(|a| &mut a.shape) {
+            *text = value.to_string();
+        }
+    }
+
+    pub fn commit_text(&mut self) {
+        let Some(id) = self.editing.take() else {
+            return;
+        };
+        let empty = matches!(
+            self.doc.get(id).map(|a| &a.shape),
+            Some(Shape::Text { text, .. }) if text.trim().is_empty()
+        );
+        if empty {
+            if self.selected == Some(id) {
+                self.selected = None;
+            }
+            let created_now = self
+                .gesture_before
+                .as_ref()
+                .is_some_and(|b| !b.annotations.iter().any(|a| a.id == id));
+            if created_now {
+                self.cancel_gesture();
+            } else {
+                self.doc.remove(id);
+                self.end_gesture();
+            }
+        } else {
+            self.end_gesture();
+        }
+        self.touch_view();
+    }
+
+    // ----- pointer -------------------------------------------------------------------
+
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub fn is_freehand_drag(&self) -> bool {
+        matches!(self.drag, Some(Drag::Freehand { .. }))
+    }
+
+    /// Index of the selection handle under `p`, if any.
+    fn handle_at(&self, p: Point, tol: f32) -> Option<(AnnotationId, usize)> {
+        let id = self.selected?;
+        let a = self.doc.get(id)?;
+        a.handles()
+            .iter()
+            .position(|h| h.distance(p) <= tol)
+            .map(|i| (id, i))
+    }
+
+    /// `tol` is the hit tolerance in canvas pixels (a few screen pixels / zoom).
+    pub fn pointer_down(&mut self, p: Point, tol: f32, _mods: Mods) -> Outcome {
+        if self.editing.is_some() {
+            self.commit_text();
+            if self.tool == Tool::Text {
+                return Outcome::None;
+            }
+        }
+        self.drag = None;
+        match self.tool {
+            Tool::Crop => {
+                self.pointer_down_crop(p, tol);
+                return Outcome::None;
+            }
+            Tool::ColorPicker => {
+                self.drag = Some(Drag::ColorArea { start: p });
+                return Outcome::None;
+            }
+            _ => {}
+        }
+        // Selection handles win over everything (curve arrows, resize shapes).
+        if let Some((id, index)) = self.handle_at(p, tol) {
+            self.begin_gesture();
+            self.drag = Some(Drag::Handle { id, index });
+            return Outcome::None;
+        }
+        let hit = self.doc.hit_test(p, tol);
+        match self.tool {
+            Tool::Select => {
+                self.selected = hit;
+                if let Some(id) = hit {
+                    self.begin_gesture();
+                    self.drag = Some(Drag::Move { id, last: p });
+                }
+                self.touch_view();
+                Outcome::None
+            }
+            Tool::Text => {
+                if let Some(id) = hit.filter(|id| {
+                    matches!(
+                        self.doc.get(*id).map(|a| &a.shape),
+                        Some(Shape::Text { .. })
+                    )
+                }) {
+                    self.start_text_edit(id);
+                    return Outcome::EditText(id);
+                }
+                self.begin_gesture();
+                let style = self.styles[&Tool::Text].clone();
+                let t = self.text.clone();
+                let origin = Point::new(p.x, p.y - t.font_size * 0.62);
+                let id = self.doc.add(
+                    Shape::Text {
+                        origin,
+                        text: String::new(),
+                        font_size: t.font_size,
+                        bold: t.bold,
+                        align: TextAlign::Left,
+                        background: t.background,
+                    },
+                    style,
+                );
+                self.editing = Some(id);
+                self.selected = Some(id);
+                self.touch_view();
+                Outcome::EditText(id)
+            }
+            Tool::Counter => {
+                self.begin_gesture();
+                let style = self.styles[&Tool::Counter].clone();
+                let radius = (14.0 + style.width * 1.5).clamp(12.0, 40.0);
+                let id = self.doc.add(
+                    Shape::Counter {
+                        center: p,
+                        number: 0,
+                        radius,
+                    },
+                    style,
+                );
+                self.selected = Some(id);
+                // Dragging right after placing moves the new counter.
+                self.drag = Some(Drag::Move { id, last: p });
+                self.touch();
+                Outcome::None
+            }
+            tool => {
+                // Grab an existing shape with a drawing tool when clicking on the selection.
+                if let Some(id) = hit.filter(|id| Some(*id) == self.selected) {
+                    self.begin_gesture();
+                    self.drag = Some(Drag::Move { id, last: p });
+                    return Outcome::None;
+                }
+                self.begin_gesture();
+                let style = self.styles[&tool].clone();
+                let amount = self.amounts[&tool];
+                let shape = match tool {
+                    Tool::Pen => Shape::Freehand { points: vec![p] },
+                    Tool::Highlighter => Shape::Highlighter { points: vec![p] },
+                    _ => self.shape_for(tool, p, p, false, amount),
+                };
+                let id = self.doc.add(shape, style);
+                self.selected = Some(id);
+                self.drag = Some(if matches!(tool, Tool::Pen | Tool::Highlighter) {
+                    Drag::Freehand {
+                        id,
+                        anchor: p,
+                        since: Instant::now(),
+                    }
+                } else {
+                    Drag::Create { id, start: p }
+                });
+                self.touch();
+                Outcome::None
+            }
+        }
+    }
+
+    fn pointer_down_crop(&mut self, p: Point, tol: f32) {
+        let draft = self.crop_draft.unwrap_or(self.doc.canvas_rect());
+        if let Some(index) = crop_handles(draft)
+            .iter()
+            .position(|h| h.distance(p) <= tol * 1.5)
+        {
+            self.drag = Some(Drag::CropHandle { index });
+        } else if draft.contains(p) {
+            self.drag = Some(Drag::CropMove { last: p });
+        } else {
+            self.drag = Some(Drag::CropNew { start: p });
+        }
+    }
+
+    fn shape_for(&self, tool: Tool, start: Point, p: Point, shift: bool, amount: f32) -> Shape {
+        let line_end = if shift { snap_45(start, p) } else { p };
+        let rect = drag_rect(start, p, shift);
+        match tool {
+            Tool::Arrow => Shape::Arrow {
+                from: start,
+                to: line_end,
+                control: None,
+                double_headed: false,
+            },
+            Tool::Line => Shape::Line {
+                from: start,
+                to: line_end,
+            },
+            Tool::Ruler => Shape::Measure {
+                from: start,
+                to: line_end,
+            },
+            Tool::Rect => Shape::Rect {
+                rect,
+                corner_radius: 0.0,
+            },
+            Tool::Ellipse => Shape::Ellipse { rect },
+            Tool::Blur => Shape::Blur {
+                rect,
+                radius: amount,
+            },
+            Tool::Pixelate => Shape::Pixelate {
+                rect,
+                block: amount,
+            },
+            Tool::Redact => Shape::Redact { rect },
+            Tool::Spotlight => Shape::Spotlight { rect, dim: amount },
+            Tool::Magnifier => {
+                let radius = 90.0;
+                let center = if start.distance(p) < 12.0 {
+                    start.offset(radius * 1.4, -radius * 1.4)
+                } else {
+                    p
+                };
+                Shape::Magnifier {
+                    source: start,
+                    center,
+                    radius,
+                    zoom: amount.max(1.2),
+                }
+            }
+            _ => Shape::Rect {
+                rect,
+                corner_radius: 0.0,
+            },
+        }
+    }
+
+    pub fn pointer_move(&mut self, p: Point, mods: Mods) {
+        let Some(drag) = self.drag.clone() else {
+            return;
+        };
+        match drag {
+            Drag::Create { id, start } => {
+                let tool = self
+                    .doc
+                    .get(id)
+                    .map(|a| Tool::for_shape(&a.shape))
+                    .unwrap_or(self.tool);
+                let amount = self.amounts[&tool];
+                let shape = self.shape_for(tool, start, p, mods.shift, amount);
+                if let Some(a) = self.doc.get_mut(id) {
+                    a.shape = shape;
+                }
+                if tool == Tool::Ruler {
+                    self.ruler = Some((start, p));
+                }
+            }
+            Drag::Freehand { id, anchor, since } => {
+                if let Some(Shape::Freehand { points } | Shape::Highlighter { points }) =
+                    self.doc.get_mut(id).map(|a| &mut a.shape)
+                {
+                    let last = *points.last().unwrap_or(&p);
+                    if last.distance(p) >= 0.75 {
+                        points.push(p);
+                    }
+                }
+                // Restart the hold timer once the pointer really moves.
+                let (anchor, since) = if anchor.distance(p) > 3.0 {
+                    (p, Instant::now())
+                } else {
+                    (anchor, since)
+                };
+                self.drag = Some(Drag::Freehand { id, anchor, since });
+            }
+            Drag::Recognized => return,
+            Drag::Move { id, last } => {
+                if let Some(a) = self.doc.get_mut(id) {
+                    a.translate(p.x - last.x, p.y - last.y);
+                }
+                self.drag = Some(Drag::Move { id, last: p });
+            }
+            Drag::Handle { id, index } => {
+                if let Some(a) = self.doc.get_mut(id) {
+                    let target = match (&a.shape, mods.shift, index) {
+                        (
+                            Shape::Arrow { from, to, .. }
+                            | Shape::Line { from, to }
+                            | Shape::Measure { from, to },
+                            true,
+                            0 | 1,
+                        ) => snap_45(if index == 0 { *to } else { *from }, p),
+                        _ => p,
+                    };
+                    a.move_handle(index, target);
+                    if let Shape::Measure { from, to } = a.shape {
+                        self.ruler = Some((from, to));
+                    }
+                }
+            }
+            Drag::CropNew { start } => {
+                self.crop_draft = Some(drag_rect(start, p, mods.shift));
+            }
+            Drag::CropMove { last } => {
+                if let Some(r) = self.crop_draft {
+                    let canvas = self.doc.canvas_rect();
+                    let dx = (p.x - last.x).clamp(canvas.x - r.x, canvas.right() - r.right());
+                    let dy = (p.y - last.y).clamp(canvas.y - r.y, canvas.bottom() - r.bottom());
+                    self.crop_draft = Some(r.translate(dx, dy));
+                }
+                self.drag = Some(Drag::CropMove { last: p });
+            }
+            Drag::CropHandle { index } => {
+                let canvas = self.doc.canvas_rect();
+                let p = Point::new(
+                    p.x.clamp(canvas.x, canvas.right()),
+                    p.y.clamp(canvas.y, canvas.bottom()),
+                );
+                if let Some(r) = self.crop_draft {
+                    self.crop_draft = Some(move_crop_handle(r, index, p));
+                }
+            }
+            Drag::ColorArea { start } => {
+                let r = Rect::from_points(start, p);
+                self.color.area = (r.width >= 3.0 || r.height >= 3.0).then_some(r);
+            }
+        }
+        self.touch_view();
+    }
+
+    pub fn pointer_up(&mut self, p: Point, mods: Mods) -> Outcome {
+        self.pointer_move(p, mods);
+        let Some(drag) = self.drag.take() else {
+            return Outcome::None;
+        };
+        let mut outcome = Outcome::None;
+        match drag {
+            Drag::Create { id, start } => {
+                let tiny = start.distance(p) < 3.0;
+                let keep_on_click = matches!(
+                    self.doc.get(id).map(|a| &a.shape),
+                    Some(Shape::Magnifier { .. })
+                );
+                if tiny && !keep_on_click {
+                    self.cancel_gesture();
+                    self.selected = None;
+                } else {
+                    self.end_gesture();
+                }
+            }
+            Drag::Freehand { id, .. } => {
+                let single = matches!(
+                    self.doc.get(id).map(|a| &a.shape),
+                    Some(Shape::Freehand { points } | Shape::Highlighter { points }) if points.len() < 2
+                );
+                if single {
+                    self.cancel_gesture();
+                    self.selected = None;
+                } else {
+                    self.end_gesture();
+                }
+            }
+            Drag::CropNew { .. } => {
+                if self
+                    .crop_draft
+                    .is_none_or(|r| r.width < 4.0 || r.height < 4.0)
+                {
+                    self.crop_draft = Some(self.doc.canvas_rect());
+                }
+            }
+            Drag::CropMove { .. } | Drag::CropHandle { .. } => {}
+            Drag::ColorArea { start } => {
+                if let Some(area) = self.color.area.filter(|_| start.distance(p) >= 3.0) {
+                    self.probe_area(area);
+                } else {
+                    self.color.area = None;
+                    if let Some(c) = self.sample(p) {
+                        self.color.picked = Some(c);
+                        if mods.shift {
+                            self.color.bg = Some(c);
+                        } else {
+                            self.color.fg = Some(c);
+                        }
+                        if self.color.bg.is_none() {
+                            self.color.bg = Some(Color::WHITE);
+                        }
+                    }
+                }
+                outcome = Outcome::ColorPicked;
+            }
+            Drag::Recognized | Drag::Move { .. } | Drag::Handle { .. } => self.end_gesture(),
+        }
+        self.touch_view();
+        outcome
+    }
+
+    pub fn double_click(&mut self, p: Point, tol: f32) -> Outcome {
+        let hit = self.doc.hit_test(p, tol);
+        match hit {
+            Some(id) if self.start_text_edit(id) => Outcome::EditText(id),
+            _ => Outcome::None,
+        }
+    }
+
+    /// Draw & Hold: once the pen rests for [`HOLD_DELAY`], turn the stroke into a shape.
+    /// Returns true if the stroke was replaced.
+    pub fn check_hold(&mut self, now: Instant) -> bool {
+        let Some(Drag::Freehand { id, since, .. }) = self.drag else {
+            return false;
+        };
+        if now.duration_since(since) < HOLD_DELAY {
+            return false;
+        }
+        let Some(Shape::Freehand { points }) = self.doc.get(id).map(|a| &a.shape) else {
+            return false;
+        };
+        let Some(shape) = recognize_shape(points) else {
+            return false;
+        };
+        if let Some(a) = self.doc.get_mut(id) {
+            a.shape = shape;
+        }
+        self.drag = Some(Drag::Recognized);
+        self.touch_view();
+        true
+    }
+
+    // ----- color picker --------------------------------------------------------------
+
+    fn base_pixel(&self, p: Point) -> Option<[u8; 4]> {
+        let x = (p.x - self.doc.state.base_offset.x).floor();
+        let y = (p.y - self.doc.state.base_offset.y).floor();
+        let (w, h) = self.doc.base.dimensions();
+        (x >= 0.0 && y >= 0.0 && (x as u32) < w && (y as u32) < h)
+            .then(|| self.doc.base.get_pixel(x as u32, y as u32).0)
+    }
+
+    pub fn sample(&self, p: Point) -> Option<Color> {
+        self.base_pixel(p).map(|c| Color::rgb(c[0], c[1], c[2]))
+    }
+
+    fn probe_area(&mut self, area: Rect) {
+        let base = &self.doc.base;
+        let local = area.translate(-self.doc.state.base_offset.x, -self.doc.state.base_offset.y);
+        let Some((x, y, w, h)) =
+            local.to_pixels(snaptern_core::Size::new(base.width(), base.height()))
+        else {
+            return;
+        };
+        let pixels =
+            || (y..y + h).flat_map(move |yy| (x..x + w).map(move |xx| base.get_pixel(xx, yy).0));
+        let avg = average_color(pixels());
+        let dark = darkest_color(pixels());
+        self.color.average = avg;
+        self.color.darkest = dark;
+        self.color.picked = dark.or(avg);
+        self.color.fg = dark;
+        self.color.bg = avg;
+    }
+
+    pub fn swap_contrast(&mut self) {
+        std::mem::swap(&mut self.color.fg, &mut self.color.bg);
+    }
+
+    // ----- ruler ---------------------------------------------------------------------
+
+    /// Endpoints of the selected or last measured ruler.
+    pub fn current_ruler(&self) -> Option<(Point, Point)> {
+        if let Some(Shape::Measure { from, to }) = self
+            .selected
+            .and_then(|id| self.doc.get(id))
+            .map(|a| &a.shape)
+        {
+            return Some((*from, *to));
+        }
+        self.ruler
+    }
+
+    // ----- misc ----------------------------------------------------------------------
+
+    /// Canvas-space rect currently shown: the whole canvas while cropping.
+    pub fn frame(&self) -> Rect {
+        if self.tool == Tool::Crop {
+            self.doc.canvas_rect()
+        } else {
+            self.doc.visible_rect()
+        }
+    }
+
+    pub fn set_line_style(&mut self, index: i32) {
+        let ls = match index {
+            1 => LineStyle::Dashed,
+            2 => LineStyle::Dotted,
+            _ => LineStyle::Solid,
+        };
+        self.edit_style("line-style", move |s| s.line_style = ls);
+    }
+
+    pub fn mark_saved(&mut self, path: Option<PathBuf>) {
+        if path.is_some() {
+            self.path = path;
+        }
+        self.modified = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor() -> Editor {
+        Editor::new(Document::new(RgbaImage::from_pixel(
+            400,
+            300,
+            image::Rgba([200, 200, 200, 255]),
+        )))
+    }
+
+    const M: Mods = Mods {
+        shift: false,
+        alt: false,
+        cmd: false,
+    };
+
+    fn drag(e: &mut Editor, a: (f32, f32), b: (f32, f32), mods: Mods) {
+        e.pointer_down(Point::new(a.0, a.1), 4.0, mods);
+        e.pointer_move(Point::new((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), mods);
+        e.pointer_up(Point::new(b.0, b.1), mods);
+    }
+
+    #[test]
+    fn drag_creates_arrow_in_one_undo_step() {
+        let mut e = editor();
+        e.set_tool(Tool::Arrow);
+        drag(&mut e, (10.0, 10.0), (100.0, 40.0), M);
+        assert_eq!(e.doc.state.annotations.len(), 1);
+        assert!(e.selected.is_some());
+        assert!(e.undo());
+        assert!(e.doc.state.annotations.is_empty());
+        assert!(!e.can_undo());
+        assert!(e.redo());
+        assert_eq!(e.doc.state.annotations.len(), 1);
+    }
+
+    #[test]
+    fn shift_snaps_lines_and_squares() {
+        let mut e = editor();
+        e.set_tool(Tool::Line);
+        drag(&mut e, (0.0, 0.0), (100.0, 90.0), Mods { shift: true, ..M });
+        match &e.doc.state.annotations[0].shape {
+            Shape::Line { to, .. } => assert!((to.x - to.y).abs() < 1e-3),
+            s => panic!("{s:?}"),
+        }
+        e.set_tool(Tool::Rect);
+        drag(
+            &mut e,
+            (150.0, 10.0),
+            (190.0, 100.0),
+            Mods { shift: true, ..M },
+        );
+        match &e.doc.state.annotations[1].shape {
+            Shape::Rect { rect, .. } => assert_eq!(rect.width, rect.height),
+            s => panic!("{s:?}"),
+        }
+    }
+
+    #[test]
+    fn click_without_drag_creates_nothing() {
+        let mut e = editor();
+        e.set_tool(Tool::Rect);
+        e.pointer_down(Point::new(10.0, 10.0), 4.0, M);
+        e.pointer_up(Point::new(11.0, 10.0), M);
+        assert!(e.doc.state.annotations.is_empty());
+        assert!(!e.can_undo());
+    }
+
+    #[test]
+    fn move_and_curve_arrow() {
+        let mut e = editor();
+        e.set_tool(Tool::Arrow);
+        drag(&mut e, (10.0, 10.0), (110.0, 10.0), M);
+        // Middle handle bends the arrow.
+        drag(&mut e, (60.0, 10.0), (60.0, 60.0), M);
+        match &e.doc.state.annotations[0].shape {
+            Shape::Arrow { control, .. } => assert_eq!(*control, Some(Point::new(60.0, 60.0))),
+            s => panic!("{s:?}"),
+        }
+        e.set_tool(Tool::Select);
+        drag(&mut e, (10.0, 10.0), (20.0, 30.0), M);
+        match &e.doc.state.annotations[0].shape {
+            Shape::Arrow { from, .. } => assert_eq!(*from, Point::new(20.0, 30.0)),
+            s => panic!("{s:?}"),
+        }
+    }
+
+    #[test]
+    fn counters_number_and_delete() {
+        let mut e = editor();
+        e.set_tool(Tool::Counter);
+        for x in [20.0, 60.0, 100.0] {
+            e.pointer_down(Point::new(x, 20.0), 4.0, M);
+            e.pointer_up(Point::new(x, 20.0), M);
+        }
+        let numbers: Vec<u32> = e
+            .doc
+            .state
+            .annotations
+            .iter()
+            .filter_map(|a| match a.shape {
+                Shape::Counter { number, .. } => Some(number),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(numbers, vec![1, 2, 3]);
+        assert!(e.delete_selected());
+        assert_eq!(e.doc.state.annotations.len(), 2);
+    }
+
+    #[test]
+    fn empty_text_leaves_no_history() {
+        let mut e = editor();
+        e.set_tool(Tool::Text);
+        assert!(matches!(
+            e.pointer_down(Point::new(50.0, 50.0), 4.0, M),
+            Outcome::EditText(_)
+        ));
+        e.pointer_up(Point::new(50.0, 50.0), M);
+        e.commit_text();
+        assert!(e.doc.state.annotations.is_empty());
+        assert!(!e.can_undo());
+
+        e.pointer_down(Point::new(50.0, 50.0), 4.0, M);
+        e.pointer_up(Point::new(50.0, 50.0), M);
+        e.update_text("Hello");
+        e.commit_text();
+        assert_eq!(e.doc.state.annotations.len(), 1);
+        assert!(e.undo());
+        assert!(e.doc.state.annotations.is_empty());
+    }
+
+    #[test]
+    fn crop_is_undoable() {
+        let mut e = editor();
+        e.set_tool(Tool::Crop);
+        assert_eq!(e.crop_draft, Some(Rect::new(0.0, 0.0, 400.0, 300.0)));
+        // Drag the top-left corner inwards.
+        drag(&mut e, (0.0, 0.0), (50.0, 40.0), M);
+        e.apply_crop();
+        assert_eq!(e.doc.state.crop, Some(Rect::new(50.0, 40.0, 350.0, 260.0)));
+        assert_eq!(e.tool, Tool::Select);
+        e.undo();
+        assert_eq!(e.doc.state.crop, None);
+    }
+
+    #[test]
+    fn slider_edits_coalesce() {
+        let mut e = editor();
+        e.set_tool(Tool::Rect);
+        drag(&mut e, (10.0, 10.0), (80.0, 80.0), M);
+        for w in [5.0, 6.0, 7.0, 8.0] {
+            e.edit_style("width", |s| s.width = w);
+        }
+        assert_eq!(e.current_style().width, 8.0);
+        e.undo();
+        assert_eq!(e.current_style().width, 4.0);
+        // The tool default follows the last edit for the next shape.
+        assert_eq!(e.tool_style(Tool::Rect).width, 8.0);
+    }
+
+    #[test]
+    fn base_replacement_undoes() {
+        let mut e = editor();
+        let original = e.doc.base.clone();
+        e.replace_base(RgbaImage::new(400, 300));
+        assert!(!Arc::ptr_eq(&original, &e.doc.base));
+        e.undo();
+        assert!(Arc::ptr_eq(&original, &e.doc.base));
+        e.redo();
+        assert_eq!(e.doc.base.get_pixel(0, 0).0, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn color_area_probe() {
+        let mut img = RgbaImage::from_pixel(100, 100, image::Rgba([255, 255, 255, 255]));
+        img.put_pixel(10, 10, image::Rgba([10, 20, 30, 255]));
+        let mut e = Editor::new(Document::new(img));
+        e.set_tool(Tool::ColorPicker);
+        assert_eq!(
+            {
+                e.pointer_down(Point::new(10.5, 10.5), 4.0, M);
+                e.pointer_up(Point::new(10.5, 10.5), M)
+            },
+            Outcome::ColorPicked
+        );
+        assert_eq!(e.color.picked, Some(Color::rgb(10, 20, 30)));
+        drag(&mut e, (0.0, 0.0), (50.0, 50.0), M);
+        assert_eq!(e.color.darkest, Some(Color::rgb(10, 20, 30)));
+        assert_eq!(e.color.bg, e.color.average);
+    }
+
+    #[test]
+    fn draw_and_hold_recognizes_shape() {
+        let mut e = editor();
+        e.set_tool(Tool::Pen);
+        e.pointer_down(Point::new(200.0, 150.0), 4.0, M);
+        for i in 1..=40 {
+            let t = i as f32 / 40.0 * std::f32::consts::TAU;
+            e.pointer_move(
+                Point::new(150.0 + 50.0 * t.cos() - 0.0, 150.0 + 50.0 * t.sin()),
+                M,
+            );
+        }
+        assert!(!e.check_hold(Instant::now()));
+        assert!(e.check_hold(Instant::now() + HOLD_DELAY));
+        e.pointer_up(Point::new(200.0, 150.0), M);
+        assert!(matches!(
+            e.doc.state.annotations[0].shape,
+            Shape::Ellipse { .. }
+        ));
+        assert!(e.undo());
+        assert!(e.doc.state.annotations.is_empty());
+    }
+}

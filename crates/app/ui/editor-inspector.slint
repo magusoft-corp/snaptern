@@ -1,0 +1,479 @@
+// Right inspector of the image editor: style, color tools, ruler and backdrop.
+import { Theme, ColorSwatch, Segmented, ToolButton, PillButton } from "theme.slint";
+import { ScrollView, LineEdit, Switch } from "std-widgets.slint";
+import {
+    InspectorSection, InspectorRow, SliderRow, ToggleRow, ColorValueRow, Badge, SwatchTile,
+    EdStyle, EdBackdrop, EdBackdropPreset, EdColorInfo, EdRuler
+} from "editor-widgets.slint";
+
+export component Inspector inherits Rectangle {
+    in property <EdStyle> style;
+    in property <[color]> palette;
+    in property <EdBackdrop> backdrop;
+    in property <[EdBackdropPreset]> presets;
+    in property <EdColorInfo> color-info;
+    in property <bool> show-color;
+    in property <EdRuler> ruler;
+
+    callback style-edit(string, float);
+    callback hex-edit(string);
+    callback palette-pick(int);
+    callback backdrop-edit(string, float);
+    callback color-copy(string);
+    callback color-swap();
+    callback ruler-units(int);
+
+    background: Theme.sidebar-bg;
+
+    // Hairline between canvas and inspector.
+    Rectangle {
+        x: 0;
+        width: 1px;
+        background: Theme.separator;
+    }
+
+    ScrollView {
+        x: 1px;
+        width: parent.width - 1px;
+        horizontal-scrollbar-policy: always-off;
+        VerticalLayout {
+            width: root.width - 1px;
+            alignment: start;
+
+            // ---------- Style ----------
+            if style.show-color || style.show-width || style.amount-label != "" || style.show-text: InspectorSection {
+                title: style.target;
+
+                if style.show-color: VerticalLayout {
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: space-between;
+                        for c[i] in root.palette: ColorSwatch {
+                            swatch: c;
+                            checked: i == root.style.color-index;
+                            accessible-label: "Color " + (i + 1);
+                            clicked => { root.palette-pick(i); }
+                        }
+                    }
+                    InspectorRow {
+                        label: "Custom";
+                        HorizontalLayout {
+                            spacing: 6px;
+                            SwatchTile {
+                                swatch: root.style.color;
+                                y: (parent.height - self.height) / 2;
+                            }
+                            hex := LineEdit {
+                                horizontal-stretch: 1;
+                                min-width: 60px;
+                                text: root.style.hex;
+                                font-size: Theme.font-body;
+                                placeholder-text: "#RRGGBB";
+                                accessible-label: "Hex color";
+                                accepted(t) => { root.hex-edit(t); }
+                            }
+                        }
+                    }
+                }
+
+                if style.show-width: VerticalLayout {
+                    spacing: 6px;
+                    SliderRow {
+                        label: "Width";
+                        minimum: 1;
+                        maximum: 24;
+                        value: root.style.width;
+                        value-text: Math.round(root.style.width) + " px";
+                        changed(v) => { root.style-edit("width", v); }
+                    }
+                    // Live stroke preview.
+                    Rectangle {
+                        height: 30px;
+                        border-radius: Theme.radius-small;
+                        background: Theme.dark ? #ffffff0a : #00000008;
+                        Rectangle {
+                            width: parent.width - 32px;
+                            height: max(1px, min(24px, root.style.width * 1px));
+                            border-radius: self.height / 2;
+                            background: root.style.color;
+                            opacity: root.style.opacity;
+                        }
+                    }
+                }
+
+                if style.show-color: SliderRow {
+                    label: "Opacity";
+                    minimum: 10;
+                    maximum: 100;
+                    value: root.style.opacity * 100;
+                    value-text: Math.round(root.style.opacity * 100) + "%";
+                    changed(v) => { root.style-edit("opacity", v / 100); }
+                }
+
+                if style.amount-label != "": SliderRow {
+                    label: root.style.amount-label;
+                    minimum: root.style.amount-min;
+                    maximum: root.style.amount-max;
+                    step: root.style.amount-max <= 1 ? 0.05 : root.style.amount-max <= 8 ? 0.1 : 1;
+                    value: root.style.amount;
+                    value-text: root.style.amount-text;
+                    changed(v) => { root.style-edit("amount", v); }
+                }
+
+                if style.show-line-style: InspectorRow {
+                    label: "Line";
+                    Segmented {
+                        horizontal-stretch: 1;
+                        items: ["Solid", "Dashed", "Dotted"];
+                        current: root.style.line-style;
+                        changed(i) => { root.style-edit("line-style", i); }
+                    }
+                }
+
+                if style.show-text: VerticalLayout {
+                    spacing: 10px;
+                    SliderRow {
+                        label: "Size";
+                        minimum: 10;
+                        maximum: 120;
+                        value: root.style.font-size;
+                        value-text: Math.round(root.style.font-size) + " pt";
+                        changed(v) => { root.style-edit("font-size", v); }
+                    }
+                    ToggleRow {
+                        label: "Bold";
+                        checked: root.style.bold;
+                        toggled(b) => { root.style-edit("bold", b ? 1 : 0); }
+                    }
+                    ToggleRow {
+                        label: "Background";
+                        checked: root.style.text-bg;
+                        toggled(b) => { root.style-edit("text-bg", b ? 1 : 0); }
+                    }
+                }
+
+                if style.show-fill: ToggleRow {
+                    label: "Fill";
+                    checked: root.style.fill;
+                    toggled(b) => { root.style-edit("fill", b ? 1 : 0); }
+                }
+                if style.show-hand-drawn: ToggleRow {
+                    label: "Hand-drawn";
+                    checked: root.style.hand-drawn;
+                    toggled(b) => { root.style-edit("hand-drawn", b ? 1 : 0); }
+                }
+                if style.show-shadow: ToggleRow {
+                    label: "Shadow";
+                    checked: root.style.shadow;
+                    toggled(b) => { root.style-edit("shadow", b ? 1 : 0); }
+                }
+            }
+
+            // ---------- Ruler ----------
+            if ruler.has: InspectorSection {
+                title: "Measure";
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: root.ruler.length;
+                        font-size: Theme.font-title;
+                        font-weight: 600;
+                        color: Theme.text;
+                    }
+                    Text {
+                        text: root.ruler.detail;
+                        font-size: Theme.font-small + 1px;
+                        color: Theme.text-secondary;
+                    }
+                }
+                if ruler.retina: Segmented {
+                    items: ["Logical (pt)", "Physical (px)"];
+                    current: root.ruler.physical ? 1 : 0;
+                    changed(i) => { root.ruler-units(i); }
+                }
+            }
+
+            // ---------- Color ----------
+            if show-color: InspectorSection {
+                title: "Color";
+                if !color-info.has-pick: Text {
+                    text: "Click the image to pick a color, ⇧-click to pick the background, or drag over an area for its average and text colors.";
+                    wrap: word-wrap;
+                    font-size: Theme.font-small + 1px;
+                    color: Theme.text-secondary;
+                }
+                if color-info.has-pick: VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        padding-bottom: 4px;
+                        Rectangle {
+                            width: 44px;
+                            height: 44px;
+                            border-radius: 10px;
+                            background: root.color-info.color;
+                            border-width: 0.5px;
+                            border-color: Theme.border;
+                            drop-shadow-blur: 3px;
+                            drop-shadow-color: #00000026;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Text {
+                                text: root.color-info.hex;
+                                font-size: Theme.font-headline;
+                                font-weight: 600;
+                                color: Theme.text;
+                            }
+                            Text {
+                                text: root.color-info.rgb;
+                                font-size: Theme.font-small + 1px;
+                                color: Theme.text-secondary;
+                            }
+                        }
+                    }
+                    ColorValueRow {
+                        label: "HEX";
+                        value: root.color-info.hex;
+                        copy => { root.color-copy("hex"); }
+                    }
+                    ColorValueRow {
+                        label: "RGB";
+                        value: root.color-info.rgb;
+                        copy => { root.color-copy("rgb"); }
+                    }
+                    ColorValueRow {
+                        label: "HSL";
+                        value: root.color-info.hsl;
+                        copy => { root.color-copy("hsl"); }
+                    }
+                    ColorValueRow {
+                        label: "OKLCH";
+                        value: root.color-info.oklch;
+                        copy => { root.color-copy("oklch"); }
+                    }
+                }
+                if color-info.has-area: VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "Area";
+                        font-size: Theme.font-small;
+                        font-weight: 600;
+                        color: Theme.text-secondary;
+                    }
+                    for row in [
+                        { label: "Average", c: root.color-info.average, hex: root.color-info.average-hex, key: "average" },
+                        { label: "Text (darkest)", c: root.color-info.darkest, hex: root.color-info.darkest-hex, key: "darkest" },
+                    ]: HorizontalLayout {
+                        spacing: 8px;
+                        height: 26px;
+                        SwatchTile {
+                            swatch: row.c;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: row.label;
+                            font-size: Theme.font-body;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: row.hex;
+                            font-size: Theme.font-small + 1px;
+                            color: Theme.text-secondary;
+                            vertical-alignment: center;
+                        }
+                        ToolButton {
+                            size: 26px;
+                            icon-size: 14px;
+                            icon: @image-url("icons/copy.svg");
+                            tooltip: "Copy " + row.label;
+                            clicked => { root.color-copy(row.key); }
+                        }
+                    }
+                }
+                if color-info.has-contrast: VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "Contrast";
+                            font-size: Theme.font-small;
+                            font-weight: 600;
+                            color: Theme.text-secondary;
+                            vertical-alignment: center;
+                        }
+                        ToolButton {
+                            size: 24px;
+                            icon-size: 13px;
+                            icon: @image-url("icons/arrow-left-right.svg");
+                            tooltip: "Swap text and background";
+                            clicked => { root.color-swap(); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Rectangle {
+                            width: 76px;
+                            height: 56px;
+                            border-radius: 10px;
+                            background: root.color-info.bg;
+                            border-width: 0.5px;
+                            border-color: Theme.border;
+                            Text {
+                                text: "Aa";
+                                font-size: 24px;
+                                font-weight: 700;
+                                color: root.color-info.fg;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: root.color-info.ratio;
+                                font-size: Theme.font-title;
+                                font-weight: 600;
+                                color: Theme.text;
+                            }
+                            Text {
+                                text: root.color-info.fg-hex + " on " + root.color-info.bg-hex;
+                                font-size: Theme.font-small;
+                                color: Theme.text-secondary;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        Badge {
+                            text: "AA";
+                            pass: root.color-info.aa;
+                        }
+                        Badge {
+                            text: "AAA";
+                            pass: root.color-info.aaa;
+                        }
+                        Badge {
+                            text: "AA Large";
+                            pass: root.color-info.aa-large;
+                        }
+                    }
+                    InspectorRow {
+                        label: "APCA";
+                        label-width: 46px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.color-info.apca;
+                            font-size: Theme.font-body;
+                            font-weight: 600;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.color-info.apca-level;
+                            font-size: Theme.font-small + 1px;
+                            color: Theme.text-secondary;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            // ---------- Backdrop ----------
+            InspectorSection {
+                title: "";
+                separator: false;
+                HorizontalLayout {
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Backdrop";
+                        font-size: Theme.font-body;
+                        font-weight: 600;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    Switch {
+                        checked: root.backdrop.enabled;
+                        accessible-label: "Backdrop";
+                        toggled => { root.backdrop-edit("enabled", self.checked ? 1 : 0); }
+                    }
+                }
+                if backdrop.enabled: VerticalLayout {
+                    spacing: 12px;
+                    // 5 × 2 preset grid.
+                    VerticalLayout {
+                        spacing: 8px;
+                        for row in 2: HorizontalLayout {
+                            spacing: 8px;
+                            for col in 5: Rectangle {
+                                property <int> index: row * 5 + col;
+                                property <EdBackdropPreset> p: index < root.presets.length ? root.presets[index] : { a: transparent, b: transparent, angle: 0 };
+                                height: 30px;
+                                border-radius: 7px;
+                                background: @linear-gradient(p.angle * 1deg, p.a 0%, p.b 100%);
+                                border-width: index == root.backdrop.preset ? 2px : 0.5px;
+                                border-color: index == root.backdrop.preset ? Theme.accent : Theme.border;
+                                accessible-role: button;
+                                accessible-label: "Backdrop " + (index + 1);
+                                accessible-checked: index == root.backdrop.preset;
+                                if index == root.backdrop.preset: Rectangle {
+                                    width: parent.width - 6px;
+                                    height: parent.height - 6px;
+                                    border-radius: 5px;
+                                    border-width: 1.5px;
+                                    border-color: Theme.content-bg;
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.backdrop-edit("preset", index); }
+                                }
+                            }
+                        }
+                    }
+                    SliderRow {
+                        label: "Padding";
+                        minimum: 0;
+                        maximum: 256;
+                        value: root.backdrop.padding;
+                        value-text: Math.round(root.backdrop.padding) + " px";
+                        changed(v) => { root.backdrop-edit("padding", v); }
+                    }
+                    SliderRow {
+                        label: "Corners";
+                        minimum: 0;
+                        maximum: 48;
+                        value: root.backdrop.radius;
+                        value-text: Math.round(root.backdrop.radius) + " px";
+                        changed(v) => { root.backdrop-edit("radius", v); }
+                    }
+                    SliderRow {
+                        label: "Shadow";
+                        minimum: 0;
+                        maximum: 100;
+                        value: root.backdrop.shadow * 100;
+                        value-text: Math.round(root.backdrop.shadow * 100) + "%";
+                        changed(v) => { root.backdrop-edit("shadow", v / 100); }
+                    }
+                    InspectorRow {
+                        label: "Aspect";
+                        Segmented {
+                            horizontal-stretch: 1;
+                            items: ["Auto", "16:9", "4:3", "1:1"];
+                            current: root.backdrop.aspect;
+                            changed(i) => { root.backdrop-edit("aspect", i); }
+                        }
+                    }
+                }
+                if !backdrop.enabled: Text {
+                    text: "Frame the screenshot with a gradient, padding, rounded corners and a shadow.";
+                    wrap: word-wrap;
+                    font-size: Theme.font-small + 1px;
+                    color: Theme.text-secondary;
+                }
+            }
+        }
+    }
+}

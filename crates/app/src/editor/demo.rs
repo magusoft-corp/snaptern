@@ -1,0 +1,281 @@
+//! Demo states of the editor for `--screenshots` (see `crate::shots`).
+
+use super::model::{Editor, Mods, Tool};
+use super::{EditorWin, ocr};
+use crate::app::App;
+use slint::ComponentHandle;
+use snaptern_core::{Color, Document, Point, Rect, Shape, Style, TextAlign};
+use snaptern_ml::{QrCode, SensitiveKind, SensitiveMatch, TextLine};
+use std::rc::Rc;
+
+const W: u32 = 1280;
+const H: u32 = 800;
+
+/// Geometry of the fake app window drawn by `shots::demo_image(1600, 1000)`.
+const WIN_X: f32 = 200.0;
+const WIN_Y: f32 = 125.0;
+
+fn text_line_rect(line: u32) -> Rect {
+    let len = 1200 * (55 + (line * 37) % 40) / 100;
+    let len = (len as f32).min(1200.0 - 64.0);
+    Rect::new(WIN_X + 32.0, WIN_Y + 52.0 + line as f32 * 28.0, len, 10.0)
+}
+
+fn annotate(ed: &mut Editor) {
+    let doc = &mut ed.doc;
+    let style = |tool| ed_style(tool);
+    doc.add(
+        Shape::Highlighter {
+            points: line_points(text_line_rect(3), 5.0),
+        },
+        style(Tool::Highlighter),
+    );
+    doc.add(
+        Shape::Blur {
+            rect: text_line_rect(9).union(&text_line_rect(10)).inflate(8.0),
+            radius: 14.0,
+        },
+        style(Tool::Blur),
+    );
+    doc.add(
+        Shape::Rect {
+            rect: Rect::new(860.0, 300.0, 380.0, 150.0),
+            corner_radius: 0.0,
+        },
+        style(Tool::Rect),
+    );
+    doc.add(
+        Shape::Arrow {
+            from: Point::new(1380.0, 640.0),
+            to: Point::new(1180.0, 470.0),
+            control: Some(Point::new(1360.0, 500.0)),
+            double_headed: false,
+        },
+        style(Tool::Arrow),
+    );
+    doc.add(
+        Shape::Text {
+            origin: Point::new(1250.0, 660.0),
+            text: "New toolbar".into(),
+            font_size: 40.0,
+            bold: true,
+            align: TextAlign::Left,
+            background: Some(Color::WHITE),
+        },
+        style(Tool::Text),
+    );
+    for (x, y) in [(260.0, 260.0), (260.0, 400.0), (260.0, 540.0)] {
+        doc.add(
+            Shape::Counter {
+                center: Point::new(x, y),
+                number: 0,
+                radius: 20.0,
+            },
+            style(Tool::Counter),
+        );
+    }
+    doc.add(
+        Shape::Ellipse {
+            rect: Rect::new(520.0, 640.0, 260.0, 90.0),
+        },
+        Style {
+            stroke: Color::GREEN,
+            ..style(Tool::Ellipse)
+        },
+    );
+}
+
+fn ed_style(tool: Tool) -> Style {
+    super::model::default_style(tool)
+}
+
+fn line_points(r: Rect, step: f32) -> Vec<Point> {
+    let y = r.center().y;
+    let n = (r.width / step) as usize;
+    (0..=n)
+        .map(|i| Point::new(r.x + i as f32 * step, y))
+        .collect()
+}
+
+fn prepare(win: &Rc<EditorWin>) {
+    use slint::platform::WindowEvent;
+    let window = win.window.window();
+    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+    window.set_size(slint::LogicalSize::new(W as f32, H as f32));
+    win.last_render.set(None);
+    win.sync();
+}
+
+fn fake_ocr() -> ocr::OcrResult {
+    let texts = [
+        "Release notes — Snaptern 1.0",
+        "Capture any area, window or the full screen in one shortcut.",
+        "Annotate with arrows, shapes, counters, text and highlights.",
+        "Invoice #2026-114 sent to billing@example.com",
+        "Blur or pixelate anything sensitive before you share.",
+        "Pin screenshots on top of every window while you work.",
+        "Read text from images fully offline (PaddleOCR).",
+        "Call +1 415 555 0100 for support.",
+        "Backdrops add gradients, padding and rounded corners.",
+    ];
+    let lines: Vec<TextLine> = texts
+        .iter()
+        .enumerate()
+        .map(|(i, t)| TextLine {
+            text: (*t).into(),
+            bbox: text_line_rect(i as u32),
+            confidence: 0.97,
+        })
+        .collect();
+    let sensitive = vec![
+        SensitiveMatch {
+            kind: SensitiveKind::Email,
+            text: "billing@example.com".into(),
+            bbox: Rect::new(700.0, text_line_rect(3).y, 260.0, 10.0),
+        },
+        SensitiveMatch {
+            kind: SensitiveKind::Phone,
+            text: "+1 415 555 0100".into(),
+            bbox: Rect::new(330.0, text_line_rect(7).y, 200.0, 10.0),
+        },
+    ];
+    ocr::OcrResult {
+        lines: Ok(lines),
+        qr: vec![QrCode {
+            text: "https://github.com/magusoft-corp/snaptern".into(),
+            bbox: Rect::new(1200.0, 700.0, 120.0, 120.0),
+        }],
+        sensitive,
+    }
+}
+
+pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
+    let doc = Document::new(crate::shots::demo_image(1600, 1000));
+    let Some(win) = EditorWin::create(app, doc, None) else {
+        return;
+    };
+    {
+        let mut ed = win.ed.borrow_mut();
+        annotate(&mut ed);
+        ed.set_tool(Tool::Rect);
+        ed.selected = ed
+            .doc
+            .state
+            .annotations
+            .iter()
+            .find(|a| matches!(a.shape, Shape::Rect { .. }))
+            .map(|a| a.id);
+    }
+    prepare(&win);
+    shot("editor-annotated", win.window.window(), W, H);
+
+    // Inline text editing.
+    {
+        let mut ed = win.ed.borrow_mut();
+        ed.set_tool(Tool::Text);
+        let id = ed
+            .doc
+            .state
+            .annotations
+            .iter()
+            .find(|a| matches!(a.shape, Shape::Text { .. }))
+            .map(|a| a.id);
+        if let Some(id) = id {
+            ed.start_text_edit(id);
+        }
+    }
+    win.begin_text_ui();
+    prepare(&win);
+    shot("editor-text", win.window.window(), W, H);
+    win.ed.borrow_mut().commit_text();
+
+    // Backdrop.
+    {
+        let mut ed = win.ed.borrow_mut();
+        ed.set_tool(Tool::Select);
+        ed.selected = None;
+        ed.doc.state.backdrop.enabled = true;
+        ed.doc.state.backdrop.padding = 96.0;
+        ed.doc.state.backdrop.corner_radius = 16.0;
+    }
+    prepare(&win);
+    shot("editor-backdrop", win.window.window(), W, H);
+    win.ed.borrow_mut().doc.state.backdrop.enabled = false;
+
+    // Color picker with an area probe and contrast check.
+    {
+        let mut ed = win.ed.borrow_mut();
+        ed.set_tool(Tool::ColorPicker);
+        let m = Mods::default();
+        let r = text_line_rect(0).inflate(6.0);
+        ed.pointer_down(Point::new(r.x, r.y), 2.0, m);
+        ed.pointer_move(Point::new(r.right(), r.bottom()), m);
+        ed.pointer_up(Point::new(r.right(), r.bottom()), m);
+    }
+    prepare(&win);
+    shot("editor-color", win.window.window(), W, H);
+
+    // Ruler.
+    {
+        let mut ed = win.ed.borrow_mut();
+        ed.doc.state.scale_factor = 2.0;
+        ed.set_tool(Tool::Ruler);
+        let m = Mods::default();
+        ed.pointer_down(Point::new(WIN_X, WIN_Y + 700.0), 2.0, m);
+        ed.pointer_move(Point::new(WIN_X + 1200.0, WIN_Y + 700.0), m);
+        ed.pointer_up(Point::new(WIN_X + 1200.0, WIN_Y + 700.0), m);
+    }
+    prepare(&win);
+    shot("editor-ruler", win.window.window(), W, H);
+
+    // Crop.
+    {
+        let mut ed = win.ed.borrow_mut();
+        ed.set_tool(Tool::Crop);
+        ed.crop_draft = Some(Rect::new(WIN_X - 40.0, WIN_Y - 40.0, 1280.0, 830.0));
+    }
+    prepare(&win);
+    shot("editor-crop", win.window.window(), W, H);
+    win.ed.borrow_mut().set_tool(Tool::Arrow);
+
+    // OCR results.
+    win.ocr.borrow_mut().start(Point::default(), false);
+    win.ocr.borrow_mut().finish(fake_ocr());
+    win.ocr.borrow_mut().query = "snaptern".into();
+    let text = win.ocr.borrow().text();
+    win.window.set_ocr_text(text.into());
+    win.sync_ocr();
+    prepare(&win);
+    shot("editor-ocr", win.window.window(), W, H);
+
+    // OCR without models.
+    win.ocr.borrow_mut().start(Point::default(), false);
+    win.ocr.borrow_mut().finish(ocr::OcrResult {
+        lines: Err(snaptern_ml::MlError::ModelMissing("ocr".into())),
+        qr: vec![],
+        sensitive: vec![],
+    });
+    win.sync_ocr();
+    prepare(&win);
+    shot("editor-ocr-missing", win.window.window(), W, H);
+    win.ocr.borrow_mut().visible = false;
+    win.ocr.borrow_mut().query.clear();
+    win.sync_ocr();
+
+    // Dark appearance.
+    win.window.invoke_set_dark(true);
+    {
+        let mut ed = win.ed.borrow_mut();
+        ed.set_tool(Tool::Arrow);
+        ed.selected = ed
+            .doc
+            .state
+            .annotations
+            .iter()
+            .find(|a| matches!(a.shape, Shape::Arrow { .. }))
+            .map(|a| a.id);
+    }
+    prepare(&win);
+    shot("editor-dark", win.window.window(), W, H);
+    win.window.invoke_set_dark(false);
+}
