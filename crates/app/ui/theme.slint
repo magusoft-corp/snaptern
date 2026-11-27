@@ -51,6 +51,21 @@ export global Theme {
     out property <length> font-headline: 15px;
     out property <length> font-title: 22px;
     out property <length> font-large-title: 28px;
+
+    // Appearance override from Settings (0 = follow system, 1 = light, 2 = dark).
+    // Called from Rust for every open window, see `settings_window::track_appearance`.
+    public function set-appearance(mode: int) {
+        if (mode == 1) {
+            Palette.color-scheme = ColorScheme.light;
+        } else if (mode == 2) {
+            Palette.color-scheme = ColorScheme.dark;
+        } else {
+            // `unknown` makes the palette resolve the system scheme; pin that value so
+            // `dark` (bound to `Palette.color-scheme`) agrees with the widgets.
+            Palette.color-scheme = ColorScheme.unknown;
+            Palette.color-scheme = Palette.background.to-hsv().value < 0.5 ? ColorScheme.dark : ColorScheme.light;
+        }
+    }
 }
 
 // Square icon button used in toolbars. `checked` shows the selected tool.

@@ -1,15 +1,640 @@
 //! Home / launcher window. Owner: home-settings-video agent.
 use crate::app::App;
+use crate::cli::CaptureMode;
+use crate::settings_window::{format_shortcut, reveal_in_folder, reveal_label, track_appearance};
+use crate::{HomeRecent, HomeWindow};
+use image::RgbaImage;
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
+const DELAYS: [u32; 4] = [0, 3, 5, 10];
+/// Thumbnails are stored at 2× the largest card size.
+const THUMB_MAX: (u32, u32) = (384, 232);
+
+struct Home {
+    window: HomeWindow,
+    recents: Rc<VecModel<HomeRecent>>,
+    toast_timer: slint::Timer,
+}
+
+thread_local! {
+    static HOME: RefCell<Option<Rc<Home>>> = const { RefCell::new(None) };
+}
+
+/// Bumped on every refresh so that older thumbnail workers stop early.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Shows the launcher; a second call brings the existing window to the front.
 pub fn open(app: &Rc<App>) {
-    let _ = app;
+    let home = HOME.with(|h| h.borrow().clone()).unwrap_or_else(|| {
+        let home = create(app);
+        HOME.with(|h| *h.borrow_mut() = Some(home.clone()));
+        home
+    });
+    home.window
+        .set_shortcuts(ModelRc::from(shortcut_hints(app).as_slice()));
+    refresh_recents(app, &home);
+    let _ = home.window.show();
+    home.window.window().with_winit_window(|w| {
+        w.set_minimized(false);
+        w.focus_window();
+    });
+}
+
+/// Reloads the recent list if the launcher is open (call after `App::add_recent`).
+pub fn refresh(app: &Rc<App>) {
+    if let Some(home) = HOME.with(|h| h.borrow().clone()) {
+        refresh_recents(app, &home);
+    }
+}
+
+fn shortcut_hints(app: &Rc<App>) -> Vec<SharedString> {
+    let settings = app.settings.borrow();
+    let keys = &settings.hotkeys;
+    let open = if cfg!(target_os = "macos") {
+        "⌘O"
+    } else {
+        "Ctrl+O"
+    };
+    // Same order as the tiles in home.slint.
+    [
+        format_shortcut(&keys.capture_area),
+        format_shortcut(&keys.capture_window),
+        format_shortcut(&keys.capture_screen),
+        String::new(),
+        format_shortcut(&keys.record_screen),
+        format_shortcut(&keys.ocr_area),
+        format_shortcut(&keys.color_picker),
+        open.to_string(),
+    ]
+    .into_iter()
+    .map(SharedString::from)
+    .collect()
+}
+
+fn new_window(app: &Rc<App>) -> Rc<Home> {
+    let window = HomeWindow::new().expect("home window");
+    track_appearance(app, &window);
+    let recents = Rc::new(VecModel::<HomeRecent>::default());
+    window.set_recents(ModelRc::from(recents.clone()));
+    window.set_shortcuts(ModelRc::from(shortcut_hints(app).as_slice()));
+    window.set_reveal_label(reveal_label().into());
+    let delay = app.settings.borrow().delay_seconds;
+    let delay_index = DELAYS.iter().position(|d| *d >= delay).unwrap_or(3);
+    window.set_delay_index(delay_index as i32);
+    Rc::new(Home {
+        window,
+        recents,
+        toast_timer: slint::Timer::default(),
+    })
+}
+
+fn create(app: &Rc<App>) -> Rc<Home> {
+    let home = new_window(app);
+    let window = &home.window;
+
+    window.on_capture({
+        let app = app.clone();
+        let weak = window.as_weak();
+        move |id| {
+            let Some(window) = weak.upgrade() else { return };
+            let delay = DELAYS[(window.get_delay_index().clamp(0, 3)) as usize];
+            let mode = match id.as_str() {
+                "open" => return pick_file(&app),
+                "record" => None,
+                "area" => Some(CaptureMode::Area),
+                "window" => Some(CaptureMode::Window),
+                "screen" => Some(CaptureMode::Screen),
+                "scroll" => Some(CaptureMode::Scrolling),
+                "ocr" => Some(CaptureMode::Ocr),
+                "color" => Some(CaptureMode::ColorPicker),
+                _ => return,
+            };
+            // Get the launcher off screen before the screen is frozen.
+            let _ = window.hide();
+            let app = app.clone();
+            slint::Timer::single_shot(Duration::from_millis(180), move || match mode {
+                Some(mode) => crate::capture_flow::start(&app, mode, delay),
+                None => crate::capture_flow::start_recording(&app),
+            });
+        }
+    });
+
+    window.on_open_settings({
+        let app = app.clone();
+        move || crate::settings_window::open(&app)
+    });
+
+    window.on_open_recent({
+        let app = app.clone();
+        move |path| {
+            let path = PathBuf::from(path.as_str());
+            if path.exists() {
+                app.open_path(&path);
+            } else {
+                remove_recent(&app, &path);
+                toast("The file no longer exists");
+            }
+        }
+    });
+
+    window.on_copy_recent(|path| copy_recent(PathBuf::from(path.as_str())));
+    window.on_reveal_recent(|path| reveal_in_folder(Path::new(path.as_str())));
+    window.on_remove_recent({
+        let app = app.clone();
+        move |path| remove_recent(&app, Path::new(path.as_str()))
+    });
+
+    window.on_reopen_last({
+        let app = app.clone();
+        move || {
+            let last = last_project();
+            if last.exists() {
+                crate::editor::open_file(&app, &last);
+            }
+        }
+    });
+
+    window.on_close_requested({
+        let weak = window.as_weak();
+        move || {
+            if let Some(window) = weak.upgrade() {
+                let _ = window.hide();
+            }
+            release_later();
+        }
+    });
+    window.window().on_close_requested(|| {
+        release_later();
+        slint::CloseRequestResponse::HideWindow
+    });
+
+    // Files dropped from the file manager open in the matching editor.
+    window.window().on_winit_window_event({
+        let app = app.clone();
+        let weak = window.as_weak();
+        move |_, event| {
+            match event {
+                winit::event::WindowEvent::HoveredFile(_) => {
+                    if let Some(window) = weak.upgrade() {
+                        window.set_drop_hover(true);
+                    }
+                }
+                winit::event::WindowEvent::HoveredFileCancelled => {
+                    if let Some(window) = weak.upgrade() {
+                        window.set_drop_hover(false);
+                    }
+                }
+                winit::event::WindowEvent::DroppedFile(path) => {
+                    if let Some(window) = weak.upgrade() {
+                        window.set_drop_hover(false);
+                    }
+                    app.open_path(path);
+                }
+                _ => {}
+            }
+            EventResult::Propagate
+        }
+    });
+
+    home
+}
+
+/// Frees the window (and its thumbnails) once the current event has been handled.
+fn release_later() {
+    slint::Timer::single_shot(Duration::ZERO, || {
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+        HOME.with(|h| h.borrow_mut().take());
+    });
+}
+
+fn pick_file(app: &Rc<App>) {
+    let app = app.clone();
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title("Open")
+        .add_filter(
+            "Images, projects and videos",
+            &[
+                "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "snaptern", "mp4",
+                "mov", "webm", "mkv", "m4v",
+            ],
+        )
+        .add_filter("All files", &["*"])
+        .set_directory(app.settings.borrow().save_dir.clone());
+    let _ = slint::spawn_local(async move {
+        if let Some(file) = dialog.pick_file().await {
+            app.open_path(file.path());
+        }
+    });
+}
+
+fn last_project() -> PathBuf {
+    snaptern_core::settings::data_dir().join("last.snaptern")
+}
+
+fn is_video(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(ext.as_str(), "mp4" | "mov" | "webm" | "mkv" | "m4v")
+}
+
+fn row_for(path: &Path, now: SystemTime) -> HomeRecent {
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    HomeRecent {
+        path: path.to_string_lossy().as_ref().into(),
+        name: path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+            .into(),
+        time: modified
+            .map(|m| relative_time(m, now))
+            .unwrap_or_default()
+            .into(),
+        thumb: slint::Image::default(),
+        loaded: false,
+        video: is_video(path),
+    }
+}
+
+fn refresh_recents(app: &Rc<App>, home: &Rc<Home>) {
+    let paths: Vec<PathBuf> = app.recent.borrow().clone();
+    let now = SystemTime::now();
+    // Keep thumbnails that are already on screen to avoid flicker.
+    let old: Vec<HomeRecent> = home.recents.iter().collect();
+    let rows: Vec<HomeRecent> = paths
+        .iter()
+        .map(|path| {
+            let mut row = row_for(path, now);
+            if let Some(prev) = old.iter().find(|o| o.path == row.path && o.loaded) {
+                row.thumb = prev.thumb.clone();
+                row.loaded = true;
+            }
+            row
+        })
+        .collect();
+    home.recents.set_vec(rows);
+    home.window.set_has_last(last_project().exists());
+    load_thumbnails(paths);
+}
+
+fn load_thumbnails(paths: Vec<PathBuf>) {
+    let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+    if paths.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let dir = thumbs_dir();
+        let mut keep = Vec::with_capacity(paths.len());
+        for path in &paths {
+            if GENERATION.load(Ordering::Relaxed) != generation {
+                return;
+            }
+            let cache = dir.join(cache_name(path));
+            keep.push(cache.clone());
+            let Some(thumb) = cached_thumbnail(path, &cache) else {
+                continue;
+            };
+            let key: SharedString = path.to_string_lossy().as_ref().into();
+            let _ = slint::invoke_from_event_loop(move || {
+                if GENERATION.load(Ordering::Relaxed) != generation {
+                    return;
+                }
+                let Some(home) = HOME.with(|h| h.borrow().clone()) else {
+                    return;
+                };
+                if let Some(i) = home.recents.iter().position(|r| r.path == key) {
+                    let mut row = home.recents.row_data(i).unwrap();
+                    row.thumb = crate::imaging::to_slint(&thumb);
+                    row.loaded = true;
+                    home.recents.set_row_data(i, row);
+                }
+            });
+        }
+        prune_thumbnails(&dir, &keep);
+    });
+}
+
+fn thumbs_dir() -> PathBuf {
+    snaptern_core::settings::data_dir().join("thumbs")
+}
+
+/// Stable cache file name from the path, size and modification time (FNV-1a).
+fn cache_name(path: &Path) -> String {
+    let meta = std::fs::metadata(path).ok();
+    let modified = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let len = meta.map(|m| m.len()).unwrap_or(0);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for b in bytes {
+            hash ^= u64::from(*b);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    feed(path.to_string_lossy().as_bytes());
+    feed(&modified.to_le_bytes());
+    feed(&len.to_le_bytes());
+    format!("{hash:016x}.png")
+}
+
+fn cached_thumbnail(path: &Path, cache: &Path) -> Option<RgbaImage> {
+    if let Ok(img) = image::open(cache) {
+        return Some(img.into_rgba8());
+    }
+    let thumb = make_thumbnail(&load_preview(path, THUMB_MAX.0 * 2).ok()?);
+    if let Some(dir) = cache.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = thumb.save(cache);
+    Some(thumb)
+}
+
+/// Removes cached thumbnails of files that left the recent list.
+fn prune_thumbnails(dir: &Path, keep: &[PathBuf]) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !keep.contains(&path) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Full image of a recent file: an image, a flattened `.snaptern` project or the first
+/// frame of a video (at most `video_width` wide).
+fn load_preview(path: &Path, video_width: u32) -> anyhow::Result<RgbaImage> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext == "snaptern" {
+        let doc = snaptern_core::project::load_project(path)?;
+        Ok(snaptern_render::export(&doc))
+    } else if is_video(path) {
+        Ok(snaptern_media::extract_frame(path, 0.0, video_width)?)
+    } else {
+        crate::imaging::load(path)
+    }
+}
+
+/// Small preview with rounded corners. Very tall or very wide images (scrolling captures,
+/// thin strips) are cropped to a reasonable shape first; nothing is scaled up.
+fn make_thumbnail(img: &RgbaImage) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let crop_h = h.min(((w as f32) * 1.3) as u32).max(1);
+    let crop_w = w.min(crop_h * 4).max(1);
+    let view = image::imageops::crop_imm(img, (w - crop_w) / 2, 0, crop_w, crop_h);
+    let scale = (THUMB_MAX.0 as f32 / crop_w as f32)
+        .min(THUMB_MAX.1 as f32 / crop_h as f32)
+        .min(1.0);
+    let mut out = if scale < 1.0 {
+        image::imageops::thumbnail(
+            &*view,
+            ((crop_w as f32 * scale).round() as u32).max(1),
+            ((crop_h as f32 * scale).round() as u32).max(1),
+        )
+    } else {
+        view.to_image()
+    };
+    let radius = 7.0f32.min(out.width().min(out.height()) as f32 / 4.0);
+    round_corners(&mut out, radius);
+    out
+}
+
+/// Fades out the corners (anti-aliased), so thumbnails look rounded with every renderer.
+pub(crate) fn round_corners(img: &mut RgbaImage, radius: f32) {
+    let (w, h) = img.dimensions();
+    let r = radius.ceil() as u32;
+    if radius <= 0.5 || w < 2 * r || h < 2 * r {
+        return;
+    }
+    for y in 0..r {
+        for x in 0..r {
+            let dx = radius - (x as f32 + 0.5);
+            let dy = radius - (y as f32 + 0.5);
+            let coverage = (radius - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0);
+            if coverage >= 1.0 {
+                continue;
+            }
+            for (px, py) in [
+                (x, y),
+                (w - 1 - x, y),
+                (x, h - 1 - y),
+                (w - 1 - x, h - 1 - y),
+            ] {
+                let p = img.get_pixel_mut(px, py);
+                p.0[3] = (f32::from(p.0[3]) * coverage) as u8;
+            }
+        }
+    }
+}
+
+/// "Just now", "12 min ago", "Today, 14:05", "Yesterday, 09:12", "21 Nov", "21 Nov 2025".
+fn relative_time(modified: SystemTime, now: SystemTime) -> String {
+    use chrono::{DateTime, Datelike, Local};
+    let age = now.duration_since(modified).unwrap_or_default().as_secs();
+    if age < 60 {
+        return "Just now".into();
+    }
+    if age < 3600 {
+        return format!("{} min ago", age / 60);
+    }
+    let then: DateTime<Local> = modified.into();
+    let today: DateTime<Local> = now.into();
+    let days = (today.date_naive() - then.date_naive()).num_days();
+    match days {
+        0 => format!("Today, {}", then.format("%H:%M")),
+        1 => format!("Yesterday, {}", then.format("%H:%M")),
+        _ if then.year() == today.year() => then.format("%-d %b").to_string(),
+        _ => then.format("%-d %b %Y").to_string(),
+    }
+}
+
+fn toast(text: &str) {
+    let Some(home) = HOME.with(|h| h.borrow().clone()) else {
+        return;
+    };
+    home.window.set_toast_text(text.into());
+    home.window.set_toast_shown(true);
+    let weak = home.window.as_weak();
+    home.toast_timer.start(
+        slint::TimerMode::SingleShot,
+        Duration::from_millis(1800),
+        move || {
+            if let Some(window) = weak.upgrade() {
+                window.set_toast_shown(false);
+            }
+        },
+    );
+}
+
+fn copy_recent(path: PathBuf) {
+    if is_video(&path) {
+        match crate::clipboard::copy_text(&path.to_string_lossy()) {
+            Ok(()) => toast("Path copied"),
+            Err(e) => {
+                log::warn!("copying path failed: {e}");
+                toast("Couldn't copy");
+            }
+        }
+        return;
+    }
+    // Decode off the UI thread; the clipboard itself is used on the UI thread.
+    std::thread::spawn(move || {
+        let image = load_preview(&path, u32::MAX);
+        let _ = slint::invoke_from_event_loop(move || {
+            match image.and_then(|img| crate::clipboard::copy_image(&img)) {
+                Ok(()) => toast("Copied to clipboard"),
+                Err(e) => {
+                    log::warn!("copying {} failed: {e}", path.display());
+                    toast("Couldn't copy");
+                }
+            }
+        });
+    });
+}
+
+fn remove_recent(app: &Rc<App>, path: &Path) {
+    {
+        let mut recent = app.recent.borrow_mut();
+        recent.retain(|p| p != path);
+        let list: Vec<String> = recent.iter().map(|p| p.display().to_string()).collect();
+        let file = snaptern_core::settings::data_dir().join("recent.txt");
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(file, list.join("\n")) {
+            log::warn!("saving recent files failed: {e}");
+        }
+    }
+    let _ = std::fs::remove_file(thumbs_dir().join(cache_name(path)));
+    if let Some(home) = HOME.with(|h| h.borrow().clone()) {
+        let key = path.to_string_lossy();
+        if let Some(i) = home.recents.iter().position(|r| r.path == key.as_ref()) {
+            home.recents.remove(i);
+        }
+    }
 }
 
 /// Demo states for `--screenshots` (see shots.rs).
 pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
-    use slint::ComponentHandle;
-    let _ = app;
-    let w = crate::HomeWindow::new().unwrap();
-    shot("home", w.window(), 900, 600);
+    let home = new_window(app);
+    let demo: [(&str, &str, (u32, u32), bool, [usize; 3]); 6] = [
+        (
+            "Snaptern 2026-11-27 at 09.41.12.png",
+            "Just now",
+            (1440, 900),
+            false,
+            [0, 1, 2],
+        ),
+        (
+            "Onboarding flow.snaptern",
+            "12 min ago",
+            (1200, 900),
+            false,
+            [1, 2, 0],
+        ),
+        (
+            "Recording 2026-11-27 at 09.12.40.mp4",
+            "Today, 09:12",
+            (1280, 720),
+            true,
+            [2, 0, 1],
+        ),
+        (
+            "Pricing page (scrolling).png",
+            "Yesterday, 17:30",
+            (900, 1400),
+            false,
+            [0, 2, 1],
+        ),
+        (
+            "Bug report – toolbar.png",
+            "24 Nov",
+            (1100, 520),
+            false,
+            [2, 1, 0],
+        ),
+        (
+            "Snaptern 2026-11-21 at 14.05.09.png",
+            "21 Nov",
+            (1440, 900),
+            false,
+            [1, 0, 2],
+        ),
+    ];
+    let rows: Vec<HomeRecent> = demo
+        .iter()
+        .map(|(name, time, (w, h), video, channels)| {
+            let mut img = crate::shots::demo_image(*w, *h);
+            for p in img.pixels_mut() {
+                // Vary the wallpaper hue between demo files; grays stay untouched.
+                p.0 = [p.0[channels[0]], p.0[channels[1]], p.0[channels[2]], 255];
+            }
+            HomeRecent {
+                path: (*name).into(),
+                name: (*name).into(),
+                time: (*time).into(),
+                thumb: crate::imaging::to_slint(&make_thumbnail(&img)),
+                loaded: true,
+                video: *video,
+            }
+        })
+        .collect();
+    home.recents.set_vec(rows);
+    home.window.set_has_last(true);
+    shot("home", home.window.window(), 720, 520);
+    home.recents.set_vec(Vec::new());
+    home.window.set_has_last(false);
+    shot("home-empty", home.window.window(), 720, 520);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_times() {
+        let now = SystemTime::now();
+        let ago = |secs: u64| relative_time(now - Duration::from_secs(secs), now);
+        assert_eq!(ago(5), "Just now");
+        assert_eq!(ago(12 * 60), "12 min ago");
+        assert!(ago(400 * 24 * 3600).len() >= 10);
+    }
+
+    #[test]
+    fn thumbnails_fit_and_keep_small_images() {
+        let big = make_thumbnail(&RgbaImage::new(3000, 2000));
+        assert!(big.width() <= THUMB_MAX.0 && big.height() <= THUMB_MAX.1);
+        let tall = make_thumbnail(&RgbaImage::new(800, 9000));
+        assert!(tall.height() <= THUMB_MAX.1 && tall.width() > 100);
+        let small = make_thumbnail(&RgbaImage::new(120, 40));
+        assert_eq!(small.dimensions(), (120, 40));
+    }
+
+    #[test]
+    fn rounded_corners_are_transparent() {
+        let mut img = RgbaImage::from_pixel(64, 64, image::Rgba([10, 20, 30, 255]));
+        round_corners(&mut img, 8.0);
+        assert_eq!(img.get_pixel(0, 0).0[3], 0);
+        assert_eq!(img.get_pixel(63, 63).0[3], 0);
+        assert_eq!(img.get_pixel(32, 32).0[3], 255);
+        assert_eq!(img.get_pixel(32, 0).0[3], 255);
+    }
 }
