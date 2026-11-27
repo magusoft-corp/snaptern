@@ -145,4 +145,4 @@ jobs:
         run: cargo build --locked --release -p snaptern
       - name: Startup and memory budgets
         if: ${{ !cancelled() && steps.release.outcome == 'success' }}
-        run: env -u WAYLAND_DISPLAY xvfb-run -a scripts/check-startup-budget.sh target/release/snaptern 5
+        run: env -u WAYLAND_DISPLAY xvfb-run -a scripts/check-startup-budget.sh target/release/snaptern 7

@@ -19,7 +19,6 @@ ignore = [
 multiple-versions = "allow"
 wildcards = "deny"
 allow-wildcard-paths = true
-allow-wildcard-paths = true
 
 [licenses]
 version = 2

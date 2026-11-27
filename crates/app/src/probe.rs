@@ -5,7 +5,17 @@ use slint::ComponentHandle;
 use std::time::Instant;
 
 pub fn run(started: Instant) -> anyhow::Result<()> {
+    let verbose = std::env::var_os("SNAPTERN_PROBE_VERBOSE").is_some();
+    if verbose {
+        eprintln!("main: {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+    }
     let window = crate::HomeWindow::new()?;
+    if verbose {
+        eprintln!(
+            "window created: {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
     let weak = window.as_weak();
     let mut first_frame: Option<f64> = None;
     window.window().set_rendering_notifier(move |state, _| {
@@ -28,6 +38,9 @@ pub fn run(started: Instant) -> anyhow::Result<()> {
         }
     })?;
     window.show()?;
+    if verbose {
+        eprintln!("shown: {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+    }
     slint::run_event_loop()?;
     Ok(())
 }
