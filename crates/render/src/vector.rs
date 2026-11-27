@@ -3,7 +3,6 @@ use snaptern_core::{Annotation, Color, LineStyle, Point, Rect, Shape, Style, Tex
 use vello_cpu::{
     PixmapMut, RasterizerSettings, RenderContext, Resources, TargetInit,
     color::{AlphaColor, Srgb},
-    filter_effects::{EdgeMode, Filter, FilterPrimitive},
     kurbo::{
         self, Affine, BezPath, Circle, Ellipse, ParamCurve, ParamCurveArclen, QuadBez, RoundedRect,
         Shape as _, Stroke,
@@ -18,6 +17,7 @@ pub(crate) struct Painter {
     ctx: RenderContext,
     resources: Resources,
     dirty: bool,
+    scratch: Option<Box<Painter>>,
 }
 
 impl Default for Painter {
@@ -26,6 +26,7 @@ impl Default for Painter {
             ctx: RenderContext::new(1, 1),
             resources: Resources::new(),
             dirty: false,
+            scratch: None,
         }
     }
 }
@@ -106,6 +107,14 @@ impl Painter {
         text::draw(&mut self.ctx, &mut self.resources, layout, at, sketch);
     }
 
+    /// Lazily created second painter for offscreen masks, so the main context
+    /// keeps its allocation sized to the target.
+    pub fn scratch(&mut self) -> &mut Painter {
+        self.scratch.get_or_insert_with(Box::default)
+    }
+
+    /// Draws a vector annotation. Drop shadows are composited separately by the
+    /// caller (see `Stage::shadow`), so this never draws one.
     pub fn annotation(&mut self, annotation: &Annotation) {
         let style = &annotation.style;
         let width = style.width.max(0.0);
@@ -122,17 +131,6 @@ impl Painter {
         let grouped = opacity < 1.0;
         if grouped {
             self.ctx.push_opacity_layer(opacity);
-        }
-        if style.shadow {
-            let sigma = shadow_sigma(width);
-            self.ctx
-                .push_filter_layer(Filter::from_primitive(FilterPrimitive::DropShadow {
-                    dx: 0.0,
-                    dy: sigma * 0.72,
-                    std_deviation: sigma,
-                    color: paint(Color::rgba(0, 0, 0, 63)),
-                    edge_mode: EdgeMode::None,
-                }));
         }
         match &annotation.shape {
             Shape::Line { from, to } => {
@@ -211,9 +209,6 @@ impl Painter {
             Shape::Redact { rect } => self.solid_rect(*rect, style.fill.unwrap_or(pen.color)),
             _ => unreachable!("raster effects are dispatched separately"),
         }
-        if style.shadow {
-            self.ctx.pop_layer();
-        }
         if grouped {
             self.ctx.pop_layer();
         }
@@ -240,21 +235,23 @@ impl Painter {
         if pen.width <= 0.0 {
             return;
         }
-        let style = stroke_style(pen.width, pen.line_style);
         if let Some(seed) = pen.sketch {
+            // Two loose passes, like a pen going over the line twice. Dashes are
+            // sized from the nominal width so both passes stay in step.
             let amount = (pen.width * 0.43).clamp(0.85, 3.5);
+            let main = roughen(path, seed, amount);
+            let style = stroke_style(pen.width * 0.78, pen.width, pen.line_style, &main);
+            self.path(&main, pen.color, Some(&style));
+            let echo = roughen(path, seed.wrapping_add(41), amount * 1.5);
+            let style = stroke_style(pen.width * 0.43, pen.width, pen.line_style, &echo);
             self.path(
-                &roughen(path, seed, amount),
-                pen.color,
-                Some(&stroke_style(pen.width * 0.78, pen.line_style)),
-            );
-            self.path(
-                &roughen(path, seed.wrapping_add(41), amount * 1.5),
+                &echo,
                 pen.color
                     .with_alpha((f32::from(pen.color.a) * 0.64).round() as u8),
-                Some(&stroke_style(pen.width * 0.43, pen.line_style)),
+                Some(&style),
             );
         } else {
+            let style = stroke_style(pen.width, pen.width, pen.line_style, path);
             self.path(path, pen.color, Some(&style));
         }
     }
@@ -347,13 +344,9 @@ impl Painter {
     }
 
     pub fn selection(&mut self, annotation: &Annotation, map: Mapping) {
-        let bounds = match &annotation.shape {
-            Shape::Text { .. } => text_bounds(annotation).unwrap_or_else(|| annotation.bounds()),
-            _ => annotation.bounds(),
-        };
-        let bounds = map.rect(bounds).inflate(2.0);
         let accent = Color::BLUE;
-        self.path(&rounded(bounds, 2.0), accent, Some(&Stroke::new(1.0)));
+        let outline = map.rect(selection_outline(annotation)).inflate(2.0);
+        self.path(&rounded(outline, 2.0), accent, Some(&Stroke::new(1.0)));
         for handle in annotation.handles() {
             let p = map.point(handle);
             let box_path = rounded(Rect::new(p.x - 3.5, p.y - 3.5, 7.0, 7.0), 1.25);
@@ -384,19 +377,36 @@ impl Painter {
     }
 }
 
+fn selection_outline(annotation: &Annotation) -> Rect {
+    match &annotation.shape {
+        Shape::Text { .. } => text_bounds(annotation).unwrap_or_else(|| annotation.bounds()),
+        _ => annotation.bounds(),
+    }
+}
+
+/// Device-space area touched by [`Painter::selection`], including antialiasing.
+pub(crate) fn selection_bounds(annotation: &Annotation, map: Mapping) -> Rect {
+    let outline = map.rect(selection_outline(annotation)).inflate(4.0);
+    annotation
+        .handles()
+        .into_iter()
+        .fold(outline, |area, handle| {
+            let p = map.point(handle);
+            area.union(&Rect::new(p.x - 6.0, p.y - 6.0, 12.0, 12.0))
+        })
+}
+
 pub(crate) fn affected_bounds(annotation: &Annotation, canvas: Rect) -> Rect {
     let style = &annotation.style;
-    let stroke_pad = style.width.max(0.0) * 0.5 + 1.0;
-    let common = annotation.bounds();
-    let bounds = match annotation.shape {
-        Shape::Spotlight { .. } => return canvas,
-        Shape::Blur { rect, .. } | Shape::Pixelate { rect, .. } => return rect,
+    match annotation.shape {
+        Shape::Spotlight { .. } => canvas,
+        Shape::Blur { rect, .. } | Shape::Pixelate { rect, .. } => rect,
         Shape::Image { rect, .. } => {
-            return if style.shadow {
+            if style.shadow {
                 rect.inflate(15.0)
             } else {
                 rect
-            };
+            }
         }
         Shape::Magnifier { radius, .. } => {
             let pad = if style.shadow {
@@ -404,8 +414,19 @@ pub(crate) fn affected_bounds(annotation: &Annotation, canvas: Rect) -> Rect {
             } else {
                 0.0
             };
-            return common.inflate(pad + 2.0);
+            annotation.bounds().inflate(pad + 2.0)
         }
+        _ if style.shadow => body_bounds(annotation).inflate(shadow_reach(style.width)),
+        _ => body_bounds(annotation),
+    }
+}
+
+/// Canvas area covered by a vector annotation itself, without its shadow.
+pub(crate) fn body_bounds(annotation: &Annotation) -> Rect {
+    let style = &annotation.style;
+    let stroke_pad = style.width.max(0.0) * 0.5 + 1.0;
+    let common = annotation.bounds();
+    let bounds = match annotation.shape {
         Shape::Text { font_size, .. } => text_bounds(annotation)
             .unwrap_or(common)
             .inflate((font_size * 0.30).max(0.0)),
@@ -419,12 +440,17 @@ pub(crate) fn affected_bounds(annotation: &Annotation, canvas: Rect) -> Rect {
     } else {
         0.0
     };
-    let shadow = if style.shadow {
-        shadow_sigma(style.width) * 4.5 + 1.0
-    } else {
-        0.0
-    };
-    bounds.inflate(sketch + shadow)
+    bounds.inflate(sketch)
+}
+
+/// Gaussian deviation of an annotation's drop shadow, in canvas units.
+pub(crate) fn shadow_sigma(width: f32) -> f32 {
+    (width * 0.54 + 0.85).clamp(1.25, 4.5)
+}
+
+/// How far a drop shadow extends beyond the annotation, in canvas units.
+fn shadow_reach(width: f32) -> f32 {
+    shadow_sigma(width) * 4.5 + 1.0
 }
 
 fn text_bounds(annotation: &Annotation) -> Option<Rect> {
@@ -448,10 +474,6 @@ fn text_bounds(annotation: &Annotation) -> Option<Rect> {
     } else {
         Rect::new(origin.x, origin.y, layout.width(), layout.height())
     })
-}
-
-fn shadow_sigma(width: f32) -> f32 {
-    (width * 0.54 + 0.85).clamp(1.25, 4.5)
 }
 
 fn measure_tick(width: f32) -> f32 {
@@ -508,14 +530,29 @@ fn line(from: Point, to: Point) -> BezPath {
     kurbo::Line::new(point(from), point(to)).to_path(0.1)
 }
 
-fn stroke_style(width: f32, line_style: LineStyle) -> Stroke {
-    let width = f64::from(width);
-    let stroke = Stroke::new(width);
-    match line_style {
-        LineStyle::Solid => stroke,
-        LineStyle::Dashed => stroke.with_dashes(0.0, [width * 3.1, width * 2.45]),
-        LineStyle::Dotted => stroke.with_dashes(0.0, [width * 0.035, width * 2.1]),
+/// Stroke for `path`. Dash patterns are stretched slightly so open paths start
+/// and end on a whole dash and closed paths repeat seamlessly.
+fn stroke_style(width: f32, unit: f32, line_style: LineStyle, path: &BezPath) -> Stroke {
+    let stroke = Stroke::new(f64::from(width));
+    let unit = f64::from(unit);
+    let (dash, gap) = match line_style {
+        LineStyle::Solid => return stroke,
+        LineStyle::Dashed => (unit * 3.1, unit * 2.45),
+        LineStyle::Dotted => (unit * 0.035, unit * 2.1),
+    };
+    let length: f64 = path.segments().map(|segment| segment.arclen(0.05)).sum();
+    let closed = matches!(path.elements().last(), Some(kurbo::PathEl::ClosePath));
+    let period = dash + gap;
+    let scale = if closed {
+        length / ((length / period).round().max(1.0) * period)
+    } else {
+        let count = ((length + gap) / period).round().max(1.0);
+        length / (count * dash + (count - 1.0) * gap)
+    };
+    if !scale.is_finite() || scale <= 0.0 {
+        return stroke.with_dashes(0.0, [dash, gap]);
     }
+    stroke.with_dashes(0.0, [dash * scale, gap * scale])
 }
 
 pub(crate) fn smoothed(points: &[Point], width: f32) -> Option<BezPath> {
@@ -560,50 +597,70 @@ pub(crate) fn noise(mut seed: u64) -> f32 {
     bits as f32 / 8_388_608.0 - 1.0
 }
 
+/// Displaces `path` by smooth, deterministic noise. Offsets are interpolated
+/// between random knots spaced along the arc length, so the outline wobbles
+/// gently instead of jittering at every vertex, corners keep their shape, and
+/// closed outlines join without a seam.
 fn roughen(path: &BezPath, seed: u64, amount: f32) -> BezPath {
-    use kurbo::PathEl;
-    let mut rough = BezPath::new();
-    let mut current = kurbo::Point::ZERO;
-    let mut first = current;
-    let mut previous = current;
-    let mut index = 0;
-    let mut jitter = |p: kurbo::Point| {
-        let key = seed.wrapping_add(index * 2);
-        index += 1;
-        p + kurbo::Vec2::new(
-            f64::from(amount * noise(key)),
-            f64::from(amount * noise(key.wrapping_add(1))),
-        )
-    };
-
-    // Subdivide long straight edges, then join the jittered samples with quadratics.
-    kurbo::flatten(path.iter(), 0.75, |element| {
-        let (end, closed) = match element {
-            PathEl::MoveTo(p) => {
-                current = p;
-                first = p;
-                previous = jitter(p);
-                rough.move_to(previous);
-                return;
+    use kurbo::{PathEl, Vec2};
+    const KNOT_SPACING: f64 = 26.0;
+    let mut subpaths: Vec<(Vec<kurbo::Point>, bool)> = Vec::new();
+    kurbo::flatten(path.iter(), 0.2, |element| match element {
+        PathEl::MoveTo(p) => subpaths.push((vec![p], false)),
+        PathEl::LineTo(p) => {
+            if let Some((points, _)) = subpaths.last_mut() {
+                points.push(p);
             }
-            PathEl::LineTo(p) => (p, false),
-            PathEl::ClosePath => (first, true),
-            _ => unreachable!("flatten emits lines"),
-        };
-        let count = ((end - current).hypot() / 18.0).ceil().clamp(1.0, 256.0) as u32;
-        for step in 1..=count {
-            let next = jitter(current.lerp(end, f64::from(step) / f64::from(count)));
-            rough.quad_to(previous, previous.midpoint(next));
-            previous = next;
         }
-        current = end;
-        if closed {
-            rough.line_to(previous);
+        PathEl::ClosePath => {
+            if let Some((_, closed)) = subpaths.last_mut() {
+                *closed = true;
+            }
+        }
+        _ => unreachable!("flatten emits lines"),
+    });
+
+    let amount = f64::from(amount);
+    let mut rough = BezPath::new();
+    for (index, (points, closed)) in subpaths.iter().enumerate() {
+        let mut lengths = Vec::with_capacity(points.len() + 1);
+        let mut total = 0.0;
+        let mut previous = points[0];
+        for &p in points.iter().chain(closed.then_some(&points[0])) {
+            total += (p - previous).hypot();
+            lengths.push(total);
+            previous = p;
+        }
+        let knots = ((total / KNOT_SPACING).round() as usize).max(if *closed { 3 } else { 1 });
+        let step = (total / knots as f64).max(1e-6);
+        let base = seed.wrapping_add((index as u64).wrapping_mul(7919));
+        let knot = |i: usize| {
+            let i = if *closed { i % knots } else { i } as u64;
+            let key = base.wrapping_add(i * 2);
+            Vec2::new(
+                amount * f64::from(noise(key)),
+                amount * f64::from(noise(key.wrapping_add(1))),
+            )
+        };
+        let offset = |distance: f64| {
+            let t = distance / step;
+            let i = t.floor();
+            let f = t - i;
+            let f = f * f * (3.0 - 2.0 * f);
+            let i = i.max(0.0) as usize;
+            knot(i).lerp(knot(i + 1), f)
+        };
+        for (i, &p) in points.iter().enumerate() {
+            let q = p + offset(lengths[i]);
+            if i == 0 {
+                rough.move_to(q);
+            } else {
+                rough.line_to(q);
+            }
+        }
+        if *closed {
             rough.close_path();
         }
-    });
-    if !rough.is_empty() && !matches!(rough.elements().last(), Some(PathEl::ClosePath)) {
-        rough.line_to(previous);
     }
     rough
 }

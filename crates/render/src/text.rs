@@ -99,6 +99,11 @@ pub(crate) fn layout(text: &str, size: f32, bold: bool, align: TextAlign) -> Rc<
     SHAPER.with_borrow_mut(|shaper| shaper.layout(text, size, bold, align))
 }
 
+pub(crate) fn warm_up() {
+    layout("Snaptern 0123456789", 16.0, false, TextAlign::Left);
+    layout("Snaptern 0123456789", 16.0, true, TextAlign::Left);
+}
+
 pub(crate) fn size(text: &str, font_size: f32, bold: bool) -> (f32, f32) {
     if font_size <= 0.0 || !font_size.is_finite() {
         return (0.0, 0.0);
