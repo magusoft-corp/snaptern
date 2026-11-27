@@ -10,3 +10,11 @@ pub fn open_file(app: &Rc<App>, path: &std::path::Path) {
 pub fn open_image(app: &Rc<App>, image: image::RgbaImage, scale_factor: f32) {
     let _ = (app, image, scale_factor);
 }
+
+/// Demo states for `--screenshots` (see shots.rs).
+pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
+    use slint::ComponentHandle;
+    let _ = app;
+    let w = crate::EditorWindow::new().unwrap();
+    shot("editor", w.window(), 900, 600);
+}

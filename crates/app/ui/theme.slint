@@ -4,6 +4,8 @@
 import { Palette } from "std-widgets.slint";
 
 export global Theme {
+    // "Inter" is bundled; on macOS the app sets this to "" to use the system font (SF).
+    in-out property <string> font-family: "Inter";
     in-out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
 
     // Surfaces

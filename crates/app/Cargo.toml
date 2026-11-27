@@ -19,7 +19,7 @@ snaptern-capture.workspace = true
 image.workspace = true
 anyhow.workspace = true
 log.workspace = true
-slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility"] }
+slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software", "software-renderer-systemfonts", "accessibility"] }
 
 [build-dependencies]
 slint-build = "~1.19"

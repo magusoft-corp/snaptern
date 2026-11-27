@@ -45,6 +45,10 @@ Keep them stable; you may add functions and fields, but do not remove or rename 
   Read the real API in `~/.cargo/registry/src/*/slint-1.19*/` and `i-slint-*` crates when unsure — your training data lags.
 - Design system: **always** use `crates/app/ui/theme.slint` (`Theme` tokens, `ToolButton`, `PillButton`, `Segmented`, `ColorSwatch`, `GroupBox`, `FormRow`, `HudPanel`, `Toast`).
   Icons: Lucide SVGs in `crates/app/ui/icons/` (stroke icons, colorize with `Theme.text`). Add more from `https://unpkg.com/lucide-static@0.460.0/icons/<name>.svg`.
+- Every window sets `default-font-family: Theme.font-family;` (bundled Inter; system font on macOS).
+- Each window module exposes `pub fn shots(app, shot)` that renders its demo states for `--screenshots` (see `shots.rs`, `shots::demo_image`).
+  Use it to look at your UI: `SNAPTERN_SHOTS_ONLY=editor cargo run -p snaptern -- --screenshots /tmp/x` then view the PNGs.
+- **Never launch the GUI on the desktop** (`cargo run -p snaptern` without `--screenshots`) — a human is using this machine. Headless screenshots and tests only.
 - macOS conventions everywhere: unified toolbar, inspector on the right, sheets for dialogs, `Cmd` shortcuts mapped to `Ctrl` on Windows/Linux (`CmdOrCtrl`).
 
 ## UI ownership (avoid editing files you don't own)

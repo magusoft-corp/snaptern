@@ -1,5 +1,160 @@
-//! Renders every window headlessly to PNG files (docs screenshots). Owner: lead.
-pub fn render_all(dir: &std::path::Path) -> anyhow::Result<()> {
-    let _ = dir;
+//! Renders every window headlessly to PNG files with Slint's software renderer.
+//! Used for docs (`snaptern --screenshots DIR`) and by agents to see UI they can't open.
+//!
+//! Each window module exposes `pub fn shots(app: &Rc<App>, shot: Shot)`: it creates its
+//! window, fills it with demo data and calls `shot(name, window, width, height)` once per
+//! state worth showing.
+
+use crate::app::App;
+use slint::Rgb8Pixel;
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::{Platform, WindowAdapter, WindowEvent};
+use slint::{LogicalSize, PlatformError};
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+
+pub type Shot<'a> = &'a mut dyn FnMut(&str, &slint::Window, u32, u32);
+
+thread_local! {
+    static WINDOWS: RefCell<Vec<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(Vec::new()) };
+}
+
+struct ShotsPlatform;
+
+impl Platform for ShotsPlatform {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        let w = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        WINDOWS.with(|ws| ws.borrow_mut().push(w.clone()));
+        Ok(w)
+    }
+}
+
+/// Device pixel ratio used for screenshots (crisp on Retina-class displays).
+const SCALE: f32 = 2.0;
+
+pub fn render_window(window: &slint::Window, width: u32, height: u32) -> Option<image::RgbImage> {
+    let msw = WINDOWS.with(|ws| {
+        ws.borrow()
+            .iter()
+            .find(|w| std::ptr::eq(w.window(), window))
+            .cloned()
+    })?;
+    window.dispatch_event(WindowEvent::ScaleFactorChanged {
+        scale_factor: SCALE,
+    });
+    msw.set_size(LogicalSize::new(width as f32, height as f32));
+    window.show().ok()?;
+    // Let layouts, timers and short animations settle.
+    for _ in 0..3 {
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        slint::platform::update_timers_and_animations();
+    }
+    let pw = (width as f32 * SCALE) as u32;
+    let ph = (height as f32 * SCALE) as u32;
+    let mut buffer = vec![Rgb8Pixel::default(); (pw * ph) as usize];
+    msw.request_redraw();
+    msw.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, pw as usize);
+    });
+    let _ = window.hide();
+    let raw: Vec<u8> = buffer.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+    image::RgbImage::from_raw(pw, ph, raw)
+}
+
+pub fn install_platform() -> anyhow::Result<()> {
+    slint::platform::set_platform(Box::new(ShotsPlatform)).map_err(|e| anyhow::anyhow!("{e:?}"))
+}
+
+pub fn render_all(dir: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    install_platform()?;
+    // Keep the user's real settings untouched.
+    let tmp = std::env::temp_dir().join(format!("snaptern-shots-{}", std::process::id()));
+    // SAFETY: single-threaded at this point; no other threads read the environment.
+    unsafe {
+        std::env::set_var("SNAPTERN_CONFIG_DIR", tmp.join("config"));
+        std::env::set_var("SNAPTERN_DATA_DIR", tmp.join("data"));
+    }
+    let app = App::new();
+    let only = std::env::var("SNAPTERN_SHOTS_ONLY").ok();
+    let mut count = 0;
+    let mut shot = |name: &str, window: &slint::Window, w: u32, h: u32| {
+        if only.as_deref().is_some_and(|o| !name.starts_with(o)) {
+            return;
+        }
+        match render_window(window, w, h) {
+            Some(img) => {
+                let path = dir.join(format!("{name}.png"));
+                if let Err(e) = img.save(&path) {
+                    eprintln!("saving {}: {e}", path.display());
+                } else {
+                    println!("{}", path.display());
+                    count += 1;
+                }
+            }
+            None => eprintln!("could not render {name}"),
+        }
+    };
+    crate::home::shots(&app, &mut shot);
+    crate::overlay::shots(&app, &mut shot);
+    crate::editor::shots(&app, &mut shot);
+    crate::video::shots(&app, &mut shot);
+    crate::recording::shots(&app, &mut shot);
+    crate::settings_window::shots(&app, &mut shot);
+    crate::pin::shots(&app, &mut shot);
+    eprintln!("{count} screenshots written to {}", dir.display());
+    let _ = std::fs::remove_dir_all(tmp);
     Ok(())
+}
+
+/// A synthetic "desktop screenshot" used as demo content (no real screen needed).
+pub fn demo_image(width: u32, height: u32) -> image::RgbaImage {
+    let mut img = image::RgbaImage::from_fn(width, height, |x, y| {
+        let t = (x + y) as f32 / (width + height) as f32;
+        image::Rgba([
+            (40.0 + 60.0 * t) as u8,
+            (90.0 + 50.0 * t) as u8,
+            (170.0 + 50.0 * t) as u8,
+            255,
+        ])
+    });
+    // A fake app window with a title bar and some "text" lines.
+    let (wx, wy, ww, wh) = (width / 8, height / 8, width * 3 / 4, height * 3 / 4);
+    for y in wy..wy + wh {
+        for x in wx..wx + ww {
+            let in_title = y < wy + 28;
+            let c = if in_title {
+                [236, 236, 236, 255]
+            } else {
+                [255, 255, 255, 255]
+            };
+            img.put_pixel(x, y, image::Rgba(c));
+        }
+    }
+    for (i, c) in [[255u8, 95, 87], [254, 188, 46], [40, 200, 64]]
+        .iter()
+        .enumerate()
+    {
+        let cx = wx + 16 + i as u32 * 20;
+        let cy = wy + 14;
+        for y in cy - 6..=cy + 6 {
+            for x in cx - 6..=cx + 6 {
+                if (x as i32 - cx as i32).pow(2) + (y as i32 - cy as i32).pow(2) <= 36 {
+                    img.put_pixel(x, y, image::Rgba([c[0], c[1], c[2], 255]));
+                }
+            }
+        }
+    }
+    for line in 0..((wh - 60) / 28) {
+        let y0 = wy + 52 + line * 28;
+        let len = ww * (55 + (line * 37) % 40) / 100;
+        for y in y0..y0 + 10 {
+            for x in wx + 32..(wx + 32 + len).min(wx + ww - 32) {
+                img.put_pixel(x, y, image::Rgba([200, 204, 212, 255]));
+            }
+        }
+    }
+    img
 }
