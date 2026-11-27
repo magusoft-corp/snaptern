@@ -1,4 +1,4 @@
-use image::{Rgba, RgbaImage};
+use image::RgbaImage;
 use snaptern_core::{Point, Rect};
 use vello_cpu::kurbo::Affine;
 
@@ -6,7 +6,7 @@ use crate::Viewport;
 
 /// Canvas-to-device mapping. Patches shift the same pixel grid when an effect
 /// needs to sample beyond the editor viewport.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Mapping {
     pub sx: f32,
     pub sy: f32,
@@ -313,10 +313,28 @@ pub(crate) fn place_image(
 }
 
 pub(crate) fn checkerboard(image: &mut RgbaImage) {
-    for (y, row) in image.rows_mut().enumerate() {
-        for (x, Rgba(pixel)) in row.enumerate() {
+    let bounds = Bounds::image(image);
+    checkerboard_in(image, bounds);
+}
+
+/// Composites the transparency checkerboard under `bounds`, leaving it opaque.
+/// The pattern is anchored to the image origin so partial updates line up.
+pub(crate) fn checkerboard_in(image: &mut RgbaImage, bounds: Bounds) {
+    let Some(bounds) = bounds.intersect(Bounds::image(image)) else {
+        return;
+    };
+    let stride = image.width() as usize * 4;
+    for y in bounds.y..bounds.bottom {
+        let start = y as usize * stride + bounds.x as usize * 4;
+        let row = &mut image.as_mut()[start..start + bounds.width() as usize * 4];
+        for (i, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             if pixel[3] != 255 {
-                let gray = if (x / 12 + y / 12) % 2 == 0 { 236 } else { 219 };
+                let x = bounds.x as usize + i;
+                let gray = if (x / 12 + y as usize / 12).is_multiple_of(2) {
+                    236
+                } else {
+                    219
+                };
                 let background = mul_alpha(gray, 255 - pixel[3]);
                 for channel in &mut pixel[..3] {
                     *channel = channel.saturating_add(background);
@@ -324,5 +342,38 @@ pub(crate) fn checkerboard(image: &mut RgbaImage) {
                 pixel[3] = 255;
             }
         }
+    }
+}
+
+/// Copies `bounds` from `src` into the same place in `dst` (equal sizes).
+pub(crate) fn copy_region(dst: &mut RgbaImage, src: &RgbaImage, bounds: Bounds) {
+    debug_assert_eq!(dst.dimensions(), src.dimensions());
+    let Some(bounds) = bounds.intersect(Bounds::image(dst)) else {
+        return;
+    };
+    let stride = dst.width() as usize * 4;
+    let length = bounds.width() as usize * 4;
+    for y in bounds.y..bounds.bottom {
+        let start = y as usize * stride + bounds.x as usize * 4;
+        dst.as_mut()[start..start + length].copy_from_slice(&src.as_raw()[start..start + length]);
+    }
+}
+
+/// Writes `patch` into `dst` with its top-left corner at `bounds.x, bounds.y`,
+/// copying only the part inside `bounds`. `patch` covers `area`.
+pub(crate) fn blit(dst: &mut RgbaImage, patch: &RgbaImage, area: Bounds, bounds: Bounds) {
+    let Some(bounds) = bounds
+        .intersect(area)
+        .and_then(|b| b.intersect(Bounds::image(dst)))
+    else {
+        return;
+    };
+    let stride = dst.width() as usize * 4;
+    let patch_stride = patch.width() as usize * 4;
+    let length = bounds.width() as usize * 4;
+    for y in bounds.y..bounds.bottom {
+        let start = y as usize * stride + bounds.x as usize * 4;
+        let from = (y - area.y) as usize * patch_stride + (bounds.x - area.x) as usize * 4;
+        dst.as_mut()[start..start + length].copy_from_slice(&patch.as_raw()[from..from + length]);
     }
 }

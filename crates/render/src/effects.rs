@@ -157,6 +157,124 @@ impl Stage<'_> {
         );
     }
 
+    /// Draws a vector annotation with its drop shadow. The annotation is rendered
+    /// into a small offscreen patch whose alpha is blurred, offset and tinted for
+    /// the shadow, then the patch itself is composited on top. The cost scales
+    /// with the annotation's visible size, not with the target's.
+    pub fn shadowed(&mut self, annotation: &Annotation) {
+        let sigma = vector::shadow_sigma(annotation.style.width.max(0.0));
+        let dy = sigma * 0.72 * self.map.sy;
+        let radii_x = box_radii(sigma * self.map.sx, f32::MAX);
+        let radii_y = box_radii(sigma * self.map.sy, f32::MAX);
+        let reach_x = radii_x.iter().sum::<i32>() + 1;
+        let reach_y = radii_y.iter().sum::<i32>() + 1;
+        let Some(visible) = Bounds::of(self.clip).intersect(Bounds::image(self.target)) else {
+            return;
+        };
+        let body = Bounds::of(self.map.rect(vector::body_bounds(annotation)));
+        let spread = body.inflate(reach_x, reach_y);
+        let shadow = Bounds {
+            y: spread.y + dy.floor() as i32,
+            bottom: spread.bottom + dy.ceil() as i32,
+            ..spread
+        }
+        .intersect(visible);
+        let drawn = body.intersect(visible);
+        // Patch pixels that can reach a visible shadow pixel, plus the visible body.
+        let needed = shadow.map(|dest| {
+            Bounds {
+                y: dest.y - dy.ceil() as i32,
+                bottom: dest.bottom - dy.floor() as i32,
+                ..dest
+            }
+            .inflate(reach_x, reach_y)
+        });
+        let Some(area) = [needed, drawn]
+            .into_iter()
+            .flatten()
+            .reduce(|a, b| Bounds {
+                x: a.x.min(b.x),
+                y: a.y.min(b.y),
+                right: a.right.max(b.right),
+                bottom: a.bottom.max(b.bottom),
+            })
+            .and_then(|b| b.intersect(spread))
+        else {
+            return;
+        };
+
+        let mut patch = RgbaImage::new(area.width(), area.height());
+        let clip = self.clip.translate(-area.x as f32, -area.y as f32);
+        let scratch = self.painter.scratch();
+        scratch.begin(&patch, self.map.shifted(area.x, area.y), Some(clip));
+        scratch.annotation(annotation);
+        scratch.finish(&mut patch);
+        let (w, h) = (area.width() as usize, area.height() as usize);
+
+        if let Some(dest) = shadow {
+            let mut mask: Vec<u8> = patch.pixels().map(|pixel| pixel[3]).collect();
+            blur_channel(&mut mask, w, h, radii_x, radii_y);
+            // Shadow colour is black at 63/255; the vertical offset is fractional.
+            let cover_x: Vec<f32> = (dest.x..dest.right)
+                .map(|x| pixels::rect_coverage(self.clip, x, dest.y.max(self.clip.y.ceil() as i32)))
+                .collect();
+            let stride = self.target.width() as usize * 4;
+            let target = self.target.as_mut();
+            for y in dest.y..dest.bottom {
+                let source_y = y as f32 - dy - area.y as f32;
+                let top = source_y.floor();
+                let lower = ((source_y - top) * 256.0) as u32;
+                let top = top as i32;
+                let row = |y: i32| {
+                    (0..h as i32)
+                        .contains(&y)
+                        .then(|| &mask[y as usize * w..][..w])
+                };
+                let (upper_row, lower_row) = (row(top), row(top + 1));
+                if upper_row.is_none() && lower_row.is_none() {
+                    continue;
+                }
+                let cover_y =
+                    pixels::rect_coverage(self.clip, dest.x.max(self.clip.x.ceil() as i32), y);
+                // 63/255 shadow alpha, row coverage and the 1/(256·255) interpolation
+                // scale folded into one 24-bit fixed-point factor.
+                let strength = 63.0 * cover_y / (256.0 * 255.0) * (1u32 << 24) as f32;
+                for (i, x) in (dest.x..dest.right).enumerate() {
+                    let mx = (x - area.x) as usize;
+                    let a = upper_row.map_or(0, |r| u32::from(r[mx])) * (256 - lower)
+                        + lower_row.map_or(0, |r| u32::from(r[mx])) * lower;
+                    if a == 0 {
+                        continue;
+                    }
+                    let factor = (strength * cover_x[i]) as u64;
+                    let shade = ((u64::from(a) * factor + (1 << 23)) >> 24).min(255) as u8;
+                    let at = y as usize * stride + x as usize * 4;
+                    let keep = 255 - shade;
+                    let dst = &mut target[at..at + 4];
+                    for channel in &mut dst[..3] {
+                        *channel = mul_alpha(*channel, keep);
+                    }
+                    dst[3] = shade + mul_alpha(dst[3], keep);
+                }
+            }
+        }
+
+        if let Some(drawn) = drawn {
+            let stride = self.target.width() as usize * 4;
+            let target = self.target.as_mut();
+            for y in drawn.y..drawn.bottom {
+                let row = (y - area.y) as usize * w * 4;
+                for x in drawn.x..drawn.right {
+                    let from = row + (x - area.x) as usize * 4;
+                    let src = patch.as_raw()[from..from + 4].try_into().unwrap();
+                    let at = y as usize * stride + x as usize * 4;
+                    let dst: &mut [u8; 4] = (&mut target[at..at + 4]).try_into().unwrap();
+                    over(dst, src, 255);
+                }
+            }
+        }
+    }
+
     pub fn highlighter(&mut self, points: &[Point], style: &Style) {
         let width = style.width.max(0.0) * 3.4;
         if width <= 0.0 {
@@ -405,6 +523,87 @@ fn box_blur(image: &mut RgbaImage, horizontal: [i32; 3], vertical: [i32; 3]) {
         if y > 0 {
             box_pass(image, &mut scratch, y, true);
             std::mem::swap(image, &mut scratch);
+        }
+    }
+}
+
+/// Separable three-box blur of a single 8-bit channel. Pixels outside the
+/// buffer count as zero, which is exact when the buffer has a transparent margin
+/// at least as wide as the combined radii.
+fn blur_channel(data: &mut Vec<u8>, width: usize, height: usize, rx: [i32; 3], ry: [i32; 3]) {
+    let mut scratch = vec![0u8; data.len()];
+    let mut sums = vec![0u32; width];
+    for (x, y) in rx.into_iter().zip(ry) {
+        if x > 0 {
+            for (input, output) in data
+                .chunks_exact(width)
+                .zip(scratch.chunks_exact_mut(width))
+            {
+                box_row(input, output, x as usize);
+            }
+            std::mem::swap(data, &mut scratch);
+        }
+        if y > 0 {
+            box_columns(data, &mut scratch, &mut sums, width, height, y as usize);
+            std::mem::swap(data, &mut scratch);
+        }
+    }
+}
+
+/// Fixed-point reciprocal so the inner loops multiply instead of divide.
+fn reciprocal(kernel: usize) -> u32 {
+    ((1u64 << 24) / kernel as u64) as u32
+}
+
+fn box_row(input: &[u8], output: &mut [u8], radius: usize) {
+    let len = input.len();
+    let scale = reciprocal(2 * radius + 1);
+    let mut sum: u32 = input[..len.min(radius + 1)]
+        .iter()
+        .map(|&v| u32::from(v))
+        .sum();
+    for (i, out) in output.iter_mut().enumerate() {
+        *out = ((sum * scale + (1 << 23)) >> 24) as u8;
+        if let Some(&incoming) = input.get(i + radius + 1) {
+            sum += u32::from(incoming);
+        }
+        if i >= radius {
+            sum -= u32::from(input[i - radius]);
+        }
+    }
+}
+
+fn box_columns(
+    input: &[u8],
+    output: &mut [u8],
+    sums: &mut [u32],
+    width: usize,
+    height: usize,
+    radius: usize,
+) {
+    let scale = reciprocal(2 * radius + 1);
+    sums.fill(0);
+    for row in input.chunks_exact(width).take(radius + 1) {
+        for (sum, &v) in sums.iter_mut().zip(row) {
+            *sum += u32::from(v);
+        }
+    }
+    for y in 0..height {
+        let out = &mut output[y * width..(y + 1) * width];
+        for (out, sum) in out.iter_mut().zip(sums.iter()) {
+            *out = ((sum * scale + (1 << 23)) >> 24) as u8;
+        }
+        if y + radius + 1 < height {
+            let incoming = &input[(y + radius + 1) * width..(y + radius + 2) * width];
+            for (sum, &v) in sums.iter_mut().zip(incoming) {
+                *sum += u32::from(v);
+            }
+        }
+        if y >= radius {
+            let outgoing = &input[(y - radius) * width..(y - radius + 1) * width];
+            for (sum, &v) in sums.iter_mut().zip(outgoing) {
+                *sum -= u32::from(v);
+            }
         }
     }
 }

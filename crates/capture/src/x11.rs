@@ -172,7 +172,7 @@ impl X11 {
         Some(reply.name().to_utf8().into_owned())
     }
 
-    /// Captures a rectangle of `drawable` into RGBA. Root captures are clipped to the screen.
+    /// Captures a rectangle of `drawable` into RGBA.
     pub fn capture(
         &self,
         drawable: x::Drawable,
@@ -182,6 +182,19 @@ impl X11 {
         height: u32,
         keep_alpha: bool,
     ) -> Result<RgbaImage, CaptureError> {
+        let grab = self.grab(drawable, x, y, width, height)?;
+        self.convert(&grab, 0, 0, width, height, keep_alpha)
+    }
+
+    /// Copies pixels from the server: XShm when available (no socket copy), else GetImage.
+    fn grab(
+        &self,
+        drawable: x::Drawable,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    ) -> Result<Grab, CaptureError> {
         if width == 0 || height == 0 {
             return Err(CaptureError::Other("empty capture area".into()));
         }
@@ -189,60 +202,11 @@ impl X11 {
             return Err(CaptureError::Other("capture area too large".into()));
         }
         if self.shm {
-            match self.capture_shm(drawable, x, y, width, height, keep_alpha) {
-                Ok(img) => return Ok(img),
+            match self.grab_shm(drawable, x, y, width, height) {
+                Ok(g) => return Ok(g),
                 Err(e) => log::debug!("XShm capture failed, using GetImage: {e}"),
             }
         }
-        self.capture_get_image(drawable, x, y, width, height, keep_alpha)
-    }
-
-    fn bits_per_pixel(&self, depth: u8) -> Option<u8> {
-        self.conn
-            .get_setup()
-            .pixmap_formats()
-            .iter()
-            .find(|f| f.depth() == depth)
-            .map(|f| f.bits_per_pixel())
-    }
-
-    fn finish(
-        &self,
-        data: &[u8],
-        depth: u8,
-        width: u32,
-        height: u32,
-        keep_alpha: bool,
-    ) -> Result<RgbaImage, CaptureError> {
-        if self.bits_per_pixel(depth) != Some(32) {
-            return Err(CaptureError::Unsupported(format!(
-                "X11 visual depth {depth} (only 24/32-bit TrueColor is supported)"
-            )));
-        }
-        let with_alpha = keep_alpha && depth == 32;
-        let mut rgba = convert::to_rgba(
-            data,
-            width as usize,
-            height as usize,
-            width as usize * 4,
-            self.order,
-            !with_alpha,
-        );
-        if with_alpha {
-            convert::unpremultiply(&mut rgba);
-        }
-        RgbaImage::from_raw(width, height, rgba).ok_or_else(|| xerr("bad image size"))
-    }
-
-    fn capture_get_image(
-        &self,
-        drawable: x::Drawable,
-        x: i32,
-        y: i32,
-        width: u32,
-        height: u32,
-        keep_alpha: bool,
-    ) -> Result<RgbaImage, CaptureError> {
         let cookie = self.conn.send_request(&x::GetImage {
             format: x::ImageFormat::ZPixmap,
             drawable,
@@ -253,18 +217,22 @@ impl X11 {
             plane_mask: u32::MAX,
         });
         let reply = self.conn.wait_for_reply(cookie).map_err(xerr)?;
-        self.finish(reply.data(), reply.depth(), width, height, keep_alpha)
+        Ok(Grab {
+            depth: reply.depth(),
+            width,
+            height,
+            pixels: GrabPixels::Reply(reply),
+        })
     }
 
-    fn capture_shm(
+    fn grab_shm(
         &self,
         drawable: x::Drawable,
         x: i32,
         y: i32,
         width: u32,
         height: u32,
-        keep_alpha: bool,
-    ) -> Result<RgbaImage, CaptureError> {
+    ) -> Result<Grab, CaptureError> {
         let size = width as usize * height as usize * 4;
         let segment = ShmSegment::new(size)?;
         let seg: shm::Seg = self.conn.generate_id();
@@ -290,24 +258,99 @@ impl X11 {
         });
         let reply = self.conn.wait_for_reply(cookie);
         self.conn.send_request(&shm::Detach { shmseg: seg });
+        let _ = self.conn.flush();
         let reply = reply.map_err(xerr)?;
         if (reply.size() as usize) < size {
             return Err(xerr("short XShm image"));
         }
-        self.finish(segment.bytes(), reply.depth(), width, height, keep_alpha)
+        Ok(Grab {
+            depth: reply.depth(),
+            width,
+            height,
+            pixels: GrabPixels::Shm(segment),
+        })
+    }
+
+    fn bits_per_pixel(&self, depth: u8) -> Option<u8> {
+        self.conn
+            .get_setup()
+            .pixmap_formats()
+            .iter()
+            .find(|f| f.depth() == depth)
+            .map(|f| f.bits_per_pixel())
+    }
+
+    /// Converts the sub-rectangle `(x, y, width, height)` of a grab into RGBA.
+    fn convert(
+        &self,
+        grab: &Grab,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        keep_alpha: bool,
+    ) -> Result<RgbaImage, CaptureError> {
+        if self.bits_per_pixel(grab.depth) != Some(32) {
+            return Err(CaptureError::Unsupported(format!(
+                "X11 visual depth {} (only 24/32-bit TrueColor is supported)",
+                grab.depth
+            )));
+        }
+        if x + width > grab.width || y + height > grab.height {
+            return Err(xerr("sub-rectangle outside the grab"));
+        }
+        let stride = grab.width as usize * 4;
+        let start = y as usize * stride + x as usize * 4;
+        let with_alpha = keep_alpha && grab.depth == 32;
+        let mut rgba = convert::to_rgba(
+            &grab.bytes()[start..],
+            width as usize,
+            height as usize,
+            stride,
+            self.order,
+            !with_alpha,
+        );
+        if with_alpha {
+            convert::unpremultiply(&mut rgba);
+        }
+        RgbaImage::from_raw(width, height, rgba).ok_or_else(|| xerr("bad image size"))
     }
 
     pub fn capture_root(&self, d: &PhysDisplay) -> Result<RgbaImage, CaptureError> {
-        let (x0, y0, w, h) = clip(
-            d.x,
-            d.y,
-            d.width,
-            d.height,
-            self.root_size.0,
-            self.root_size.1,
-        )
-        .ok_or_else(|| xerr("display outside the X screen"))?;
-        self.capture(x::Drawable::Window(self.root), x0, y0, w, h, false)
+        self.capture_root_rect(d.x, d.y, d.width, d.height)
+    }
+
+    /// All displays from a single grab of the screen, so they show the same instant.
+    pub fn capture_roots(&self, displays: &[PhysDisplay]) -> Result<Vec<RgbaImage>, CaptureError> {
+        let rects: Vec<_> = displays
+            .iter()
+            .map(|d| {
+                clip(
+                    d.x,
+                    d.y,
+                    d.width,
+                    d.height,
+                    self.root_size.0,
+                    self.root_size.1,
+                )
+            })
+            .collect::<Option<_>>()
+            .ok_or_else(|| xerr("display outside the X screen"))?;
+        let x0 = rects.iter().map(|r| r.0).min().unwrap_or(0);
+        let y0 = rects.iter().map(|r| r.1).min().unwrap_or(0);
+        let x1 = rects.iter().map(|r| r.0 + r.2 as i32).max().unwrap_or(0);
+        let y1 = rects.iter().map(|r| r.1 + r.3 as i32).max().unwrap_or(0);
+        let grab = self.grab(
+            x::Drawable::Window(self.root),
+            x0,
+            y0,
+            (x1 - x0) as u32,
+            (y1 - y0) as u32,
+        )?;
+        rects
+            .iter()
+            .map(|&(x, y, w, h)| self.convert(&grab, (x - x0) as u32, (y - y0) as u32, w, h, false))
+            .collect()
     }
 
     pub fn capture_root_rect(
@@ -389,7 +432,9 @@ impl X11 {
                     .send_request(&x::GetWindowAttributes { window: client }),
             )
             .ok()?;
-        if attrs.map_state() != x::MapState::Viewable || attrs.class() == x::WindowClass::InputOnly
+        if attrs.map_state() != x::MapState::Viewable
+            || attrs.class() == x::WindowClass::InputOnly
+            || attrs.override_redirect()
         {
             return None;
         }
@@ -506,6 +551,46 @@ struct Atoms {
     ty: x::Atom,
     skip_types: [x::Atom; 5],
     gtk_extents: x::Atom,
+}
+
+/// Pixels copied from the X server, tightly packed (`width * 4` bytes per row).
+struct Grab {
+    depth: u8,
+    width: u32,
+    height: u32,
+    pixels: GrabPixels,
+}
+
+enum GrabPixels {
+    Shm(ShmSegment),
+    Reply(x::GetImageReply),
+}
+
+impl Grab {
+    fn bytes(&self) -> &[u8] {
+        match &self.pixels {
+            GrabPixels::Shm(s) => s.bytes(),
+            GrabPixels::Reply(r) => r.data(),
+        }
+    }
+}
+
+/// Runs `f` on a process-wide X connection, reconnecting after connection errors.
+/// Connection setup costs a round trip plus auth, so captures reuse one connection.
+pub(crate) fn with_x11<T>(
+    f: impl FnOnce(&X11) -> Result<T, CaptureError>,
+) -> Result<T, CaptureError> {
+    static SHARED: std::sync::Mutex<Option<X11>> = std::sync::Mutex::new(None);
+    let mut guard = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.as_ref().is_none_or(|x| x.conn.has_error().is_err()) {
+        *guard = Some(X11::connect()?);
+    }
+    let x = guard.as_ref().expect("connected");
+    let result = f(x);
+    if x.conn.has_error().is_err() {
+        *guard = None;
+    }
+    result
 }
 
 /// A System V shared memory segment used for XShm transfers.

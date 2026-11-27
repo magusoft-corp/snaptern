@@ -13,6 +13,8 @@ pub(crate) struct Crop {
     pub height: u32,
 }
 
+/// Each platform constructs only its own variants.
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum VideoInput {
     /// Linux/X11. Rectangle in X screen pixels.
@@ -87,6 +89,7 @@ impl VideoInput {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum AudioInput {
     /// PulseAudio / PipeWire-Pulse source (`default`, `@DEFAULT_MONITOR@`).
@@ -249,9 +252,13 @@ pub(crate) fn segment_args(
     fps: u32,
     output: &Path,
 ) -> Vec<String> {
-    let mut args = vec![s("-y")];
+    // ffmpeg polls stdin for `q` once per stats period (0.5 s by default); keep stops prompt.
+    let mut args = vec![s("-y"), s("-stats_period"), s("0.05")];
     args.extend(encoder.global_args.iter().cloned());
     let (inputs, mut vfilters) = input_args(video, fps);
+    // Capture devices describe their stream up front; skipping stream probing starts the
+    // recording sooner and keeps probe-time frames from preceding the "Input #0" report.
+    args.extend([s("-probesize"), s(32), s("-analyzeduration"), s(0)]);
     args.extend(inputs);
     for a in audio {
         match a {
@@ -466,7 +473,9 @@ mod tests {
         };
         let args = segment_args(&v, &[], &enc, 30, Path::new("o.mp4"));
         let j = joined(&args);
-        assert!(j.starts_with("-y -vaapi_device /dev/dri/renderD128 -thread_queue_size"));
+        assert!(
+            j.starts_with("-y -stats_period 0.05 -vaapi_device /dev/dri/renderD128 -probesize 32")
+        );
         assert!(j.contains("crop=trunc(iw/2)*2:trunc(ih/2)*2,format=nv12,hwupload[v]"));
     }
 

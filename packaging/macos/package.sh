@@ -21,7 +21,13 @@ case "$format" in
         mkdir "$tmp/disk"
         ditto "$app" "$tmp/disk/Snaptern.app"
         ln -s /Applications "$tmp/disk/Applications"
-        hdiutil create -volname Snaptern -srcfolder "$tmp/disk" -format UDZO "$tmp/Snaptern.dmg"
+        # hdiutil intermittently fails with "Resource busy" on hosted runners.
+        for attempt in 1 2 3; do
+            hdiutil create -volname Snaptern -srcfolder "$tmp/disk" -format UDZO -ov "$tmp/Snaptern.dmg" && break
+            if [[ $attempt == 3 ]]; then exit 1; fi
+            sleep 10
+        done
+        hdiutil verify "$tmp/Snaptern.dmg"
         mv "$tmp/Snaptern.dmg" "$output.dmg"
         ;;
     *) echo "Unsupported macOS package format: $format" >&2; exit 2 ;;

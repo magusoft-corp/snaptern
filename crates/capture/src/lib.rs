@@ -5,6 +5,7 @@
 //! `xcap` on macOS and Windows. Recording runs a bundled FFmpeg subprocess
 //! (`x11grab`, `avfoundation`, `ddagrab`/`gdigrab`, or PipeWire frames piped as rawvideo).
 
+#[cfg(target_os = "linux")]
 mod convert;
 mod record;
 mod shadow;
@@ -139,8 +140,7 @@ pub fn displays() -> Result<Vec<DisplayInfo>, CaptureError> {
 pub fn windows() -> Result<Vec<WindowInfo>, CaptureError> {
     match backend()? {
         #[cfg(target_os = "linux")]
-        Backend::X11 => {
-            let x = x11::X11::connect()?;
+        Backend::X11 => x11::with_x11(|x| {
             let scale = x.scale_factor();
             let own_pid = std::process::id();
             Ok(x.windows()?
@@ -149,7 +149,7 @@ pub fn windows() -> Result<Vec<WindowInfo>, CaptureError> {
                 .map(|w| x11::to_window_info(w, scale))
                 .filter(|w| !is_tiny(w.width, w.height))
                 .collect())
-        }
+        }),
         #[cfg(target_os = "linux")]
         Backend::Wayland => Ok(Vec::new()),
         #[cfg(not(target_os = "linux"))]
@@ -162,34 +162,19 @@ pub fn windows() -> Result<Vec<WindowInfo>, CaptureError> {
 pub fn capture_all_displays() -> Result<Vec<DisplayCapture>, CaptureError> {
     match backend()? {
         #[cfg(target_os = "linux")]
-        Backend::X11 => {
-            let x = x11::X11::connect()?;
+        Backend::X11 => x11::with_x11(|x| {
             let scale = x.scale_factor();
             let list = x.displays()?;
-            drop(x);
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = list
-                    .iter()
-                    .map(|d| {
-                        scope.spawn(move || {
-                            let image = x11::X11::connect()?.capture_root(d)?;
-                            Ok(DisplayCapture {
-                                info: x11::to_display_info(d, scale),
-                                image,
-                            })
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| {
-                        h.join().unwrap_or_else(|_| {
-                            Err(CaptureError::Other("capture thread panicked".into()))
-                        })
-                    })
-                    .collect()
-            })
-        }
+            let images = x.capture_roots(&list)?;
+            Ok(list
+                .iter()
+                .zip(images)
+                .map(|(d, image)| DisplayCapture {
+                    info: x11::to_display_info(d, scale),
+                    image,
+                })
+                .collect())
+        }),
         #[cfg(target_os = "linux")]
         Backend::Wayland => wayland::capture_all(),
         #[cfg(not(target_os = "linux"))]
@@ -203,8 +188,7 @@ pub fn capture_all_displays() -> Result<Vec<DisplayCapture>, CaptureError> {
 pub fn capture_display(id: u32) -> Result<DisplayCapture, CaptureError> {
     match backend()? {
         #[cfg(target_os = "linux")]
-        Backend::X11 => {
-            let x = x11::X11::connect()?;
+        Backend::X11 => x11::with_x11(|x| {
             let d = x
                 .displays()?
                 .into_iter()
@@ -214,7 +198,7 @@ pub fn capture_display(id: u32) -> Result<DisplayCapture, CaptureError> {
                 info: x11::to_display_info(&d, x.scale_factor()),
                 image: x.capture_root(&d)?,
             })
-        }
+        }),
         #[cfg(target_os = "linux")]
         Backend::Wayland => wayland::capture_all()?
             .into_iter()
@@ -232,15 +216,14 @@ pub fn capture_display(id: u32) -> Result<DisplayCapture, CaptureError> {
 pub fn capture_window(id: u32, shadow: bool) -> Result<RgbaImage, CaptureError> {
     let (img, scale) = match backend()? {
         #[cfg(target_os = "linux")]
-        Backend::X11 => {
-            let x = x11::X11::connect()?;
+        Backend::X11 => x11::with_x11(|x| {
             let w = x
                 .windows()?
                 .into_iter()
                 .find(|w| w.id == id)
                 .ok_or_else(|| CaptureError::Other(format!("window {id} not found")))?;
-            (x.capture_window(&w)?, x.scale_factor())
-        }
+            Ok((x.capture_window(&w)?, x.scale_factor()))
+        })?,
         #[cfg(target_os = "linux")]
         Backend::Wayland => {
             return Err(CaptureError::Unsupported(

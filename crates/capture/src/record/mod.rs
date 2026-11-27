@@ -6,13 +6,17 @@
 
 mod args;
 pub(crate) mod cursor;
+// Parsers for every platform are kept (and unit-tested) everywhere; each OS uses one.
+#[allow(dead_code)]
 mod devices;
 mod encoder;
 #[cfg(target_os = "linux")]
 mod wayland_cast;
 
 use crate::{CaptureError, RecordConfig, RecordTarget};
-use args::{AudioInput, Crop, VideoInput};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use args::Crop;
+use args::{AudioInput, VideoInput};
 use cursor::{CursorMapping, Tracker};
 use snaptern_media::MediaError;
 use snaptern_media::process::FfmpegProcess;
@@ -75,10 +79,11 @@ impl Clock {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn run(&self) {
+    /// Starts (or resumes) the timeline at `since`, the moment capture actually began.
+    fn run_from(&self, since: Instant) {
         let mut s = self.lock();
         if s.1.is_none() {
-            s.1 = Some(Instant::now());
+            s.1 = Some(since.min(Instant::now()));
         }
     }
 
@@ -204,7 +209,8 @@ impl Recorder {
             rec.video = video;
             rec.audio = audio;
             match rec.start_segment() {
-                Ok(()) => {
+                Ok(began) => {
+                    rec.clock.run_from(began);
                     last_err = None;
                     break;
                 }
@@ -225,7 +231,6 @@ impl Recorder {
             rec.warnings
                 .push("desktop duplication failed; using GDI capture".into());
         }
-        rec.clock.run();
         if let Some(mapping) = plan.cursor {
             rec.cursor = Tracker::start(mapping, Arc::clone(&rec.clock));
         }
@@ -240,14 +245,17 @@ impl Recorder {
         self.output.with_file_name(format!("{stem}.part{n}.mp4"))
     }
 
-    fn start_segment(&mut self) -> Result<(), CaptureError> {
+    /// Spawns ffmpeg for the next segment; returns when capture began (input opened).
+    fn start_segment(&mut self) -> Result<Instant, CaptureError> {
         let path = self.segment_path(self.next_segment);
         self.next_segment += 1;
         let args = args::segment_args(&self.video, &self.audio, self.encoder, self.fps, &path);
         log::debug!("ffmpeg {}", args.join(" "));
         let p = FfmpegProcess::spawn(&args, true).map_err(media_err)?;
         *self.lock_process() = Some(p);
-        let deadline = Instant::now() + START_TIMEOUT;
+        let spawned = Instant::now();
+        let deadline = spawned + START_TIMEOUT;
+        let mut began = None;
         loop {
             {
                 let mut guard = self.lock_process();
@@ -263,7 +271,11 @@ impl Recorder {
                         last_lines(&tail, 8)
                     )));
                 }
-                if p.stderr_tail().contains("Output #0") {
+                let tail = p.stderr_tail();
+                if began.is_none() && tail.contains("Input #0") {
+                    began = Some(Instant::now());
+                }
+                if tail.contains("Output #0") {
                     break;
                 }
             }
@@ -274,7 +286,7 @@ impl Recorder {
             std::thread::sleep(Duration::from_millis(15));
         }
         self.segments.push(path);
-        Ok(())
+        Ok(began.unwrap_or(spawned))
     }
 
     fn lock_process(&self) -> std::sync::MutexGuard<'_, Option<FfmpegProcess>> {
@@ -309,8 +321,9 @@ impl Recorder {
         if self.paused {
             return;
         }
-        self.stop_segment();
+        // The segment stops capturing as soon as ffmpeg sees `q`, so pause the clock first.
         self.clock.pause();
+        self.stop_segment();
         self.paused = true;
     }
 
@@ -319,9 +332,9 @@ impl Recorder {
             return;
         }
         match self.start_segment() {
-            Ok(()) => {
+            Ok(began) => {
                 self.paused = false;
-                self.clock.run();
+                self.clock.run_from(began);
             }
             Err(e) => {
                 log::error!("could not resume recording: {e}");
@@ -351,8 +364,8 @@ impl Recorder {
 
     /// Ends capture threads and the current segment. Idempotent.
     fn shutdown(&mut self) -> Option<cursor::CursorTrack> {
-        self.stop_segment();
         self.clock.pause();
+        self.stop_segment();
         #[cfg(target_os = "linux")]
         if let Some(mut cast) = self.cast.take() {
             cast.stop();
@@ -442,32 +455,41 @@ fn outside() -> CaptureError {
 
 #[allow(unused_variables)]
 fn audio_inputs(config: &RecordConfig, warnings: &mut Vec<String>) -> Vec<AudioInput> {
-    let mut out = Vec::new();
+    if config.system_audio && !system_audio_supported() {
+        warnings.push("system audio recording is not available on this platform".into());
+    }
     #[cfg(target_os = "linux")]
     {
+        let mut out = Vec::new();
         if config.microphone {
             out.push(AudioInput::Pulse("default".into()));
         }
         if config.system_audio {
             out.push(AudioInput::Pulse("@DEFAULT_MONITOR@".into()));
         }
+        out
     }
     #[cfg(target_os = "windows")]
     {
-        if config.microphone {
-            match devices::parse_dshow_audio(&devices::list_devices("dshow"))
-                .into_iter()
-                .next()
-            {
-                Some(name) => out.push(AudioInput::Dshow(name)),
-                None => warnings.push("no microphone found".into()),
+        if !config.microphone {
+            return Vec::new();
+        }
+        match devices::parse_dshow_audio(&devices::list_devices("dshow"))
+            .into_iter()
+            .next()
+        {
+            Some(name) => vec![AudioInput::Dshow(name)],
+            None => {
+                warnings.push("no microphone found".into());
+                Vec::new()
             }
         }
     }
-    if config.system_audio && !system_audio_supported() {
-        warnings.push("system audio recording is not available on this platform".into());
+    // macOS: the microphone is part of the avfoundation input itself.
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        Vec::new()
     }
-    out
 }
 
 #[allow(unused_variables)]
@@ -498,7 +520,15 @@ fn resolve(config: &RecordConfig, process: &SharedProcess) -> Result<Plan, Captu
 fn resolve_x11(config: &RecordConfig) -> Result<Plan, CaptureError> {
     let display =
         std::env::var("DISPLAY").map_err(|_| CaptureError::Unsupported("no X11 display".into()))?;
-    let x = crate::x11::X11::connect()?;
+    crate::x11::with_x11(|x| resolve_x11_with(x, display, config))
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_x11_with(
+    x: &crate::x11::X11,
+    display: String,
+    config: &RecordConfig,
+) -> Result<Plan, CaptureError> {
     let scale = x.scale_factor();
     let (sw, sh) = x.root_size();
     let find_display = |id: u32| -> Result<crate::x11::PhysDisplay, CaptureError> {
@@ -802,16 +832,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recorder_can_move_across_threads() {
+        fn assert_send<T: Send>() {}
+        assert_send::<Recorder>();
+    }
+
+    #[test]
     fn clock_excludes_pauses() {
         let c = Clock::new();
         assert!(c.is_paused());
-        c.run();
+        c.run_from(Instant::now());
         std::thread::sleep(Duration::from_millis(30));
         c.pause();
         let a = c.elapsed();
         std::thread::sleep(Duration::from_millis(30));
         assert_eq!(c.elapsed(), a);
-        c.run();
+        c.run_from(Instant::now());
         std::thread::sleep(Duration::from_millis(10));
         assert!(c.elapsed() > a);
     }

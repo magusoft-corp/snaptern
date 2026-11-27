@@ -1,13 +1,24 @@
+//! Incremental editor composition.
+//!
+//! The cache keeps three viewport-sized buffers:
+//! * `base`: the scaled base image (premultiplied), rebuilt only on zoom, pan or base changes;
+//! * `composite`: base plus all visible annotations (premultiplied);
+//! * `display`: `composite` with the transparency checkerboard and selection adornments.
+//!
+//! Each frame diffs the visible annotation list against the previous frame. Only the
+//! damaged region (old and new bounds of what changed, grown by effects above it that
+//! sample the damaged pixels) is recomposed, then copied into `display`.
+
 use std::{
     collections::BTreeMap,
     sync::{Arc, Weak},
 };
 
-use image::{RgbaImage, imageops};
+use image::RgbaImage;
 use snaptern_core::{Annotation, Document, ImageId, Point, Rect, Shape, Size};
 
 use crate::{
-    Bounds, Mapping, Patch, Scene, Viewport,
+    Bounds, Mapping, Patch, Scene, Viewport, pixels,
     vector::{self, Painter},
 };
 
@@ -17,9 +28,13 @@ pub(crate) struct EditorCache {
     offset: Point,
     canvas: Size,
     viewport: Viewport,
+    map: Mapping,
     base: RgbaImage,
-    pub opaque: bool,
+    opaque: bool,
     composite: RgbaImage,
+    display: RgbaImage,
+    /// Selected annotation as drawn on `display`, with the device area it covers.
+    selection: Option<(Annotation, Bounds)>,
     annotations: Vec<Annotation>,
     images: BTreeMap<ImageId, Weak<RgbaImage>>,
 }
@@ -43,30 +58,78 @@ impl EditorCache {
         let opaque = scene.base(&mut base, map);
         let mut composite = base.clone();
         scene.draw(painter, &mut composite, map, scene.annotations.len());
+        let mut display = composite.clone();
+        if !opaque {
+            pixels::checkerboard(&mut display);
+        }
         Self {
             source: Arc::downgrade(&doc.base),
             offset: doc.state.base_offset,
             canvas: doc.state.canvas,
             viewport,
+            map,
             base,
             opaque,
             composite,
+            display,
+            selection: None,
             annotations: visible(scene).cloned().collect(),
-            images: doc
-                .images
-                .iter()
-                .map(|(&id, image)| (id, Arc::downgrade(image)))
-                .collect(),
+            images: image_refs(doc),
         }
     }
 
-    pub fn redraw(
+    /// Brings the cached frame up to date and returns it.
+    pub fn frame(
         &mut self,
         doc: &Document,
         scene: &Scene<'_>,
         painter: &mut Painter,
-        map: Mapping,
-    ) {
+        selected: Option<&Annotation>,
+    ) -> &RgbaImage {
+        let frame = Bounds::image(&self.display);
+        let damage = self.recompose(doc, scene, painter);
+        let wanted = selected.and_then(|annotation| {
+            Bounds::of(vector::selection_bounds(annotation, self.map))
+                .intersect(frame)
+                .map(|bounds| (annotation, bounds))
+        });
+        let same_selection = match (&self.selection, wanted) {
+            (None, None) => true,
+            (Some((old, old_bounds)), Some((new, new_bounds))) => {
+                old == new && *old_bounds == new_bounds
+            }
+            _ => false,
+        };
+        if damage.is_none() && same_selection {
+            return &self.display;
+        }
+
+        let regions = [damage, self.selection.as_ref().map(|s| s.1)];
+        let regions = regions.into_iter().chain([wanted.map(|w| w.1)]).flatten();
+        for region in regions {
+            pixels::copy_region(&mut self.display, &self.composite, region);
+            if !self.opaque {
+                pixels::checkerboard_in(&mut self.display, region);
+            }
+        }
+        if let Some((annotation, bounds)) = wanted {
+            let mut patch = Patch::copy(&self.display, bounds).image;
+            painter.begin(&patch, Mapping::IDENTITY, None);
+            painter.selection(annotation, self.map.shifted(bounds.x, bounds.y));
+            painter.finish(&mut patch);
+            pixels::blit(&mut self.display, &patch, bounds, bounds);
+        }
+        self.selection = wanted.map(|(annotation, bounds)| (annotation.clone(), bounds));
+        &self.display
+    }
+
+    fn recompose(
+        &mut self,
+        doc: &Document,
+        scene: &Scene<'_>,
+        painter: &mut Painter,
+    ) -> Option<Bounds> {
+        let frame = Bounds::image(&self.base);
         let images_changed = self.images.len() != doc.images.len()
             || doc.images.iter().any(|(id, image)| {
                 self.images
@@ -75,14 +138,15 @@ impl EditorCache {
             });
         if images_changed {
             self.composite.as_mut().copy_from_slice(self.base.as_raw());
-            scene.draw(painter, &mut self.composite, map, scene.annotations.len());
-            self.images = doc
-                .images
-                .iter()
-                .map(|(&id, image)| (id, Arc::downgrade(image)))
-                .collect();
+            scene.draw(
+                painter,
+                &mut self.composite,
+                self.map,
+                scene.annotations.len(),
+            );
+            self.images = image_refs(doc);
             self.annotations = visible(scene).cloned().collect();
-            return;
+            return Some(frame);
         }
 
         let current: Vec<_> = visible(scene).collect();
@@ -93,7 +157,7 @@ impl EditorCache {
             .take_while(|(a, b)| *a == **b)
             .count();
         if prefix == previous.len() && prefix == current.len() {
-            return;
+            return None;
         }
         let suffix = previous[prefix..]
             .iter()
@@ -107,9 +171,11 @@ impl EditorCache {
         let mut damage = changed
             .map(|a| vector::affected_bounds(a, scene.canvas))
             .reduce(|a, b| a.union(&b));
+        // Effects above the change that read damaged pixels must be recomputed
+        // over their whole output. Later effects see the grown region.
         if let Some(dirty) = &mut damage {
+            let margin = 2.0 / self.map.sx.min(self.map.sy);
             for annotation in &current[current.len() - suffix..] {
-                let margin = 2.0 / map.sx.min(map.sy);
                 if let Some(input) = sampled_bounds(&annotation.shape, margin)
                     && dirty.intersect(&input).is_some()
                 {
@@ -118,17 +184,20 @@ impl EditorCache {
             }
         }
 
-        if let Some(bounds) = damage
-            .and_then(|r| Bounds::of(map.rect(r).inflate(2.0)).intersect(Bounds::image(&self.base)))
-        {
-            self.repaint(bounds, scene, painter, map);
+        let damage =
+            damage.and_then(|r| Bounds::of(self.map.rect(r).inflate(2.0)).intersect(frame));
+        if let Some(bounds) = damage {
+            self.repaint(bounds, scene, painter);
         }
         self.annotations = current.into_iter().cloned().collect();
+        damage
     }
 
-    fn repaint(&mut self, damage: Bounds, scene: &Scene<'_>, painter: &mut Painter, map: Mapping) {
-        // Filters can need pixels beyond the repair rectangle. Keep a halo for
-        // vector shadows, then copy only the affected center back to the cache.
+    fn repaint(&mut self, damage: Bounds, scene: &Scene<'_>, painter: &mut Painter) {
+        let map = self.map;
+        // Recompose a slightly larger patch so filters and antialiasing at the
+        // repair edge see the same neighbourhood as a full redraw, then copy
+        // back only the damaged centre.
         let halo_x = (map.sx * 20.0).ceil() as i32 + 4;
         let halo_y = (map.sy * 20.0).ceil() as i32 + 4;
         let frame = Bounds::image(&self.base);
@@ -147,25 +216,16 @@ impl EditorCache {
                 map.shifted(area.x, area.y),
                 scene.annotations.len(),
             );
-            let changed = imageops::crop_imm(
-                &patch,
-                (damage.x - area.x) as u32,
-                (damage.y - area.y) as u32,
-                damage.width(),
-                damage.height(),
-            );
-            imageops::replace(
-                &mut self.composite,
-                &*changed,
-                damage.x.into(),
-                damage.y.into(),
-            );
+            pixels::blit(&mut self.composite, &patch, area, damage);
         }
     }
+}
 
-    pub fn pixels(&self) -> RgbaImage {
-        self.composite.clone()
-    }
+fn image_refs(doc: &Document) -> BTreeMap<ImageId, Weak<RgbaImage>> {
+    doc.images
+        .iter()
+        .map(|(&id, image)| (id, Arc::downgrade(image)))
+        .collect()
 }
 
 fn visible<'a>(scene: &Scene<'a>) -> impl Iterator<Item = &'a Annotation> {
@@ -178,6 +238,7 @@ fn visible<'a>(scene: &Scene<'a>) -> impl Iterator<Item = &'a Annotation> {
     })
 }
 
+/// Canvas area an effect reads from, if it reads neighbouring pixels.
 fn sampled_bounds(shape: &Shape, margin: f32) -> Option<Rect> {
     match *shape {
         Shape::Blur { rect, radius } => Some(rect.inflate(radius * 1.75 + margin)),
