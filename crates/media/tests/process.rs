@@ -25,9 +25,8 @@ fn quit_with_q_and_sigint() {
         assert!(t.elapsed() < Duration::from_secs(3));
         assert!(!p.is_running());
         p.wait().unwrap();
-        let info = snaptern_media::probe(&out);
-        let _ = info;
-        assert!(std::fs::metadata(&out).unwrap().len() > 1000);
+        let info = snaptern_media::probe(&out).unwrap();
+        assert!(info.duration > 0.3, "{info:?}");
     }
 }
 

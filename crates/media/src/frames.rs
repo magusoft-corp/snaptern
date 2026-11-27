@@ -106,6 +106,7 @@ fn decode_all(args: Vec<String>) -> Result<Vec<RgbaImage>, MediaError> {
         SpawnOptions {
             pipe_stdin: false,
             pipe_stdout: true,
+            ..Default::default()
         },
     )?;
     let mut out = BufReader::with_capacity(1 << 20, p.take_stdout().expect("stdout piped"));
@@ -167,7 +168,8 @@ pub fn extract_keyframe(path: &Path, time: f64, max_width: u32) -> Result<RgbaIm
 }
 
 /// `count` evenly spaced thumbnails (at the middle of each slot) for the timeline filmstrip,
-/// each `height` pixels tall. Seeks run in parallel processes.
+/// each `height` pixels tall. Seeks run in parallel processes; on long clips each thumbnail is the
+/// keyframe at or before its slot time.
 pub fn thumbnails(path: &Path, count: usize, height: u32) -> Result<Vec<RgbaImage>, MediaError> {
     if count == 0 {
         return Ok(Vec::new());
@@ -187,6 +189,9 @@ pub fn thumbnails(path: &Path, count: usize, height: u32) -> Result<Vec<RgbaImag
         "bicubic"
     };
     let filter = format!("scale=-2:{height}:flags={flags},format=rgba");
+    // With slots this far apart the nearest preceding keyframe is close enough, and decoding a
+    // single keyframe instead of a whole GOP makes long clips ~3x faster.
+    let keyframe_only = info.duration / count as f64 >= 2.0;
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut results: Vec<Option<Result<RgbaImage, MediaError>>> =
         (0..count).map(|_| None).collect();
@@ -200,6 +205,9 @@ pub fn thumbnails(path: &Path, count: usize, height: u32) -> Result<Vec<RgbaImag
                         break;
                     }
                     let mut a = vec![s("-threads"), s("2")];
+                    if keyframe_only {
+                        a.extend([s("-noaccurate_seek"), s("-skip_frame"), s("nokey")]);
+                    }
                     a.extend(input_args(path, times[i]));
                     a.extend([s("-frames:v"), s("1"), s("-vf"), filter.clone()]);
                     a.extend(pam_out());
@@ -298,6 +306,7 @@ impl FrameReader {
             SpawnOptions {
                 pipe_stdin: false,
                 pipe_stdout: true,
+                ..Default::default()
             },
         )?;
         let stdout = BufReader::with_capacity(1 << 20, process.take_stdout().expect("stdout"));
@@ -405,6 +414,7 @@ impl AudioReader {
             SpawnOptions {
                 pipe_stdin: false,
                 pipe_stdout: true,
+                ..Default::default()
             },
         )?;
         let stdout = BufReader::with_capacity(1 << 16, process.take_stdout().expect("stdout"));

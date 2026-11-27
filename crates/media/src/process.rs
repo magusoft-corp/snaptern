@@ -4,6 +4,7 @@ use crate::{MediaError, ffmpeg_path};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -14,12 +15,15 @@ const STDERR_LINES: usize = 64;
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How the child's standard streams are wired.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct SpawnOptions {
     /// Pipe stdin (lets the caller write frames or send `q`); otherwise `-nostdin` is passed.
     pub pipe_stdin: bool,
     /// Pipe stdout (raw frames or `-progress pipe:1`); otherwise it is discarded.
     pub pipe_stdout: bool,
+    /// Receives `pts_time` of every frame a `showinfo` filter logs (those lines are not kept
+    /// in the stderr tail). Gives progress where `-progress` cannot, e.g. before palettegen emits.
+    pub frame_times: Option<Sender<f64>>,
 }
 
 pub struct FfmpegProcess {
@@ -40,7 +44,7 @@ impl FfmpegProcess {
             args,
             SpawnOptions {
                 pipe_stdin,
-                pipe_stdout: false,
+                ..Default::default()
             },
         )
     }
@@ -72,9 +76,10 @@ impl FfmpegProcess {
         let stderr = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_LINES)));
         let stderr_thread = child.stderr.take().map(|pipe| {
             let buf = Arc::clone(&stderr);
+            let frames = opts.frame_times.clone();
             std::thread::Builder::new()
                 .name("ffmpeg-stderr".into())
-                .spawn(move || collect_stderr(pipe, &buf))
+                .spawn(move || collect_stderr(pipe, &buf, frames))
                 .expect("spawn stderr reader")
         });
         Ok(FfmpegProcess {
@@ -212,11 +217,22 @@ impl Drop for FfmpegProcess {
     }
 }
 
-fn collect_stderr(mut pipe: impl Read, buf: &Mutex<VecDeque<String>>) {
+fn collect_stderr(mut pipe: impl Read, buf: &Mutex<VecDeque<String>>, frames: Option<Sender<f64>>) {
     let mut chunk = [0u8; 4096];
     let mut line = Vec::new();
     let push = |line: &mut Vec<u8>| {
-        if line.iter().any(|b| !b.is_ascii_whitespace()) {
+        if line.starts_with(b"[Parsed_showinfo") {
+            let text = String::from_utf8_lossy(line);
+            if let Some(tx) = &frames
+                && let Some(t) = text
+                    .split("pts_time:")
+                    .nth(1)
+                    .and_then(|r| r.split_whitespace().next())
+                    .and_then(|v| v.parse::<f64>().ok())
+            {
+                let _ = tx.send(t);
+            }
+        } else if line.iter().any(|b| !b.is_ascii_whitespace()) {
             let mut lines = buf.lock().unwrap_or_else(|e| e.into_inner());
             if lines.len() == STDERR_LINES {
                 lines.pop_front();

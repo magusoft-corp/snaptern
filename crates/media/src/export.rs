@@ -374,11 +374,18 @@ fn stream_copy_args(
     options: &ExportOptions,
     out: &Path,
 ) -> Vec<String> {
+    let webm = options.format == VideoFormat::Webm;
     let mut a = Vec::new();
-    if start > EPS {
+    // MP4: input seek; the GOP before `start` is kept and hidden by an edit list.
+    if start > EPS && !webm {
         a.extend([s("-ss"), t(start)]);
     }
     a.extend([s("-i"), source.to_string_lossy().into_owned()]);
+    // WebM (start is a keyframe): output seek drops packets before it exactly. An input seek
+    // would back off by the Opus pre-roll and land on the previous keyframe.
+    if start > EPS && webm {
+        a.extend([s("-ss"), t(start)]);
+    }
     a.extend([s("-t"), t(end - start), s("-map"), s("0:v:0")]);
     if !options.mute {
         a.extend([s("-map"), s("0:a:0?")]);
@@ -588,7 +595,10 @@ impl Job<'_> {
         self.inputs(&mut a);
         a.extend([
             s("-filter_complex"),
-            format!("{};[vbase]{palettegen}[vout]", self.base_graph()),
+            format!(
+                "{};[vbase]showinfo=checksum=0,{palettegen}[vout]",
+                self.base_graph()
+            ),
             s("-map"),
             s("[vout]"),
             s("-update"),
@@ -598,7 +608,7 @@ impl Job<'_> {
             s("-y"),
             palette.to_string_lossy().into_owned(),
         ]);
-        run(&a, self.total, progress, 0.0, 0.4)?;
+        run_frames(&a, self.total, progress, 0.0, 0.4)?;
 
         let paletteuse = if hq {
             "paletteuse=dither=sierra2_4a:diff_mode=rectangle"
@@ -644,6 +654,7 @@ fn run(
         SpawnOptions {
             pipe_stdin: false,
             pipe_stdout: true,
+            ..Default::default()
         },
     )?;
     let stdout = p.take_stdout().expect("stdout piped");
@@ -666,6 +677,37 @@ fn run(
                 p.kill();
                 return Err(MediaError::Cancelled);
             }
+        }
+    }
+    p.finish()
+}
+
+/// Like [`run`] for jobs whose output only appears at the end (palettegen): progress comes from
+/// the frame times a `showinfo` filter in the graph logs.
+fn run_frames(
+    args: &[String],
+    total: f64,
+    progress: ProgressFn,
+    lo: f32,
+    hi: f32,
+) -> Result<(), MediaError> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut p = FfmpegProcess::spawn_with(
+        args,
+        SpawnOptions {
+            frame_times: Some(tx),
+            ..Default::default()
+        },
+    )?;
+    for t in rx {
+        let f = if total > 0.0 {
+            (t.max(0.0) / total).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        if !progress(lo + (hi - lo) * f) {
+            p.kill();
+            return Err(MediaError::Cancelled);
         }
     }
     p.finish()

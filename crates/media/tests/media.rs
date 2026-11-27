@@ -365,7 +365,15 @@ fn webm_gif_and_mute() {
             gif_high_quality: hq,
             ..Default::default()
         };
-        export(&p, &opts, &no_overlay, &gif, &mut |_| true).unwrap();
+        let mut steps = Vec::new();
+        export(&p, &opts, &no_overlay, &gif, &mut |f| {
+            steps.push(f);
+            true
+        })
+        .unwrap();
+        assert!(steps.windows(2).all(|w| w[0] <= w[1]), "{steps:?}");
+        let pass1 = steps.iter().filter(|f| **f > 0.0 && **f < 0.4).count();
+        assert!(pass1 >= 5, "palette pass reports progress: {steps:?}");
         let o = probe(&gif).unwrap();
         assert_eq!(o.video_codec, "gif");
         assert_eq!((o.width, o.height), (960, 540));
@@ -396,6 +404,66 @@ fn webm_gif_and_mute() {
     assert!(!o.has_audio);
     assert_eq!((o.width, o.height), (854, 480));
     assert!((o.fps - 15.0).abs() < 0.5);
+}
+
+#[test]
+fn webm_trim_copies_only_from_keyframes() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src.webm");
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=320x240:rate=30",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine",
+        "-t",
+        "4",
+        "-c:v",
+        "libvpx-vp9",
+        "-deadline",
+        "realtime",
+        "-cpu-used",
+        "8",
+        "-g",
+        "30",
+        "-keyint_min",
+        "30",
+        "-c:a",
+        "libopus",
+        src.to_str().unwrap(),
+    ]);
+    let info = probe(&src).unwrap();
+    let k = keyframes(&src).unwrap();
+    let opts = ExportOptions {
+        format: VideoFormat::Webm,
+        ..Default::default()
+    };
+    let mut p = project_for(&src);
+    p.set_trim(k[1], 3.5);
+    assert_eq!(
+        export_method(&p, &opts, &info, Some(&k)),
+        ExportMethod::StreamCopy
+    );
+    let out = dir.path().join("copy.webm");
+    export(&p, &opts, &no_overlay, &out, &mut |_| true).unwrap();
+    let o = probe(&out).unwrap();
+    assert!((o.duration - (3.5 - k[1])).abs() < 0.1, "{}", o.duration);
+    p.set_trim(k[1] + 0.5, 3.5);
+    assert!(matches!(
+        export_method(&p, &opts, &info, Some(&k)),
+        ExportMethod::Reencode { .. }
+    ));
+    // MP4 output from a VP9 source must re-encode.
+    assert!(matches!(
+        export_method(&p, &ExportOptions::default(), &info, None),
+        ExportMethod::Reencode { .. }
+    ));
 }
 
 #[test]
@@ -463,5 +531,117 @@ fn odd_sized_source_exports() {
     assert_eq!(
         (o.width, o.height, o.pix_fmt.as_str()),
         (320, 240, "yuv420p")
+    );
+}
+
+/// Timings on a long clip: `SNAPTERN_BENCH_CLIP=/path/10min.mp4 cargo test -p snaptern-media --test media bench -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench() {
+    let Some(src) = std::env::var_os("SNAPTERN_BENCH_CLIP").map(PathBuf::from) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let time = |label: &str, f: &mut dyn FnMut()| {
+        let t = Instant::now();
+        f();
+        eprintln!("{label:<44} {:>8.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+    };
+    let mut info = None;
+    time("probe", &mut || info = Some(probe(&src).unwrap()));
+    let info = info.unwrap();
+    eprintln!("  {info:?}");
+    time("keyframes", &mut || {
+        let k = keyframes(&src).unwrap();
+        eprintln!("  {} keyframes", k.len());
+    });
+    time("extract_frame mid (accurate, 640w)", &mut || {
+        extract_frame(&src, info.duration * 0.51, 640).unwrap();
+    });
+    time("extract_keyframe mid (640w)", &mut || {
+        snaptern_media::extract_keyframe(&src, info.duration * 0.51, 640).unwrap();
+    });
+    time("thumbnails 20 x 64px", &mut || {
+        thumbnails(&src, 20, 64).unwrap();
+    });
+    time("thumbnails 60 x 48px", &mut || {
+        thumbnails(&src, 60, 48).unwrap();
+    });
+    time("FrameReader 300 frames 960w @30", &mut || {
+        let n = FrameReader::open(
+            &src,
+            &FrameReaderOptions {
+                start: 100.0,
+                fps: 30.0,
+                max_width: 960,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .take(300)
+        .count();
+        assert_eq!(n, 300);
+    });
+    let mut p = project_for(&src);
+    p.set_trim(30.0, info.duration - 30.0);
+    time("export plain trim 9 min (stream copy)", &mut || {
+        export(
+            &p,
+            &ExportOptions::default(),
+            &no_overlay,
+            &dir.path().join("copy.mp4"),
+            &mut |_| true,
+        )
+        .unwrap();
+    });
+    let mut p = project_for(&src);
+    p.set_trim(60.0, 120.0);
+    p.add_cut(80.0, 90.0);
+    p.markups.push(markup(
+        1,
+        Rect::new(100.0, 100.0, 400.0, 200.0),
+        Some((70.0, 100.0)),
+    ));
+    let render = renderer(&p);
+    eprintln!("  H.264 encoder: {}", snaptern_media::h264_encoder().name);
+    time("export 50 s 1080p mp4, 1 cut + markup", &mut || {
+        export(
+            &p,
+            &ExportOptions::default(),
+            &render,
+            &dir.path().join("re.mp4"),
+            &mut |_| true,
+        )
+        .unwrap();
+    });
+    let webm = ExportOptions {
+        format: VideoFormat::Webm,
+        ..Default::default()
+    };
+    time("export 50 s 1080p webm, 1 cut + markup", &mut || {
+        export(&p, &webm, &render, &dir.path().join("re.webm"), &mut |_| {
+            true
+        })
+        .unwrap();
+    });
+    let mut g = project_for(&src);
+    g.set_trim(60.0, 70.0);
+    let gif = ExportOptions {
+        format: VideoFormat::Gif,
+        ..Default::default()
+    };
+    time("export 10 s gif (960w, 15 fps, hq)", &mut || {
+        export(
+            &g,
+            &gif,
+            &no_overlay,
+            &dir.path().join("a.gif"),
+            &mut |_| true,
+        )
+        .unwrap();
+    });
+    eprintln!(
+        "  gif size {} KB",
+        std::fs::metadata(dir.path().join("a.gif")).unwrap().len() / 1024
     );
 }
