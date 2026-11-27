@@ -1,7 +1,6 @@
 # Snaptern — User Guide
 
-Snaptern takes screenshots and screen recordings and lets you mark them up, read text from them and trim videos.
-Everything runs on your computer; nothing is uploaded.
+Snaptern takes screenshots and screen recordings, lets you mark them up, read text from them and trim videos — all on your computer, nothing is uploaded.
 
 ## Capture
 
@@ -18,8 +17,7 @@ Everything runs on your computer; nothing is uploaded.
 You can also start captures from the menu-bar (tray) icon, the Home window, or the command line: `snaptern area`, `snaptern screen --delay 5`, `snaptern record`.
 On Linux Wayland, bind these commands to keys in your desktop's keyboard settings.
 
-While selecting, a magnifier shows the pixels under the cursor and the selection size.
-After selecting, a small toolbar lets you draw quick marks, then **Copy** (Enter), **Save**, **Edit**, **Pin**, **Copy text** or **Record** that area.
+While selecting, a magnifier shows the pixels under the cursor and the selection size. With **Quick markup** chosen in Settings, a toolbar then lets you draw quick marks and **Copy** (Enter), **Save**, **Edit**, **Pin**, **Copy text** or **Record** that area.
 **Scrolling capture** (Home or tray) captures a long page while you scroll it.
 
 ## Edit an image
@@ -42,13 +40,11 @@ The inspector on the right sets color, width, fill, opacity, line style, hand-dr
 **Color** shows the picked color as HEX, RGB, HSL and OKLCH and checks contrast (WCAG and APCA).
 Paste or drop another image to combine screenshots on one canvas.
 
-- **Copy text** recognizes text (English, European languages, and with the Full package Chinese, Japanese and Korean), finds QR codes, and can black out emails, phone numbers and card numbers for you.
+- **Copy text** recognizes text (English and European languages; Chinese, Japanese and Korean with extra models), finds QR codes, and can black out emails, phone numbers and card numbers for you.
 - **Remove background** cuts out the subject.
 - **Pin** keeps a screenshot floating above other windows. Scroll to resize it and press Esc to close it.
 
-Cmd+Z undoes and Shift+Cmd+Z redoes.
-Cmd+C copies the image and Cmd+S saves it.
-Shift+Cmd+S saves a `.snaptern` project that stays editable later.
+Cmd+Z undoes, Cmd+C copies, Cmd+S saves, and Shift+Cmd+S saves a `.snaptern` project that stays editable later.
 
 ## Edit a recording
 
@@ -61,14 +57,6 @@ Trims without markups are saved instantly without losing quality.
 
 ## Settings
 
-Open Settings from the Home window or the tray to change:
-
-- the save folder, file name template (for example `Snaptern {date} at {time}`) and image format;
-- what happens after a capture: open the editor, copy only or save only;
-- capture delay, cursor, window shadow and keyboard shortcuts;
-- recording frame rate, microphone and system audio;
-- text recognition languages.
-
-Extra recognition models can be dropped into the `models` folder shown in Settings.
-
+Settings (from the Home window or the tray) set the save folder, file-name template, image format, what happens after a capture, delay, cursor, window shadow, shortcuts, recording options and text-recognition languages.
+Extra recognition models go into the `models` folder shown there.
 Snaptern is free software under the GNU GPL v3.

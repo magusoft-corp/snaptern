@@ -7,7 +7,7 @@ Fast, private screenshots and screen recordings with a built-in editor — on ma
 Snaptern combines Shottr-level image markup, Snipping-Tool-style video trimming and OCR in one native app.
 Everything runs offline on your device. It is free and open source under the GNU GPL v3.
 
-**[Download the latest release](https://github.com/magusoft-corp/snaptern/releases/latest)** · **[User guide (1 page)](docs/USER_GUIDE.md)**
+**[Download the latest release](https://github.com/magusoft-corp/snaptern/releases/latest)** · **[User guide (1 page)](docs/USER_GUIDE.md)** ([PDF](docs/USER_GUIDE.pdf))
 
 ## Features
 
