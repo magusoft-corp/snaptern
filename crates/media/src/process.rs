@@ -1,0 +1,263 @@
+//! A running ffmpeg subprocess with captured stderr and graceful shutdown.
+
+use crate::{MediaError, ffmpeg_path};
+use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+pub use crate::ffprobe_path;
+
+const STDERR_LINES: usize = 64;
+const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How the child's standard streams are wired.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SpawnOptions {
+    /// Pipe stdin (lets the caller write frames or send `q`); otherwise `-nostdin` is passed.
+    pub pipe_stdin: bool,
+    /// Pipe stdout (raw frames or `-progress pipe:1`); otherwise it is discarded.
+    pub pipe_stdout: bool,
+}
+
+pub struct FfmpegProcess {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: Option<ChildStdout>,
+    stderr: Arc<Mutex<VecDeque<String>>>,
+    stderr_thread: Option<JoinHandle<()>>,
+    status: Option<ExitStatus>,
+    /// Set when we asked it to stop, so the resulting exit code counts as success.
+    stopping: bool,
+}
+
+impl FfmpegProcess {
+    /// Spawns `ffmpeg -hide_banner -nostats [-nostdin] <args>` with stderr captured to a ring buffer.
+    pub fn spawn(args: &[String], pipe_stdin: bool) -> Result<FfmpegProcess, MediaError> {
+        Self::spawn_with(
+            args,
+            SpawnOptions {
+                pipe_stdin,
+                pipe_stdout: false,
+            },
+        )
+    }
+
+    pub fn spawn_with(args: &[String], opts: SpawnOptions) -> Result<FfmpegProcess, MediaError> {
+        let exe = ffmpeg_path().ok_or(MediaError::FfmpegMissing)?;
+        let mut cmd = Command::new(exe);
+        cmd.arg("-hide_banner").arg("-nostats");
+        if !opts.pipe_stdin {
+            cmd.arg("-nostdin");
+        }
+        cmd.args(args);
+        cmd.stdin(if opts.pipe_stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+        cmd.stdout(if opts.pipe_stdout {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+        cmd.stderr(Stdio::piped());
+        hide_console(&mut cmd);
+        let mut child = cmd.spawn().map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => MediaError::FfmpegMissing,
+            _ => MediaError::Io(e),
+        })?;
+        let stderr = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_LINES)));
+        let stderr_thread = child.stderr.take().map(|pipe| {
+            let buf = Arc::clone(&stderr);
+            std::thread::Builder::new()
+                .name("ffmpeg-stderr".into())
+                .spawn(move || collect_stderr(pipe, &buf))
+                .expect("spawn stderr reader")
+        });
+        Ok(FfmpegProcess {
+            stdin: child.stdin.take(),
+            stdout: child.stdout.take(),
+            child,
+            stderr,
+            stderr_thread,
+            status: None,
+            stopping: false,
+        })
+    }
+
+    pub fn stdin(&mut self) -> Option<&mut ChildStdin> {
+        self.stdin.as_mut()
+    }
+
+    pub fn stdout(&mut self) -> Option<&mut ChildStdout> {
+        self.stdout.as_mut()
+    }
+
+    /// Takes ownership of stdout, e.g. to read it on another thread.
+    pub fn take_stdout(&mut self) -> Option<ChildStdout> {
+        self.stdout.take()
+    }
+
+    /// Closes stdin (signals end of input when frames are piped in).
+    pub fn close_stdin(&mut self) {
+        self.stdin = None;
+    }
+
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Asks ffmpeg to finish cleanly: `q` on stdin when piped, otherwise SIGINT (Unix).
+    /// Waits up to 5 s, then kills. Errors if ffmpeg failed or had to be killed.
+    pub fn quit(&mut self) -> Result<(), MediaError> {
+        if !self.is_running() {
+            return self.result();
+        }
+        self.stopping = true;
+        let mut asked = false;
+        if let Some(stdin) = self.stdin.as_mut() {
+            asked = stdin.write_all(b"q").and_then(|_| stdin.flush()).is_ok();
+        }
+        if !asked {
+            asked = interrupt(&self.child);
+        }
+        if asked {
+            let deadline = Instant::now() + QUIT_TIMEOUT;
+            while Instant::now() < deadline {
+                if !self.is_running() {
+                    return self.result();
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        self.kill();
+        Err(MediaError::Ffmpeg(format!(
+            "ffmpeg did not exit within {} s and was killed\n{}",
+            QUIT_TIMEOUT.as_secs(),
+            self.stderr_tail()
+        )))
+    }
+
+    pub fn kill(&mut self) {
+        self.stopping = true;
+        self.stdin = None;
+        if self.status.is_none() {
+            let _ = self.child.kill();
+            self.status = self.child.wait().ok();
+        }
+    }
+
+    /// Waits for exit; the error carries the stderr tail.
+    pub fn wait(mut self) -> Result<(), MediaError> {
+        self.stdin = None;
+        if self.status.is_none() {
+            self.status = Some(self.child.wait()?);
+        }
+        self.result()
+    }
+
+    pub fn is_running(&mut self) -> bool {
+        if self.status.is_some() {
+            return false;
+        }
+        match self.child.try_wait() {
+            Ok(Some(s)) => {
+                self.status = Some(s);
+                false
+            }
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    }
+
+    /// The last lines ffmpeg wrote to stderr.
+    pub fn stderr_tail(&self) -> String {
+        let lines = self.stderr.lock().unwrap_or_else(|e| e.into_inner());
+        lines
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn result(&mut self) -> Result<(), MediaError> {
+        if let Some(t) = self.stderr_thread.take() {
+            let _ = t.join();
+        }
+        match self.status {
+            Some(s) if s.success() || self.stopping => Ok(()),
+            Some(s) => Err(MediaError::Ffmpeg(format!(
+                "ffmpeg exited with {s}\n{}",
+                self.stderr_tail()
+            ))),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for FfmpegProcess {
+    fn drop(&mut self) {
+        if self.status.is_none() && matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn collect_stderr(mut pipe: impl Read, buf: &Mutex<VecDeque<String>>) {
+    let mut chunk = [0u8; 4096];
+    let mut line = Vec::new();
+    let push = |line: &mut Vec<u8>| {
+        if line.iter().any(|b| !b.is_ascii_whitespace()) {
+            let mut lines = buf.lock().unwrap_or_else(|e| e.into_inner());
+            if lines.len() == STDERR_LINES {
+                lines.pop_front();
+            }
+            lines.push_back(String::from_utf8_lossy(line).trim_end().to_string());
+        }
+        line.clear();
+    };
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                for &b in &chunk[..n] {
+                    if b == b'\n' || b == b'\r' {
+                        push(&mut line);
+                    } else {
+                        line.push(b);
+                    }
+                }
+            }
+        }
+    }
+    push(&mut line);
+}
+
+#[cfg(windows)]
+pub(crate) fn hide_console(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+pub(crate) fn hide_console(_cmd: &mut Command) {}
+
+#[cfg(unix)]
+fn interrupt(child: &Child) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(child.id()) else {
+        return false;
+    };
+    // SAFETY: plain kill(2) on our own child's pid.
+    unsafe { libc::kill(pid, libc::SIGINT) == 0 }
+}
+
+/// A console-less child cannot receive CTRL_BREAK from us; pipe stdin to stop gracefully on Windows.
+#[cfg(not(unix))]
+fn interrupt(_child: &Child) -> bool {
+    false
+}

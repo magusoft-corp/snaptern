@@ -4,6 +4,9 @@
 use image::RgbaImage;
 use snaptern_core::video::{ExportOptions, VideoProject};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+pub mod process;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {
@@ -27,8 +30,64 @@ pub struct MediaInfo {
 }
 
 /// Path of the ffmpeg binary: next to the executable, then `SNAPTERN_FFMPEG`, then PATH.
+/// The result is cached for the process lifetime.
 pub fn ffmpeg_path() -> Option<PathBuf> {
-    None
+    static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PATH.get_or_init(|| find_tool("ffmpeg", "SNAPTERN_FFMPEG"))
+        .clone()
+}
+
+/// Path of ffprobe: bundled locations, `SNAPTERN_FFPROBE`, next to the resolved ffmpeg, then PATH.
+pub fn ffprobe_path() -> Option<PathBuf> {
+    static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PATH.get_or_init(|| {
+        bundled_tool("ffprobe")
+            .or_else(|| env_tool("SNAPTERN_FFPROBE"))
+            .or_else(|| {
+                let dir = ffmpeg_path()?.parent()?.to_path_buf();
+                is_file(dir.join(exe_name("ffprobe")))
+            })
+            .or_else(|| path_tool("ffprobe"))
+    })
+    .clone()
+}
+
+fn find_tool(name: &str, env: &str) -> Option<PathBuf> {
+    bundled_tool(name)
+        .or_else(|| env_tool(env))
+        .or_else(|| path_tool(name))
+}
+
+fn exe_name(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+fn is_file(p: PathBuf) -> Option<PathBuf> {
+    p.is_file().then_some(p)
+}
+
+fn bundled_tool(name: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let file = exe_name(name);
+    let mut candidates = vec![dir.join(&file)];
+    if cfg!(target_os = "macos") {
+        candidates.push(dir.join("../Resources").join(&file));
+    }
+    if cfg!(target_os = "linux") {
+        candidates.push(dir.join("../lib/snaptern").join(&file));
+    }
+    candidates.into_iter().find_map(is_file)
+}
+
+fn env_tool(env: &str) -> Option<PathBuf> {
+    let p = PathBuf::from(std::env::var_os(env)?);
+    is_file(p)
+}
+
+fn path_tool(name: &str) -> Option<PathBuf> {
+    let file = exe_name(name);
+    std::env::split_paths(&std::env::var_os("PATH")?).find_map(|d| is_file(d.join(&file)))
 }
 
 pub fn probe(path: &Path) -> Result<MediaInfo, MediaError> {
