@@ -6,7 +6,7 @@ if [[ $# != 2 ]]; then
     exit 2
 fi
 
-# shellcheck source=download-verified.sh
+# shellcheck source-path=SCRIPTDIR source=download-verified.sh
 source "$(dirname "$0")/download-verified.sh"
 target=$1
 dest=$2
