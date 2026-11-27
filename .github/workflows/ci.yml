@@ -118,6 +118,7 @@ jobs:
             echo "SNAPTERN_MODELS=$runtime/models"
             echo "ORT_DYLIB_PATH=$runtime/$ort"
           } >> "$GITHUB_ENV"
+          echo "$runtime" >> "$GITHUB_PATH"
       - name: Build app
         id: app
         run: cargo build --locked -p snaptern
