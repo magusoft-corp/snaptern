@@ -13,6 +13,7 @@
 //! - filters: trim, atrim, setpts, asetpts, concat, overlay, scale, crop, fps, format, null,
 //!   palettegen, paletteuse, showinfo, split, hwupload (vaapi)
 //! - protocols: file, pipe
+//!
 //! CONTRACT (owned by the media agent — keep these signatures stable):
 
 use image::RgbaImage;
