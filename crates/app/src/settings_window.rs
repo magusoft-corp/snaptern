@@ -706,7 +706,7 @@ fn filename_preview(s: &Settings) -> String {
 }
 
 /// Path for display: the home folder is shortened to `~`.
-fn display_path(path: &Path) -> String {
+pub(crate) fn display_path(path: &Path) -> String {
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
         && let Ok(rest) = path.strip_prefix(&home)
     {
@@ -719,7 +719,7 @@ fn display_path(path: &Path) -> String {
     path.display().to_string()
 }
 
-fn existing_ancestor(path: &Path) -> PathBuf {
+pub(crate) fn existing_ancestor(path: &Path) -> PathBuf {
     path.ancestors()
         .find(|p| p.is_dir())
         .unwrap_or(Path::new("."))

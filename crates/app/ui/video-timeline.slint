@@ -1,0 +1,426 @@
+import { Theme } from "theme.slint";
+
+export struct VideoMarkup {
+    id: int,
+    label: string,
+    // 1 arrow, 2 rectangle, 3 text, 4 highlight, 5 blur, 6 counter
+    kind: int,
+    start: float,
+    end: float,
+    tint: color,
+    dark-text: bool,
+    selected: bool,
+    lane: int,
+}
+
+export struct VideoCut {
+    start: float,
+    end: float,
+}
+
+export struct VideoTick {
+    time: float,
+    label: string,
+}
+
+// A markup's time range under the filmstrip: drag the body to move it, the ends to resize.
+component MarkupBar inherits Rectangle {
+    in property <VideoMarkup> markup;
+    in property <length> track-width;
+    in property <float> duration;
+    callback time-changed(start: float, end: float, final: bool);
+    callback selected();
+
+    // 0 = idle, 1 = move, 2 = start edge, 3 = end edge
+    property <int> mode;
+    property <float> start0;
+    property <float> end0;
+    property <length> press-x;
+    property <float> delta: (touch.absolute-position.x + touch.mouse-x - press-x) / track-width * duration;
+    property <color> ink: markup.dark-text ? #000000d9 : #ffffff;
+
+    border-radius: 5px;
+    background: markup.tint.with-alpha(markup.selected ? 1.0 : 0.78);
+    border-width: markup.selected ? 1.5px : 0px;
+    border-color: Theme.dark ? #ffffff : #000000b3;
+    accessible-role: button;
+    accessible-label: markup.label;
+
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        spacing: 4px;
+        Image {
+            width: 11px;
+            height: 11px;
+            y: (parent.height - self.height) / 2;
+            visible: root.width > 30px;
+            colorize: root.ink;
+            source: markup.kind == 1 ? @image-url("icons/move-up-right.svg")
+                : markup.kind == 2 ? @image-url("icons/square.svg")
+                : markup.kind == 3 ? @image-url("icons/type.svg")
+                : markup.kind == 4 ? @image-url("icons/highlighter.svg")
+                : markup.kind == 5 ? @image-url("icons/droplets.svg")
+                : @image-url("icons/hash.svg");
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: markup.label;
+            font-size: Theme.font-small;
+            font-weight: 600;
+            color: root.ink;
+            vertical-alignment: center;
+            overflow: elide;
+            visible: root.width > 56px;
+        }
+    }
+
+    // Grips at both ends.
+    for side in [0, 1]: Rectangle {
+        x: side == 0 ? 2.5px : parent.width - self.width - 2.5px;
+        width: 2px;
+        height: parent.height - 8px;
+        border-radius: 1px;
+        background: root.ink.with-alpha(0.55);
+        visible: markup.selected && root.width > 22px;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: self.mouse-x < 7px || self.mouse-x > self.width - 7px ? ew-resize : move;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left) {
+                if (event.kind == PointerEventKind.down) {
+                    root.start0 = markup.start;
+                    root.end0 = markup.end;
+                    root.press-x = self.absolute-position.x + self.mouse-x;
+                    root.mode = self.mouse-x < 7px ? 2 : self.mouse-x > self.width - 7px ? 3 : 1;
+                    root.selected();
+                } else if (event.kind == PointerEventKind.up) {
+                    if (root.mode != 0) {
+                        root.time-changed(markup.start, markup.end, true);
+                    }
+                    root.mode = 0;
+                }
+            }
+        }
+        moved => {
+            if (root.mode == 1) {
+                root.time-changed(clamp(start0 + delta, 0, max(0, duration - (end0 - start0))), clamp(start0 + delta, 0, max(0, duration - (end0 - start0))) + (end0 - start0), false);
+            } else if (root.mode == 2) {
+                root.time-changed(clamp(start0 + delta, 0, end0 - 0.1), end0, false);
+            } else if (root.mode == 3) {
+                root.time-changed(start0, clamp(end0 + delta, start0 + 0.1, duration), false);
+            }
+        }
+    }
+}
+
+// Yellow trim grip (QuickTime style).
+component TrimHandle inherits Rectangle {
+    in property <bool> left;
+    width: 14px;
+    background: Theme.yellow;
+    border-top-left-radius: left ? 6px : 0px;
+    border-bottom-left-radius: left ? 6px : 0px;
+    border-top-right-radius: left ? 0px : 6px;
+    border-bottom-right-radius: left ? 0px : 6px;
+    Rectangle {
+        width: 2.5px;
+        height: 18px;
+        border-radius: 1.25px;
+        background: #00000080;
+    }
+}
+
+export component Timeline inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <float> duration;
+    in property <float> position;
+    in property <float> trim-start;
+    in property <float> trim-end;
+    in property <float> mark-in: -1;
+    in property <float> mark-out: -1;
+    in property <[VideoCut]> cuts;
+    in property <[VideoMarkup]> markups;
+    in property <[VideoTick]> ticks;
+    in property <image> filmstrip;
+    in property <image> hatch;
+
+    callback seek(time: float, final: bool);
+    callback trim(start: float, end: float, final: bool);
+    callback markup-time(id: int, start: float, end: float, final: bool);
+    callback markup-selected(id: int);
+    callback remove-cut(index: int);
+
+    property <length> pad: 30px;
+    property <length> track-x: pad;
+    property <length> track-w: max(1px, self.width - 2 * pad);
+    property <length> ruler-y: 8px;
+    property <length> strip-y: 28px;
+    property <length> strip-h: 56px;
+    property <length> lanes-y: strip-y + strip-h + 10px;
+    property <length> lane-h: 20px;
+    property <length> lane-gap: 4px;
+    // 0 = idle, 1 = trim start, 2 = trim end, 3 = scrubbing
+    property <int> drag-mode;
+    // Shortest clip the trim handles allow, in seconds.
+    property <float> min-length: min(0.2, duration);
+
+    pure function tx(time: float) -> length {
+        track-x + (duration > 0 ? clamp(time / duration, 0, 1) : 0) * track-w
+    }
+    pure function time-at(x: length) -> float {
+        clamp((x - track-x) / track-w, 0, 1) * duration
+    }
+    pure function near(x: length, target: length) -> bool {
+        abs((x - target) / 1px) <= 9
+    }
+
+    height: lanes-y + 3 * lane-h + 2 * lane-gap + 12px;
+    background: Theme.toolbar-bg;
+
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.separator;
+    }
+
+    // Ruler
+    for tick in root.ticks: Rectangle {
+        x: root.tx(tick.time);
+        y: root.ruler-y;
+        width: 1px;
+        height: 16px;
+        Rectangle {
+            x: 0;
+            y: 10px;
+            width: 1px;
+            height: 6px;
+            background: Theme.text-tertiary;
+        }
+
+        Text {
+            x: 4px;
+            y: 0;
+            text: tick.label;
+            font-size: 10px;
+            color: Theme.text-secondary;
+        }
+    }
+
+    // Filmstrip
+    Rectangle {
+        x: root.track-x;
+        y: root.strip-y;
+        width: root.track-w;
+        height: root.strip-h;
+        border-radius: 4px;
+        background: Theme.dark ? #00000066 : #00000026;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.filmstrip;
+            image-fit: fill;
+        }
+    }
+
+    // Trimmed-away parts
+    Rectangle {
+        x: root.track-x;
+        y: root.strip-y;
+        width: max(0px, root.tx(root.trim-start) - root.track-x);
+        height: root.strip-h;
+        background: #000000a6;
+    }
+
+    Rectangle {
+        x: root.tx(root.trim-end);
+        y: root.strip-y;
+        width: max(0px, root.track-x + root.track-w - self.x);
+        height: root.strip-h;
+        background: #000000a6;
+    }
+
+    // Selection made with I / O
+    if root.mark-in >= 0 && root.mark-out > root.mark-in: Rectangle {
+        x: root.tx(root.mark-in);
+        y: root.strip-y;
+        width: root.tx(root.mark-out) - self.x;
+        height: root.strip-h;
+        background: Theme.accent.with-alpha(0.38);
+        border-width: 1.5px;
+        border-color: Theme.accent;
+    }
+
+    if root.mark-in >= 0 && root.mark-out <= root.mark-in: Rectangle {
+        x: root.tx(root.mark-in) - 1px;
+        y: root.strip-y - 3px;
+        width: 2px;
+        height: root.strip-h + 6px;
+        background: Theme.accent;
+    }
+
+    // Trim frame
+    Rectangle {
+        x: root.tx(root.trim-start);
+        y: root.strip-y - 3px;
+        width: max(0px, root.tx(root.trim-end) - self.x);
+        height: 3px;
+        background: Theme.yellow;
+    }
+
+    Rectangle {
+        x: root.tx(root.trim-start);
+        y: root.strip-y + root.strip-h;
+        width: max(0px, root.tx(root.trim-end) - self.x);
+        height: 3px;
+        background: Theme.yellow;
+    }
+
+    TrimHandle {
+        left: true;
+        x: root.tx(root.trim-start) - self.width;
+        y: root.strip-y - 3px;
+        height: root.strip-h + 6px;
+    }
+
+    TrimHandle {
+        left: false;
+        x: root.tx(root.trim-end);
+        y: root.strip-y - 3px;
+        height: root.strip-h + 6px;
+    }
+
+    // Scrubbing and trimming share one area with a fixed origin, so dragging stays stable
+    // while the handles move underneath the pointer.
+    TouchArea {
+        y: 0;
+        height: root.strip-y + root.strip-h + 5px;
+        enabled: root.enabled;
+        mouse-cursor: self.mouse-y >= root.strip-y - 3px && (root.near(self.mouse-x, root.tx(root.trim-start) - 7px) || root.near(self.mouse-x, root.tx(root.trim-end) + 7px)) ? ew-resize : default;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left) {
+                if (event.kind == PointerEventKind.down) {
+                    if (self.mouse-y >= root.strip-y - 3px && root.near(self.mouse-x, root.tx(root.trim-start) - 7px)) {
+                        root.drag-mode = 1;
+                    } else if (self.mouse-y >= root.strip-y - 3px && root.near(self.mouse-x, root.tx(root.trim-end) + 7px)) {
+                        root.drag-mode = 2;
+                    } else {
+                        root.drag-mode = 3;
+                        root.seek(root.time-at(self.mouse-x), false);
+                    }
+                } else if (event.kind == PointerEventKind.up) {
+                    if (root.drag-mode == 1 || root.drag-mode == 2) {
+                        root.trim(root.trim-start, root.trim-end, true);
+                    } else if (root.drag-mode == 3) {
+                        root.seek(root.time-at(self.mouse-x), true);
+                    }
+                    root.drag-mode = 0;
+                }
+            }
+        }
+        moved => {
+            if (root.drag-mode == 1) {
+                root.trim(min(root.time-at(self.mouse-x + 7px), root.trim-end - root.min-length), root.trim-end, false);
+            } else if (root.drag-mode == 2) {
+                root.trim(root.trim-start, max(root.time-at(self.mouse-x - 7px), root.trim-start + root.min-length), false);
+            } else if (root.drag-mode == 3) {
+                root.seek(root.time-at(self.mouse-x), false);
+            }
+        }
+    }
+
+    // Removed ranges: hatched, with a button to bring them back.
+    for cut[i] in root.cuts: Rectangle {
+        x: root.tx(cut.start);
+        y: root.strip-y;
+        width: max(2px, root.tx(cut.end) - self.x);
+        height: root.strip-h;
+        background: #000000b3;
+        Image {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            source: root.hatch;
+            horizontal-tiling: repeat;
+            vertical-tiling: repeat;
+            horizontal-alignment: left;
+            vertical-alignment: top;
+        }
+
+        Rectangle {
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: restore.has-hover ? #ffffff : #ffffffcc;
+            accessible-role: button;
+            accessible-label: "Restore removed part";
+            accessible-action-default => { root.remove-cut(i); }
+            Image {
+                source: @image-url("icons/undo-2.svg");
+                width: 12px;
+                height: 12px;
+                colorize: #000000d9;
+            }
+
+            restore := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: pointer;
+                clicked => { root.remove-cut(i); }
+            }
+        }
+    }
+
+    // Markup lanes
+    for lane in [0, 1, 2]: Rectangle {
+        x: root.track-x;
+        y: root.lanes-y + lane * (root.lane-h + root.lane-gap);
+        width: root.track-w;
+        height: root.lane-h;
+        border-radius: 5px;
+        background: Theme.dark ? #ffffff0a : #0000000a;
+    }
+
+    if root.markups.length == 0 && root.enabled: Text {
+        x: root.track-x + 8px;
+        y: root.lanes-y;
+        height: root.lane-h;
+        text: "Markups you draw on the video appear here. Drag their ends to set when they show.";
+        font-size: Theme.font-small;
+        color: Theme.text-tertiary;
+        vertical-alignment: center;
+    }
+
+    for row in root.markups: MarkupBar {
+        x: root.tx(row.start);
+        y: root.lanes-y + mod(row.lane, 3) * (root.lane-h + root.lane-gap);
+        width: max(8px, root.tx(row.end) - self.x);
+        height: root.lane-h;
+        markup: row;
+        track-width: root.track-w;
+        duration: root.duration;
+        time-changed(start, end, final) => { root.markup-time(row.id, start, end, final); }
+        selected => { root.markup-selected(row.id); }
+    }
+
+    // Playhead
+    if root.enabled: Rectangle {
+        x: root.tx(root.position) - 1px;
+        y: root.ruler-y + 6px;
+        width: 2px;
+        height: root.height - self.y - 8px;
+        background: Theme.red;
+        Rectangle {
+            x: -5px;
+            y: -6px;
+            width: 12px;
+            height: 12px;
+            border-radius: 6px;
+            background: Theme.red;
+            border-width: 1.5px;
+            border-color: #ffffff;
+        }
+    }
+}
