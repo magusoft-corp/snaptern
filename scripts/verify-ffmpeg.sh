@@ -22,8 +22,13 @@ require_entry() {
 
 "$ffmpeg" -version
 "$ffprobe" -version
+# BtbN's Windows ARM64 build disables libvpx; WebM uses AV1 (SVT-AV1) there.
+webm_video=libvpx-vp9
+if [[ $target == aarch64-pc-windows-msvc ]]; then
+    webm_video=libsvtav1
+fi
 encoders=$("$ffmpeg" -hide_banner -encoders)
-for name in libx264 libvpx-vp9 libopus aac gif; do
+for name in libx264 "$webm_video" libopus aac gif; do
     require_entry "$encoders" "$name"
 done
 filters=$("$ffmpeg" -hide_banner -filters)
