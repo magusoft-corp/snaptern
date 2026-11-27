@@ -3,7 +3,6 @@
 
 use image::RgbaImage;
 use snaptern_core::Rect;
-use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MlError {
@@ -44,54 +43,73 @@ pub struct SensitiveMatch {
     pub bbox: Rect,
 }
 
-/// Directories searched for model files, in order.
-pub fn model_dirs() -> Vec<PathBuf> {
-    vec![snaptern_core::settings::data_dir().join("models")]
-}
+mod background;
+mod detection;
+mod layout;
+mod ocr;
+mod runtime;
+mod sensitive;
 
-/// Whether OCR models are installed.
+pub use background::{BackgroundPreference, remove_background, remove_background_with};
+pub use layout::lines_to_text;
+pub use ocr::{OcrOptions, recognize_text_with};
+pub use runtime::{model_dirs, release_models, runtime_path};
+pub use sensitive::find_sensitive;
+
+/// Whether the detector and a default recognizer are installed.
 pub fn ocr_available() -> bool {
-    false
+    runtime::model("det.onnx").is_ok()
+        && ["latin", "english"]
+            .iter()
+            .any(|name| runtime::recognizer(name).is_some())
 }
 
-/// Whether a background-removal model is installed.
 pub fn background_removal_available() -> bool {
-    false
-}
-
-/// Recognize text lines in reading order.
-pub fn recognize_text(image: &RgbaImage) -> Result<Vec<TextLine>, MlError> {
-    let _ = image;
-    Err(MlError::ModelMissing("ocr".into()))
-}
-
-/// Joins OCR lines into plain text (`join_lines` removes line breaks inside paragraphs).
-pub fn lines_to_text(lines: &[TextLine], join_lines: bool) -> String {
-    let sep = if join_lines { " " } else { "\n" };
-    lines
+    ["birefnet-lite.onnx", "u2netp.onnx"]
         .iter()
-        .map(|l| l.text.as_str())
-        .collect::<Vec<_>>()
-        .join(sep)
+        .any(|name| runtime::model(name).is_ok())
 }
 
-/// Decode all QR codes in the image.
+pub fn recognize_text(image: &RgbaImage) -> Result<Vec<TextLine>, MlError> {
+    recognize_text_with(image, &OcrOptions::default())
+}
+
+/// Decode QR symbols, returning the axis-aligned extent of their four corners.
 pub fn decode_qr(image: &RgbaImage) -> Vec<QrCode> {
-    let _ = image;
-    Vec::new()
+    if image.width() < 21 || image.height() < 21 {
+        return Vec::new();
+    }
+    let mut prepared = rqrr::PreparedImage::prepare(image::imageops::grayscale(image));
+    prepared
+        .detect_grids()
+        .into_iter()
+        .filter_map(|grid| {
+            let (_, text) = grid.decode().ok()?;
+            let xs = grid
+                .bounds
+                .map(|p| p.x.clamp(0, image.width() as i32) as f32);
+            let ys = grid
+                .bounds
+                .map(|p| p.y.clamp(0, image.height() as i32) as f32);
+            let (x, y) = (
+                xs.into_iter().fold(f32::INFINITY, f32::min),
+                ys.into_iter().fold(f32::INFINITY, f32::min),
+            );
+            Some(QrCode {
+                text,
+                bbox: Rect::new(
+                    x,
+                    y,
+                    xs.into_iter().fold(x, f32::max) - x,
+                    ys.into_iter().fold(y, f32::max) - y,
+                ),
+            })
+        })
+        .collect()
 }
 
-/// Find emails, phone numbers, card numbers… in OCR output, with pixel boxes.
-pub fn find_sensitive(lines: &[TextLine]) -> Vec<SensitiveMatch> {
-    let _ = lines;
-    Vec::new()
+impl<R> From<ort::Error<R>> for MlError {
+    fn from(value: ort::Error<R>) -> Self {
+        Self::Other(value.to_string())
+    }
 }
-
-/// Returns the image with the background made transparent.
-pub fn remove_background(image: &RgbaImage) -> Result<RgbaImage, MlError> {
-    let _ = image;
-    Err(MlError::ModelMissing("background".into()))
-}
-
-/// Release loaded models now (also happens automatically after a few idle minutes).
-pub fn release_models() {}
