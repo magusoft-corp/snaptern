@@ -8,10 +8,10 @@
 //! - decoders: h264, hevc, vp8, vp9, av1 (libdav1d), aac, opus, vorbis, mp3, png, gif
 //! - encoders: libx264, libvpx-vp9, aac, libopus, gif, png, pam (+ h264_videotoolbox / nvenc /
 //!   qsv / amf / vaapi where the platform has them)
-//! - demuxers: mov/mp4, matroska/webm, image2, png_pipe, gif, lavfi (tests only)
+//! - demuxers: mov/mp4, matroska/webm, image2, png_pipe, gif, lavfi (hardware-encoder probe)
 //! - muxers: mp4, webm, gif, image2, image2pipe, f32le, null, framecrc
-//! - filters: trim, atrim, setpts, asetpts, concat, overlay, scale, crop, fps, format, null,
-//!   palettegen, paletteuse, showinfo, split, hwupload (vaapi)
+//! - filters: setpts, asetpts, concat, overlay, scale, crop, fps, format, null, palettegen,
+//!   paletteuse, showinfo, aresample, color (lavfi source), hwupload (vaapi)
 //! - protocols: file, pipe
 //!
 //! CONTRACT (owned by the media agent — keep these signatures stable):
