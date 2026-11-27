@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Fetch the offline bundle during packaging or development. Runtime never downloads models.
+set -euo pipefail
+bundle=${1:-lite}
+case "$bundle" in lite|full) ;; *) echo "usage: $0 [lite|full] [dest]" >&2; exit 2 ;; esac
+[[ $# -le 2 ]] || exit 2
+dest=${2:-"$(cd "$(dirname "$0")/.." && pwd)/models"}
+mkdir -p "$dest"
+temp=$(mktemp -d "$dest/.fetch.XXXXXXXX")
+trap 'rm -rf "$temp"' EXIT
+
+digest() {
+    if command -v sha256sum >/dev/null; then sha256sum < "$1"
+    else shasum -a 256 < "$1"; fi | awk '{print $1}'
+}
+fetch() {
+    local name=$1 sha=$2 url=$3
+    if [[ -f "$dest/$name" && $(digest "$dest/$name") == "$sha" ]]; then return; fi
+    curl --fail --location --retry 3 --output "$temp/$name" "$url"
+    if [[ $(digest "$temp/$name") != "$sha" ]]; then echo "SHA-256 mismatch for $name" >&2; exit 1; fi
+    mv -f "$temp/$name" "$dest/$name"
+}
+
+rec=https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages
+recognizer() {
+    fetch "$1.onnx" "$2" "$rec/$1/rec.onnx"
+    fetch "$1.txt" "$3" "$rec/$1/dict.txt"
+}
+fetch det.onnx a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d \
+    https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/e6f4fa85f00e168c862bc462aebca69eef9b3d3d/inference.onnx
+recognizer english 4e16deb22c4da6468bdca539b2cd3c8687825538b67109177c47d359ab994cd7 e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6
+recognizer latin 614ffc2d6d3902d360fad7f1b0dd455ee45e877069d14c4e51a99dc4ef144409 3c0a8a79b612653c25f765271714f71281e4e955962c153e272b7b8c1d2b13ff
+fetch u2netp.onnx 309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8 \
+    https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx
+if [[ $bundle == full ]]; then
+    recognizer chinese 26fa4f47060f58e25962b9af6beaee05c8182b90e026c4ecc6db165d9dfdc38a d1979e9f794c464c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b
+    recognizer korean 322f140154c820fcb83c3d24cfe42c9ec70dd1a1834163306a7338136e4f1eaa a88071c68c01707489baa79ebe0405b7beb5cca229f4fc94cc3ef992328802d7
+    fetch birefnet-lite.onnx d39b897ceb16ae654c1731f3dba0cf9b368d9cae74b5a57459b455cc8bfec402 \
+        https://huggingface.co/onnx-community/BiRefNet_lite-ONNX/resolve/de15b22ba131738a16dff04aab8bdf8dc32e3ac1/onnx/model_fp16.onnx
+fi
