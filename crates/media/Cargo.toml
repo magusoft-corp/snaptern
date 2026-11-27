@@ -9,6 +9,8 @@ license.workspace = true
 snaptern-core.workspace = true
 image.workspace = true
 thiserror.workspace = true
+serde_json.workspace = true
+tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

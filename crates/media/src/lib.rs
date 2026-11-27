@@ -6,7 +6,16 @@ use snaptern_core::video::{ExportOptions, VideoProject};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+pub mod encoders;
+mod export;
+mod frames;
+mod probe;
 pub mod process;
+
+pub use encoders::{H264Encoder, h264_encoder};
+pub use export::{ExportMethod, GIF_DEFAULT_FPS, GIF_DEFAULT_MAX_WIDTH, export_method};
+pub use frames::{AudioReader, FrameReader, FrameReaderOptions, extract_keyframe};
+pub use probe::keyframes;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {
@@ -20,13 +29,23 @@ pub enum MediaError {
     Cancelled,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct MediaInfo {
     pub duration: f64,
+    /// Display size (rotation applied).
     pub width: u32,
     pub height: u32,
+    /// Average frame rate.
     pub fps: f64,
     pub has_audio: bool,
+    /// ffmpeg codec names, e.g. `h264`, `vp9`, `aac`.
+    pub video_codec: String,
+    pub audio_codec: Option<String>,
+    /// ffmpeg demuxer names, e.g. `mov,mp4,m4a,3gp,3g2,mj2` or `matroska,webm`.
+    pub container: String,
+    pub pix_fmt: String,
+    /// Overall bit rate in bits per second.
+    pub bit_rate: Option<u64>,
 }
 
 /// Path of the ffmpeg binary: next to the executable, then `SNAPTERN_FFMPEG`, then PATH.
@@ -91,20 +110,17 @@ fn path_tool(name: &str) -> Option<PathBuf> {
 }
 
 pub fn probe(path: &Path) -> Result<MediaInfo, MediaError> {
-    let _ = path;
-    Err(MediaError::FfmpegMissing)
+    probe::probe(path)
 }
 
 /// One frame at `time` seconds, scaled to fit `max_width`.
 pub fn extract_frame(path: &Path, time: f64, max_width: u32) -> Result<RgbaImage, MediaError> {
-    let _ = (path, time, max_width);
-    Err(MediaError::FfmpegMissing)
+    frames::extract_frame(path, time, max_width)
 }
 
 /// `count` evenly spaced thumbnails for the timeline filmstrip.
 pub fn thumbnails(path: &Path, count: usize, height: u32) -> Result<Vec<RgbaImage>, MediaError> {
-    let _ = (path, count, height);
-    Err(MediaError::FfmpegMissing)
+    frames::thumbnails(path, count, height)
 }
 
 /// Renders markups for a given time; the app passes `snaptern_render::render_overlay`.
@@ -121,6 +137,5 @@ pub fn export(
     output: &Path,
     progress: ProgressFn,
 ) -> Result<(), MediaError> {
-    let _ = (project, options, overlay, output, progress);
-    Err(MediaError::FfmpegMissing)
+    export::export(project, options, overlay, output, progress)
 }

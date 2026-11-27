@@ -1,0 +1,445 @@
+//! Decoding frames to RGBA: single frames, filmstrip thumbnails and a streaming reader for playback.
+//! Frames travel over a stdout pipe as PAM images (self-describing size, no temp files).
+
+use crate::process::{FfmpegProcess, SpawnOptions};
+use crate::{MediaError, probe};
+use image::RgbaImage;
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+use std::process::ChildStdout;
+
+fn s(v: impl ToString) -> String {
+    v.to_string()
+}
+
+fn input_args(path: &Path, start: f64) -> Vec<String> {
+    let mut a = Vec::new();
+    if start > 0.0 {
+        a.extend([s("-ss"), format!("{start:.6}")]);
+    }
+    a.extend([s("-i"), path.to_string_lossy().into_owned()]);
+    a
+}
+
+fn pam_out() -> [String; 8] {
+    [
+        s("-an"),
+        s("-sn"),
+        s("-dn"),
+        s("-c:v"),
+        s("pam"),
+        s("-f"),
+        s("image2pipe"),
+        s("pipe:1"),
+    ]
+}
+
+/// Scale filter fitting the frame into `max_w` x `max_h` (0 = unbounded), never upscaling.
+fn fit_filter(max_w: u32, max_h: u32) -> Option<String> {
+    let w = if max_w > 0 {
+        format!("min(iw\\,{max_w})")
+    } else {
+        s("iw")
+    };
+    let h = if max_h > 0 {
+        format!("min(ih\\,{max_h})")
+    } else {
+        s("ih")
+    };
+    (max_w > 0 || max_h > 0).then(|| {
+        format!("scale=w='{w}':h='{h}':force_original_aspect_ratio=decrease:flags=area,format=rgba")
+    })
+}
+
+/// Reads one PAM image from the stream; `Ok(None)` on a clean end of stream.
+pub(crate) fn read_pam(r: &mut impl BufRead) -> Result<Option<RgbaImage>, MediaError> {
+    let (mut w, mut h, mut depth) = (0u32, 0u32, 0u32);
+    let mut line = String::new();
+    let mut first = true;
+    loop {
+        line.clear();
+        if r.read_line(&mut line)? == 0 {
+            return if first {
+                Ok(None)
+            } else {
+                Err(MediaError::Ffmpeg("truncated PAM header".into()))
+            };
+        }
+        let l = line.trim();
+        if first {
+            if l != "P7" {
+                return Err(MediaError::Ffmpeg(format!("unexpected frame header {l:?}")));
+            }
+            first = false;
+            continue;
+        }
+        let mut it = l.split_whitespace();
+        match (it.next(), it.next()) {
+            (Some("WIDTH"), Some(v)) => w = v.parse().unwrap_or(0),
+            (Some("HEIGHT"), Some(v)) => h = v.parse().unwrap_or(0),
+            (Some("DEPTH"), Some(v)) => depth = v.parse().unwrap_or(0),
+            (Some("ENDHDR"), _) => break,
+            _ => {}
+        }
+    }
+    if w == 0 || h == 0 || !(3..=4).contains(&depth) {
+        return Err(MediaError::Ffmpeg(format!(
+            "unsupported PAM frame {w}x{h}x{depth}"
+        )));
+    }
+    let mut buf = vec![0u8; (w * h * depth) as usize];
+    r.read_exact(&mut buf)?;
+    if depth == 3 {
+        buf = buf
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect();
+    }
+    Ok(RgbaImage::from_raw(w, h, buf))
+}
+
+fn decode_all(args: Vec<String>) -> Result<Vec<RgbaImage>, MediaError> {
+    let mut p = FfmpegProcess::spawn_with(
+        &args,
+        SpawnOptions {
+            pipe_stdin: false,
+            pipe_stdout: true,
+        },
+    )?;
+    let mut out = BufReader::with_capacity(1 << 20, p.take_stdout().expect("stdout piped"));
+    let mut frames = Vec::new();
+    let read = loop {
+        match read_pam(&mut out) {
+            Ok(Some(f)) => frames.push(f),
+            Ok(None) => break Ok(()),
+            Err(e) => break Err(e),
+        }
+    };
+    drop(out);
+    let waited = p.wait();
+    read?;
+    waited?;
+    Ok(frames)
+}
+
+fn single_frame_args(path: &Path, time: f64, max_width: u32, keyframe_only: bool) -> Vec<String> {
+    let mut a = Vec::new();
+    if keyframe_only {
+        a.extend([s("-noaccurate_seek"), s("-skip_frame"), s("nokey")]);
+    }
+    a.extend(input_args(path, time));
+    a.extend([s("-frames:v"), s("1")]);
+    a.extend([
+        "-vf".into(),
+        fit_filter(max_width, 0).unwrap_or(s("format=rgba")),
+    ]);
+    a.extend(pam_out());
+    a
+}
+
+/// One frame at `time` seconds (frame-accurate), scaled to fit `max_width` (0 = original size).
+pub fn extract_frame(path: &Path, time: f64, max_width: u32) -> Result<RgbaImage, MediaError> {
+    let time = time.max(0.0);
+    if let Some(f) = decode_all(single_frame_args(path, time, max_width, false))?.pop() {
+        return Ok(f);
+    }
+    // Past the last frame: return the final one.
+    let mut a = vec![s("-sseof"), s("-1")];
+    a.extend(input_args(path, 0.0));
+    a.extend([
+        "-vf".into(),
+        fit_filter(max_width, 0).unwrap_or(s("format=rgba")),
+    ]);
+    a.extend(pam_out());
+    decode_all(a)?
+        .pop()
+        .ok_or_else(|| MediaError::Ffmpeg(format!("no video frame at {time:.3}s")))
+}
+
+/// The keyframe at or before `time`: much faster than [`extract_frame`], for coarse scrubbing.
+pub fn extract_keyframe(path: &Path, time: f64, max_width: u32) -> Result<RgbaImage, MediaError> {
+    match decode_all(single_frame_args(path, time.max(0.0), max_width, true))?.pop() {
+        Some(f) => Ok(f),
+        None => extract_frame(path, time, max_width),
+    }
+}
+
+/// `count` evenly spaced thumbnails (at the middle of each slot) for the timeline filmstrip,
+/// each `height` pixels tall. Seeks run in parallel processes.
+pub fn thumbnails(path: &Path, count: usize, height: u32) -> Result<Vec<RgbaImage>, MediaError> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let info = probe(path)?;
+    let times: Vec<f64> = (0..count)
+        .map(|i| info.duration * (i as f64 + 0.5) / count as f64)
+        .collect();
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(2, 8)
+        .min(count);
+    let height = if height == 0 { info.height } else { height };
+    let flags = if height < info.height {
+        "area"
+    } else {
+        "bicubic"
+    };
+    let filter = format!("scale=-2:{height}:flags={flags},format=rgba");
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut results: Vec<Option<Result<RgbaImage, MediaError>>> =
+        (0..count).map(|_| None).collect();
+    let slots = std::sync::Mutex::new(&mut results);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= count {
+                        break;
+                    }
+                    let mut a = vec![s("-threads"), s("2")];
+                    a.extend(input_args(path, times[i]));
+                    a.extend([s("-frames:v"), s("1"), s("-vf"), filter.clone()]);
+                    a.extend(pam_out());
+                    let r = decode_all(a).and_then(|mut f| {
+                        f.pop().ok_or_else(|| {
+                            MediaError::Ffmpeg(format!("no frame at {:.3}s", times[i]))
+                        })
+                    });
+                    slots.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(r);
+                }
+            });
+        }
+    });
+    // A slot past the end of a variable-length stream may come back empty; reuse its neighbour.
+    let mut out: Vec<RgbaImage> = Vec::with_capacity(count);
+    let mut first_err = None;
+    for r in results.into_iter().flatten() {
+        match r {
+            Ok(img) => out.push(img),
+            Err(e) => match out.last() {
+                Some(prev) => out.push(prev.clone()),
+                None => {
+                    first_err.get_or_insert(e);
+                }
+            },
+        }
+    }
+    if out.is_empty() {
+        return Err(first_err.unwrap_or(MediaError::Ffmpeg("no thumbnails".into())));
+    }
+    while out.len() < count {
+        out.insert(0, out[0].clone());
+    }
+    Ok(out)
+}
+
+/// Options for [`FrameReader`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameReaderOptions {
+    /// Source time of the first frame, in seconds.
+    pub start: f64,
+    /// Stop at this source time (exclusive); `None` reads to the end.
+    pub end: Option<f64>,
+    /// Output frame rate; frames are resampled (duplicated/dropped) to this rate.
+    pub fps: f64,
+    /// Fit frames into this box (0 = unbounded); never upscales.
+    pub max_width: u32,
+    pub max_height: u32,
+}
+
+impl Default for FrameReaderOptions {
+    fn default() -> Self {
+        Self {
+            start: 0.0,
+            end: None,
+            fps: 30.0,
+            max_width: 0,
+            max_height: 0,
+        }
+    }
+}
+
+/// Streams decoded RGBA frames from a running ffmpeg, starting at `start`, at a fixed rate.
+/// Memory stays bounded: ffmpeg blocks on the pipe until the next frame is read.
+/// Dropping the reader stops ffmpeg.
+pub struct FrameReader {
+    process: Option<FfmpegProcess>,
+    stdout: BufReader<ChildStdout>,
+    start: f64,
+    fps: f64,
+    index: u64,
+    error: Option<MediaError>,
+}
+
+impl FrameReader {
+    pub fn open(path: &Path, options: &FrameReaderOptions) -> Result<FrameReader, MediaError> {
+        if !path.is_file() {
+            return Err(MediaError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{} not found", path.display()),
+            )));
+        }
+        let fps = if options.fps > 0.0 { options.fps } else { 30.0 };
+        let start = options.start.max(0.0);
+        let mut a = input_args(path, start);
+        if let Some(end) = options.end {
+            a.extend([s("-t"), format!("{:.6}", (end - start).max(0.0))]);
+        }
+        let mut vf = format!("fps={fps}");
+        vf.push(',');
+        vf.push_str(&fit_filter(options.max_width, options.max_height).unwrap_or(s("format=rgba")));
+        a.extend([s("-vf"), vf]);
+        a.extend(pam_out());
+        let mut process = FfmpegProcess::spawn_with(
+            &a,
+            SpawnOptions {
+                pipe_stdin: false,
+                pipe_stdout: true,
+            },
+        )?;
+        let stdout = BufReader::with_capacity(1 << 20, process.take_stdout().expect("stdout"));
+        Ok(FrameReader {
+            process: Some(process),
+            stdout,
+            start,
+            fps,
+            index: 0,
+            error: None,
+        })
+    }
+
+    /// Source timestamp of the next frame.
+    pub fn next_timestamp(&self) -> f64 {
+        self.start + self.index as f64 / self.fps
+    }
+
+    /// The error that ended iteration early, if any.
+    pub fn error(&self) -> Option<&MediaError> {
+        self.error.as_ref()
+    }
+
+    /// Stops decoding now.
+    pub fn stop(&mut self) {
+        if let Some(mut p) = self.process.take() {
+            p.kill();
+        }
+    }
+
+    fn finish(&mut self) {
+        if let Some(mut p) = self.process.take()
+            && let Err(e) = p.finish()
+        {
+            self.error.get_or_insert(e);
+        }
+    }
+}
+
+impl Iterator for FrameReader {
+    type Item = (f64, RgbaImage);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.process.as_ref()?;
+        match read_pam(&mut self.stdout) {
+            Ok(Some(img)) => {
+                let t = self.next_timestamp();
+                self.index += 1;
+                Some((t, img))
+            }
+            Ok(None) => {
+                self.finish();
+                None
+            }
+            Err(e) => {
+                self.error = Some(e);
+                self.stop();
+                None
+            }
+        }
+    }
+}
+
+impl Drop for FrameReader {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Streams decoded audio as interleaved `f32` PCM, for playback alongside a [`FrameReader`].
+pub struct AudioReader {
+    process: FfmpegProcess,
+    stdout: BufReader<ChildStdout>,
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+impl AudioReader {
+    /// `end` limits decoding to that source time.
+    pub fn open(
+        path: &Path,
+        start: f64,
+        end: Option<f64>,
+        sample_rate: u32,
+        channels: u16,
+    ) -> Result<AudioReader, MediaError> {
+        let mut a = input_args(path, start.max(0.0));
+        if let Some(end) = end {
+            a.extend([s("-t"), format!("{:.6}", (end - start.max(0.0)).max(0.0))]);
+        }
+        a.extend([
+            s("-vn"),
+            s("-sn"),
+            s("-dn"),
+            s("-ac"),
+            s(channels),
+            s("-ar"),
+            s(sample_rate),
+            s("-f"),
+            s("f32le"),
+            s("pipe:1"),
+        ]);
+        let mut process = FfmpegProcess::spawn_with(
+            &a,
+            SpawnOptions {
+                pipe_stdin: false,
+                pipe_stdout: true,
+            },
+        )?;
+        let stdout = BufReader::with_capacity(1 << 16, process.take_stdout().expect("stdout"));
+        Ok(AudioReader {
+            process,
+            stdout,
+            sample_rate,
+            channels,
+        })
+    }
+
+    /// Fills `out` with samples; returns how many were written (0 = end of stream).
+    pub fn read(&mut self, out: &mut [f32]) -> Result<usize, MediaError> {
+        let mut bytes = vec![0u8; out.len() * 4];
+        let mut filled = 0;
+        while filled < bytes.len() {
+            let n = self.stdout.read(&mut bytes[filled..])?;
+            if n == 0 {
+                break;
+            }
+            filled += n;
+        }
+        let samples = filled / 4;
+        for (o, c) in out.iter_mut().zip(bytes[..samples * 4].as_chunks::<4>().0) {
+            *o = f32::from_le_bytes(*c);
+        }
+        if samples == 0 {
+            self.process.finish()?;
+        }
+        Ok(samples)
+    }
+}
+
+impl Drop for AudioReader {
+    fn drop(&mut self) {
+        self.process.kill();
+    }
+}
