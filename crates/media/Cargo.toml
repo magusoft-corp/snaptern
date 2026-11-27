@@ -1,0 +1,11 @@
+[package]
+name = "snaptern-media"
+description = "FFmpeg-based video probing, trimming, markup burn-in and export for Snaptern"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+snaptern-core.workspace = true
+image.workspace = true
+thiserror.workspace = true

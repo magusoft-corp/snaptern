@@ -1,0 +1,10 @@
+[package]
+name = "snaptern-render"
+description = "CPU vector renderer for Snaptern annotations, effects and backdrops"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+snaptern-core.workspace = true
+image.workspace = true

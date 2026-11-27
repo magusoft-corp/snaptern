@@ -1,0 +1,6 @@
+/target
+/dist
+*.snaptern.tmp
+/models/*.onnx
+/third_party/ffmpeg
+/screenshots/tmp

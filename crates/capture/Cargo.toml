@@ -1,0 +1,12 @@
+[package]
+name = "snaptern-capture"
+description = "Native screenshots and screen recording for Snaptern"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+snaptern-core.workspace = true
+snaptern-media.workspace = true
+image.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,89 @@
+# AGENTS.md — Snaptern
+
+Snaptern is a GPLv3, fully offline screenshot and screen-recording tool with a built-in image and video editor.
+It runs on macOS, Windows and Linux (x64 and ARM64) and looks like a native macOS app on every platform.
+The product spec (features and stack) is in `prompt.txt`.
+
+## Workspace layout and boundaries
+
+| Crate | Path | Purpose | May depend on |
+|---|---|---|---|
+| `snaptern-core` | `crates/core` | Document model, annotations, undo/redo, `.snaptern` project files, settings, filename templates, video model | nothing in-workspace |
+| `snaptern-render` | `crates/render` | CPU vector rendering of annotations, effects (blur, pixelate, spotlight, magnifier), backdrops, text | core |
+| `snaptern-ml` | `crates/ml` | OCR (PaddleOCR PP-OCRv5 via ONNX Runtime), QR decoding, sensitive-text detection, background removal | core |
+| `snaptern-media` | `crates/media` | FFmpeg subprocess: probe, frames, thumbnails, trim/cut, markup burn-in, MP4/WebM/GIF export | core |
+| `snaptern-capture` | `crates/capture` | Displays, windows, screenshots, scrolling-capture stitching, screen recording | core, media |
+| `snaptern` (app) | `crates/app` | Slint UI, windows, capture flows, hotkeys, tray, clipboard | all |
+
+`render`, `ml` and `media` never depend on each other or on Slint.
+Everything below `app` must be testable without a window or GPU.
+
+Each library's `src/lib.rs` starts with a **CONTRACT** section: those public signatures are what the app codes against.
+Keep them stable; you may add functions and fields, but do not remove or rename without updating every caller.
+
+## Key decisions (v1)
+
+- **Canvas on CPU.** Annotations are rasterized by `snaptern-render` (vello_cpu / own code) into RGBA buffers shown as `slint::Image`.
+  Slint's wgpu interop is unstable and pinned to exact wgpu versions; CPU rendering also gives deterministic reference-image tests in CI.
+  The editor keeps the scaled base image cached and only re-renders annotations.
+- **FFmpeg as a bundled CLI binary** (not `ffmpeg-next`), located next to the executable, via `SNAPTERN_FFMPEG`, or on `PATH`.
+  Avoids cross-compiling FFmpeg for six targets. GIFs use `palettegen`/`paletteuse` (no AGPL gifski).
+  Recording writes fragmented MP4 (`-movflags +frag_keyframe+empty_moov`) and stops by sending `q` on stdin.
+- **Capture:** `xcap` for displays/windows/screenshots; recording via FFmpeg grabbers (`x11grab`, `avfoundation`, `ddagrab`); on Wayland the xdg-desktop-portal ScreenCast + PipeWire frames piped to ffmpeg as rawvideo.
+  The region overlay is an opaque fullscreen window showing the frozen screenshot (works on Wayland too).
+- **ML:** `ort` with `load-dynamic`; `libonnxruntime` ships next to the binary (`ORT_DYLIB_PATH` is set at startup). Models load lazily and are released after idle.
+  Lite bundle: PP-OCRv5 mobile detection + English and Latin recognition + U²-Netp. Extra models can be dropped into `<data_dir>/models`.
+- **Packaging:** hand-written GitHub Actions on native runners (no cross-compiling): `.dmg` (macOS arm64/x64), MSI + portable zip (Windows x64/arm64), AppImage + tar.gz (Linux x64/aarch64).
+- **Slint:** `~1.19`, Cupertino style set in `build.rs`, winit backend with femtovg (GL) renderer, software renderer as fallback and for headless screenshots.
+
+## Pinned versions and API notes
+
+- Rust stable (edition 2024). `slint = "~1.19"`, `image = "0.25"`, `ort = "=2.0.0-rc.15"`, `xcap = "0.9"`.
+- Slint 1.19: properties are `in`/`out`/`in-out`; use `export component X inherits Window`; images from Rust via `slint::Image::from_rgba8(SharedPixelBuffer)`.
+  `Window` has no `color` property — use `background`. Built-in widgets come from `std-widgets.slint` (Button, Slider, Switch, CheckBox, ComboBox, LineEdit, SpinBox, ScrollView, ListView, TabWidget…).
+  Pointer events: `TouchArea { pointer-event(ev) => {...}; moved => {...} }` with `self.mouse-x/y`; keyboard via `FocusScope { key-pressed(ev) => { ... accept } }`.
+  Read the real API in `~/.cargo/registry/src/*/slint-1.19*/` and `i-slint-*` crates when unsure — your training data lags.
+- Design system: **always** use `crates/app/ui/theme.slint` (`Theme` tokens, `ToolButton`, `PillButton`, `Segmented`, `ColorSwatch`, `GroupBox`, `FormRow`, `HudPanel`, `Toast`).
+  Icons: Lucide SVGs in `crates/app/ui/icons/` (stroke icons, colorize with `Theme.text`). Add more from `https://unpkg.com/lucide-static@0.460.0/icons/<name>.svg`.
+- macOS conventions everywhere: unified toolbar, inspector on the right, sheets for dialogs, `Cmd` shortcuts mapped to `Ctrl` on Windows/Linux (`CmdOrCtrl`).
+
+## UI ownership (avoid editing files you don't own)
+
+| Area | Files |
+|---|---|
+| Lead | `app.rs`, `main.rs`, `cli.rs`, `imaging.rs`, `shots.rs`, `ui/app.slint`, `ui/theme.slint` (others may *add* components at the end of theme.slint) |
+| Editor | `editor.rs`, `ui/editor.slint` (+ any `ui/editor-*.slint`) |
+| Capture UX | `overlay.rs`, `pin.rs`, `recording.rs`, `capture_flow.rs`, `clipboard.rs`, `hotkeys.rs`, `tray.rs`, `ui/overlay.slint`, `ui/pin.slint`, `ui/recording.slint` |
+| Home/Settings/Video | `home.rs`, `settings_window.rs`, `video.rs`, `ui/home.slint`, `ui/settings.slint`, `ui/video.slint` |
+
+Window controllers expose plain functions (`open`, `open_image`, `pin_image`…) taking `&Rc<App>`.
+Windows are kept alive by the owning module (e.g. a `thread_local!` registry), not by `App`.
+
+## Build, test, memory
+
+```bash
+export CARGO_BUILD_JOBS=6          # this machine is shared by many agents — never more than 6
+cargo test -p snaptern-core        # fast, pure
+cargo test -p snaptern-render      # reference images in crates/render/tests/reference/
+UPDATE_REFERENCE=1 cargo test -p snaptern-render   # regenerate reference images, then inspect them
+cargo run -p snaptern -- area      # run the app
+cargo run -p snaptern -- --screenshots docs/screenshots   # headless PNG of every screen
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all
+```
+
+- Use your own `CARGO_TARGET_DIR` when told to, so parallel agents don't block each other.
+- Never run more than one cargo build at a time per agent. Don't use `--release` locally unless needed.
+- Commit only the paths you own: `git add <your paths> && git commit -m "feat(render): ..."` (conventional commits). Never `git add -A`, never force-push, never rewrite history.
+
+## Performance budgets (CI fails on regressions)
+
+| Metric | Target |
+|---|---|
+| Cold start to usable window | < 200 ms |
+| Idle memory, no file open | 30–60 MB |
+| Annotation redraw while dragging | < 8 ms per frame |
+| Screenshot from shortcut to editor | < 150 ms |
+| OCR on a 1080p screenshot | < 1 s on a 2022 laptop CPU |
+
+Rules: load models, FFmpeg and fonts lazily; never decode a whole video into memory; release ML models when idle; keep one full-resolution copy of each image and store edits as layers.

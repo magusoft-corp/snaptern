@@ -1,0 +1,89 @@
+//! Process-wide state shared by every window. Single-threaded (lives on the UI thread).
+
+use crate::cli::Command;
+use snaptern_core::settings::Settings;
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+pub struct App {
+    pub settings: RefCell<Settings>,
+    /// Most recent captures/files first (paths on disk).
+    pub recent: RefCell<Vec<PathBuf>>,
+}
+
+impl App {
+    pub fn new() -> Rc<Self> {
+        Rc::new(Self {
+            settings: RefCell::new(Settings::load()),
+            recent: RefCell::new(load_recent()),
+        })
+    }
+
+    pub fn save_settings(&self) {
+        if let Err(e) = self.settings.borrow().save() {
+            log::warn!("saving settings failed: {e}");
+        }
+    }
+
+    pub fn add_recent(&self, path: PathBuf) {
+        let mut recent = self.recent.borrow_mut();
+        recent.retain(|p| p != &path);
+        recent.insert(0, path);
+        recent.truncate(24);
+        let list: Vec<String> = recent.iter().map(|p| p.display().to_string()).collect();
+        let file = snaptern_core::settings::data_dir().join("recent.txt");
+        let _ = std::fs::create_dir_all(file.parent().unwrap());
+        let _ = std::fs::write(file, list.join("\n"));
+    }
+
+    /// Runs the initial command, then the event loop until the user quits.
+    pub fn run(self: &Rc<Self>, command: Command) -> anyhow::Result<()> {
+        crate::hotkeys::install(self);
+        crate::tray::install(self);
+        self.dispatch(command);
+        slint::run_event_loop_until_quit()?;
+        Ok(())
+    }
+
+    /// Executes a command from the CLI, tray, hotkey or a second instance.
+    pub fn dispatch(self: &Rc<Self>, command: Command) {
+        match command {
+            Command::Home => crate::home::open(self),
+            Command::Capture(mode, delay) => crate::capture_flow::start(self, mode, delay),
+            Command::Record => crate::capture_flow::start_recording(self),
+            Command::Open(path) => self.open_path(&path),
+            Command::Settings => crate::settings_window::open(self),
+            Command::Screenshots(_) => {}
+        }
+    }
+
+    /// Opens an image, `.snaptern` project or video in the matching editor.
+    pub fn open_path(self: &Rc<Self>, path: &std::path::Path) {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match ext.as_str() {
+            "mp4" | "mov" | "webm" | "mkv" | "m4v" | "gif" if ext != "gif" || is_animated(path) => {
+                crate::video::open(self, path)
+            }
+            _ => crate::editor::open_file(self, path),
+        }
+    }
+}
+
+fn is_animated(_path: &std::path::Path) -> bool {
+    false
+}
+
+fn load_recent() -> Vec<PathBuf> {
+    let file = snaptern_core::settings::data_dir().join("recent.txt");
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+        .collect()
+}

@@ -1,0 +1,11 @@
+[package]
+name = "snaptern-ml"
+description = "Offline OCR, QR decoding and background removal for Snaptern"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+snaptern-core.workspace = true
+image.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "snaptern-core"
+description = "Document model, undo/redo, project files and settings for Snaptern"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+thiserror.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "6"
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"

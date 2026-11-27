@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/magusoft-corp/snaptern"
+rust-version = "1.88"
+
+[workspace.dependencies]
+snaptern-core = { path = "crates/core" }
+snaptern-render = { path = "crates/render" }
+snaptern-ml = { path = "crates/ml" }
+snaptern-media = { path = "crates/media" }
+snaptern-capture = { path = "crates/capture" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff", "gif"] }
+thiserror = "2"
+anyhow = "1"
+log = "0.4"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "abort"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2

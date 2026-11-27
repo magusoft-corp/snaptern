@@ -1,0 +1,25 @@
+[package]
+name = "snaptern"
+description = "Fast screenshot and screen recording tool with a built-in editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+default-run = "snaptern"
+
+[[bin]]
+name = "snaptern"
+path = "src/main.rs"
+
+[dependencies]
+snaptern-core.workspace = true
+snaptern-render.workspace = true
+snaptern-ml.workspace = true
+snaptern-media.workspace = true
+snaptern-capture.workspace = true
+image.workspace = true
+anyhow.workspace = true
+log.workspace = true
+slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software", "accessibility"] }
+
+[build-dependencies]
+slint-build = "~1.19"
