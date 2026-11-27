@@ -293,7 +293,7 @@ export component VideoWindow inherits Window {
                     width: self.min-width;
                     icon: @image-url("icons/upload.svg");
                     text: "Export";
-                    primary: true;
+                    primary: root.ready;
                     enabled: root.ready;
                     clicked => {
                         root.export-open = true;

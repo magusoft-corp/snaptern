@@ -488,7 +488,14 @@ fn close(app: &Rc<App>) {
     // Flush a pending debounced save, then free the window after this event.
     app.save_settings();
     slint::Timer::single_shot(Duration::ZERO, || {
-        SETTINGS.with(|s| s.borrow_mut().take());
+        let hidden = SETTINGS.with(|s| {
+            s.borrow()
+                .as_ref()
+                .is_some_and(|ui| !ui.window.window().is_visible())
+        });
+        if hidden {
+            SETTINGS.with(|s| s.borrow_mut().take());
+        }
     });
 }
 

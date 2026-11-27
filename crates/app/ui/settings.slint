@@ -31,6 +31,7 @@ component RowSeparator inherits Rectangle {
 }
 
 component SwitchRow inherits FormRow {
+    min-height: self.detail != "" ? 46px : 36px;
     in-out property <bool> checked;
     in property <bool> enabled: true;
     callback toggled(checked: bool);
@@ -46,6 +47,7 @@ component SwitchRow inherits FormRow {
 }
 
 component SegmentedRow inherits FormRow {
+    min-height: self.detail != "" ? 46px : 36px;
     in property <[string]> items;
     in-out property <int> current;
     in property <length> control-width: 220px;
@@ -663,7 +665,7 @@ export component SettingsWindow inherits Window {
                     GroupBox {
                         SegmentedRow {
                             label: "Default delay";
-                            detail: "Time to arrange the screen before a capture starts.";
+                            detail: "Time to get the screen ready.";
                             items: ["Off", "3 s", "5 s", "10 s"];
                             current <=> root.delay-index;
                             changed(i) => { root.set-int("delay-index", i); }
@@ -700,9 +702,9 @@ export component SettingsWindow inherits Window {
                         title: "Measurements";
                         SegmentedRow {
                             label: "Show sizes in";
-                            detail: "Used by the area selection, the ruler and the size shown in the editor.";
-                            control-width: 240px;
-                            items: ["Points (logical)", "Pixels (physical)"];
+                            detail: "Points are logical, pixels are physical.";
+                            control-width: 160px;
+                            items: ["Points", "Pixels"];
                             current <=> root.pixel-mode;
                             changed(i) => { root.set-int("pixel-mode", i); }
                         }

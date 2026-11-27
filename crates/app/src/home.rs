@@ -6,7 +6,7 @@ use crate::{HomeRecent, HomeWindow};
 use image::RgbaImage;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,6 +24,7 @@ struct Home {
 
 thread_local! {
     static HOME: RefCell<Option<Rc<Home>>> = const { RefCell::new(None) };
+    static DELAY_INDEX: Cell<Option<i32>> = const { Cell::new(None) };
 }
 
 /// Bumped on every refresh so that older thumbnail workers stop early.
@@ -84,9 +85,12 @@ fn new_window(app: &Rc<App>) -> Rc<Home> {
     window.set_recents(ModelRc::from(recents.clone()));
     window.set_shortcuts(ModelRc::from(shortcut_hints(app).as_slice()));
     window.set_reveal_label(reveal_label().into());
-    let delay = app.settings.borrow().delay_seconds;
-    let delay_index = DELAYS.iter().position(|d| *d >= delay).unwrap_or(3);
-    window.set_delay_index(delay_index as i32);
+    // The delay picked earlier in this session wins over the default from Settings.
+    let delay_index = DELAY_INDEX.with(|d| d.get()).unwrap_or_else(|| {
+        let delay = app.settings.borrow().delay_seconds;
+        DELAYS.iter().position(|d| *d >= delay).unwrap_or(3) as i32
+    });
+    window.set_delay_index(delay_index);
     Rc::new(Home {
         window,
         recents,
@@ -115,8 +119,11 @@ fn create(app: &Rc<App>) -> Rc<Home> {
                 "color" => Some(CaptureMode::ColorPicker),
                 _ => return,
             };
-            // Get the launcher off screen before the screen is frozen.
+            // Get the launcher off screen before the screen is frozen, and free it: the
+            // app may now sit in the tray for hours.
+            DELAY_INDEX.with(|d| d.set(Some(window.get_delay_index())));
             let _ = window.hide();
+            release_later();
             let app = app.clone();
             slint::Timer::single_shot(Duration::from_millis(180), move || match mode {
                 Some(mode) => crate::capture_flow::start(&app, mode, delay),
@@ -204,11 +211,19 @@ fn create(app: &Rc<App>) -> Rc<Home> {
     home
 }
 
-/// Frees the window (and its thumbnails) once the current event has been handled.
+/// Frees the window (and its thumbnails) once the current event has been handled, unless
+/// it was shown again in the meantime.
 fn release_later() {
     slint::Timer::single_shot(Duration::ZERO, || {
-        GENERATION.fetch_add(1, Ordering::Relaxed);
-        HOME.with(|h| h.borrow_mut().take());
+        let hidden = HOME.with(|h| {
+            h.borrow()
+                .as_ref()
+                .is_some_and(|home| !home.window.window().is_visible())
+        });
+        if hidden {
+            GENERATION.fetch_add(1, Ordering::Relaxed);
+            HOME.with(|h| h.borrow_mut().take());
+        }
     });
 }
 
@@ -531,7 +546,9 @@ fn remove_recent(app: &Rc<App>, path: &Path) {
 /// Demo states for `--screenshots` (see shots.rs).
 pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     let home = new_window(app);
-    let demo: [(&str, &str, (u32, u32), bool, [usize; 3]); 6] = [
+    // (name, time, size, is video, wallpaper channel order)
+    type Demo = (&'static str, &'static str, (u32, u32), bool, [usize; 3]);
+    let demo: [Demo; 6] = [
         (
             "Snaptern 2026-11-27 at 09.41.12.png",
             "Just now",

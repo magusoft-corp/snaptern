@@ -164,6 +164,8 @@ export component Timeline inherits Rectangle {
     property <length> lane-gap: 4px;
     // 0 = idle, 1 = trim start, 2 = trim end, 3 = scrubbing
     property <int> drag-mode;
+    // Nothing to trim while the video is loading or couldn't be opened.
+    property <bool> live: enabled && duration > 0;
     // Shortest clip the trim handles allow, in seconds.
     property <float> min-length: min(0.2, duration);
 
@@ -232,6 +234,7 @@ export component Timeline inherits Rectangle {
         width: max(0px, root.tx(root.trim-start) - root.track-x);
         height: root.strip-h;
         background: #000000a6;
+        visible: root.live;
     }
 
     Rectangle {
@@ -240,6 +243,7 @@ export component Timeline inherits Rectangle {
         width: max(0px, root.track-x + root.track-w - self.x);
         height: root.strip-h;
         background: #000000a6;
+        visible: root.live;
     }
 
     // Selection made with I / O
@@ -268,6 +272,7 @@ export component Timeline inherits Rectangle {
         width: max(0px, root.tx(root.trim-end) - self.x);
         height: 3px;
         background: Theme.yellow;
+        visible: root.live;
     }
 
     Rectangle {
@@ -276,9 +281,11 @@ export component Timeline inherits Rectangle {
         width: max(0px, root.tx(root.trim-end) - self.x);
         height: 3px;
         background: Theme.yellow;
+        visible: root.live;
     }
 
     TrimHandle {
+        visible: root.live;
         left: true;
         x: root.tx(root.trim-start) - self.width;
         y: root.strip-y - 3px;
@@ -286,6 +293,7 @@ export component Timeline inherits Rectangle {
     }
 
     TrimHandle {
+        visible: root.live;
         left: false;
         x: root.tx(root.trim-end);
         y: root.strip-y - 3px;
@@ -297,7 +305,7 @@ export component Timeline inherits Rectangle {
     TouchArea {
         y: 0;
         height: root.strip-y + root.strip-h + 5px;
-        enabled: root.enabled;
+        enabled: root.live;
         mouse-cursor: self.mouse-y >= root.strip-y - 3px && (root.near(self.mouse-x, root.tx(root.trim-start) - 7px) || root.near(self.mouse-x, root.tx(root.trim-end) + 7px)) ? ew-resize : default;
         pointer-event(event) => {
             if (event.button == PointerEventButton.left) {
@@ -383,7 +391,7 @@ export component Timeline inherits Rectangle {
         background: Theme.dark ? #ffffff0a : #0000000a;
     }
 
-    if root.markups.length == 0 && root.enabled: Text {
+    if root.markups.length == 0 && root.live: Text {
         x: root.track-x + 8px;
         y: root.lanes-y;
         height: root.lane-h;
@@ -406,7 +414,7 @@ export component Timeline inherits Rectangle {
     }
 
     // Playhead
-    if root.enabled: Rectangle {
+    if root.live: Rectangle {
         x: root.tx(root.position) - 1px;
         y: root.ruler-y + 6px;
         width: 2px;

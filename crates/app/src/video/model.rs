@@ -250,7 +250,9 @@ pub fn blend_over(frame: &mut RgbaImage, overlay: &RgbaImage) {
     if frame.dimensions() != overlay.dimensions() {
         return;
     }
-    for (dst, src) in frame.chunks_exact_mut(4).zip(overlay.chunks_exact(4)) {
+    let (dst, _) = frame.as_chunks_mut::<4>();
+    let (src, _) = overlay.as_chunks::<4>();
+    for (dst, src) in dst.iter_mut().zip(src) {
         let a = u32::from(src[3]);
         if a == 0 {
             continue;
