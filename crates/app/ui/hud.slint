@@ -1,0 +1,249 @@
+// Small floating capture HUDs: countdown, toast confirmation, scrolling-capture bar.
+// Owner: capture-ux agent. All are transparent borderless always-on-top windows; the
+// `backdrop` image is only set by the headless screenshot harness.
+
+import { Theme, PillButton, ToolButton, HudPanel, VSeparator } from "theme.slint";
+
+export component CountdownWindow inherits Window {
+    title: "Snaptern Countdown";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    default-font-family: Theme.font-family;
+    preferred-width: 220px;
+    preferred-height: 220px;
+    forward-focus: keys;
+
+    in property <int> seconds: 3;
+    in property <int> total: 3;
+    in property <image> backdrop;
+    callback cancel();
+
+    Image {
+        source: backdrop;
+        width: 100%;
+        height: 100%;
+        image-fit: cover;
+    }
+
+    badge := Rectangle {
+        width: 168px;
+        height: 168px;
+        border-radius: 38px;
+        background: #1c1c1ee0;
+        border-width: 0.5px;
+        border-color: #ffffff26;
+        drop-shadow-blur: 28px;
+        drop-shadow-color: #00000066;
+        drop-shadow-offset-y: 10px;
+
+        // Progress dots: one per second, filled while remaining.
+        HorizontalLayout {
+            y: 22px;
+            height: 6px;
+            alignment: center;
+            spacing: 5px;
+            for i in min(total, 10): Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: i < seconds ? #ffffff : #ffffff40;
+            }
+        }
+        Text {
+            text: seconds;
+            color: #ffffff;
+            font-size: 84px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Text {
+            y: parent.height - 32px;
+            text: "Esc to cancel";
+            color: #ffffff80;
+            font-size: 11px;
+            horizontal-alignment: center;
+        }
+    }
+
+    TouchArea {
+        clicked => {
+            root.cancel();
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(ev) => {
+            if ev.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+export component ToastWindow inherits Window {
+    title: "Snaptern";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    default-font-family: Theme.font-family;
+    // Fixed render size for the screenshot harness (0 = fit the content).
+    in property <length> stage-width;
+    in property <length> stage-height;
+    width: stage-width > 0 ? stage-width : max(160px, pill.width + 24px);
+    height: stage-height > 0 ? stage-height : 64px;
+
+    in property <string> text;
+    in property <image> glyph: @image-url("icons/check.svg");
+    in property <color> swatch: transparent;
+    in property <bool> shown: true;
+    in property <image> backdrop;
+
+    Image {
+        source: backdrop;
+        width: 100%;
+        height: 100%;
+        image-fit: cover;
+    }
+
+    pill := Rectangle {
+        width: row.preferred-width;
+        height: 40px;
+        border-radius: 20px;
+        background: #1c1c1ee6;
+        border-width: 0.5px;
+        border-color: #ffffff26;
+        drop-shadow-blur: 16px;
+        drop-shadow-color: #00000059;
+        drop-shadow-offset-y: 4px;
+        opacity: shown ? 1 : 0;
+        animate opacity { duration: 180ms; }
+
+        row := HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 18px;
+            spacing: 9px;
+            alignment: center;
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 11px;
+                background: swatch.alpha > 0 ? swatch : Theme.green;
+                border-width: swatch.alpha > 0 ? 1px : 0px;
+                border-color: #ffffff59;
+                if swatch.alpha == 0: Image {
+                    source: glyph;
+                    width: 13px;
+                    height: 13px;
+                    colorize: #ffffff;
+                }
+            }
+            Text {
+                text: root.text;
+                color: #ffffff;
+                font-size: 13px;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+export component ScrollingHud inherits Window {
+    title: "Snaptern Scrolling Capture";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    default-font-family: Theme.font-family;
+    // Fixed render size for the screenshot harness (0 = fit the content).
+    in property <length> stage-width;
+    in property <length> stage-height;
+    width: stage-width > 0 ? stage-width : panel.width + 32px;
+    height: stage-height > 0 ? stage-height : 76px;
+    forward-focus: keys;
+
+    in property <int> frames;
+    in property <int> height-px;
+    in property <image> backdrop;
+    callback done();
+    callback cancel();
+
+    Image {
+        source: backdrop;
+        width: 100%;
+        height: 100%;
+        image-fit: cover;
+    }
+
+    panel := HudPanel {
+        width: row.preferred-width;
+        height: 46px;
+        row := HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 7px;
+            spacing: 10px;
+            alignment: center;
+            Rectangle {
+                width: 10px;
+                height: 10px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 5px;
+                background: Theme.accent;
+            }
+            VerticalLayout {
+                alignment: center;
+                Text {
+                    text: "Scroll the content slowly…";
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: frames == 0 ? "Waiting for the first frame" : frames + (frames == 1 ? " frame" : " frames") + (height-px > 0 ? "  ·  " + height-px + " px tall" : "");
+                    color: Theme.text-secondary;
+                    font-size: 11px;
+                }
+            }
+            VSeparator {
+                y: (parent.height - self.height) / 2;
+            }
+            ToolButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("icons/x.svg");
+                tooltip: "Cancel";
+                clicked => {
+                    root.cancel();
+                }
+            }
+            PillButton {
+                y: (parent.height - self.height) / 2;
+                primary: true;
+                icon: @image-url("icons/check.svg");
+                text: "Done";
+                clicked => {
+                    root.done();
+                }
+            }
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(ev) => {
+            if ev.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            if ev.text == Key.Return {
+                root.done();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}

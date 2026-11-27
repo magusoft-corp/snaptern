@@ -1,0 +1,122 @@
+// Explains a missing screen-capture permission. Owner: capture-ux agent.
+
+import { Theme, PillButton } from "theme.slint";
+
+export component PermissionWindow inherits Window {
+    title: "Screen Recording Permission";
+    background: Theme.window-bg;
+    default-font-family: Theme.font-family;
+    preferred-width: 460px;
+    min-width: 420px;
+
+    in property <string> heading: "Snaptern needs permission to capture your screen";
+    in property <string> body;
+    in property <[string]> steps;
+    in property <string> primary-text: "Open System Settings";
+    in property <bool> can-open-settings: true;
+    callback open-settings();
+    callback retry();
+    callback dismiss();
+
+    VerticalLayout {
+        padding: 28px;
+        padding-bottom: 20px;
+        spacing: 14px;
+
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            Rectangle {
+                width: 56px;
+                height: 56px;
+                border-radius: 14px;
+                background: @linear-gradient(180deg, #ffb340 0%, #ff8a00 100%);
+                drop-shadow-blur: 8px;
+                drop-shadow-color: #ff950055;
+                drop-shadow-offset-y: 2px;
+                Image {
+                    source: @image-url("icons/shield-alert.svg");
+                    width: 30px;
+                    height: 30px;
+                    colorize: #ffffff;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                Text {
+                    text: heading;
+                    font-size: Theme.font-headline;
+                    font-weight: 700;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: body;
+                    font-size: Theme.font-body;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if steps.length > 0: Rectangle {
+            background: Theme.dark ? #ffffff0d : #ffffff;
+            border-radius: Theme.radius;
+            border-width: 0.5px;
+            border-color: Theme.separator;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 9px;
+                for step[i] in steps: HorizontalLayout {
+                    spacing: 10px;
+                    Rectangle {
+                        width: 20px;
+                        height: 20px;
+                        border-radius: 10px;
+                        background: Theme.accent;
+                        Text {
+                            text: i + 1;
+                            color: Theme.on-accent;
+                            font-size: 11px;
+                            font-weight: 700;
+                        }
+                    }
+                    Text {
+                        text: step;
+                        font-size: Theme.font-body;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            padding-top: 6px;
+            PillButton {
+                text: "Later";
+                clicked => {
+                    root.dismiss();
+                }
+            }
+            PillButton {
+                text: "Try Again";
+                clicked => {
+                    root.retry();
+                }
+            }
+            if can-open-settings: PillButton {
+                primary: true;
+                icon: @image-url("icons/external-link.svg");
+                text: primary-text;
+                clicked => {
+                    root.open-settings();
+                }
+            }
+        }
+    }
+}

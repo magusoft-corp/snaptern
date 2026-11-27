@@ -21,6 +21,14 @@ mod capture_flow;
 mod clipboard;
 mod hotkeys;
 mod tray;
+// Capture UX helpers (capture-ux agent).
+mod countdown;
+mod ipc;
+mod permission;
+mod scrolling;
+mod selection;
+mod toast;
+mod window_flags;
 
 // Headless rendering of every screen to PNG for docs (`--screenshots DIR`).
 mod shots;
@@ -33,9 +41,14 @@ fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("--startup-probe") {
         return probe::run(started);
     }
-    let command = cli::parse(std::env::args().skip(1))?;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = cli::parse(args.iter().cloned())?;
     if let cli::Command::Screenshots(dir) = &command {
         return shots::render_all(dir);
+    }
+    // Hand the command to an already running instance (instant hotkeys via `snaptern area`).
+    if ipc::forward(&args) {
+        return Ok(());
     }
     let app = app::App::new();
     app.run(command)

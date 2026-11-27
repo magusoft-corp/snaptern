@@ -1,24 +1,460 @@
-//! Capture flows: delay, area/screen/window/scroll, after-capture actions. Owner: capture-ux agent.
+//! Capture flows: delay, area/screen/window/scroll, after-capture actions, saving.
+//! Owner: capture-ux agent.
+//!
+//! CONTRACT used by other windows: `start`, `save_image`, `after_capture`,
+//! `start_recording`.
+
 use crate::app::App;
 use crate::cli::CaptureMode;
+use crate::overlay::Mode;
+use snaptern_capture::{CaptureError, DisplayInfo, RecordTarget};
+use snaptern_core::settings::{AfterCapture, ImageFormat, Settings};
+use snaptern_core::{Rect, template};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
+/// Starts a capture in `mode`, after `delay` seconds (0 = the delay from settings).
 pub fn start(app: &Rc<App>, mode: CaptureMode, delay: u32) {
-    let _ = (app, mode, delay);
+    if crate::overlay::is_open() || crate::countdown::is_running() {
+        return;
+    }
+    let delay = if delay > 0 {
+        delay
+    } else {
+        app.settings.borrow().delay_seconds
+    };
+    // The color picker and OCR are interactive; a countdown makes no sense there.
+    let delay = match mode {
+        CaptureMode::ColorPicker | CaptureMode::Ocr => 0,
+        _ => delay.min(10),
+    };
+    if delay == 0 {
+        begin(app, mode);
+    } else {
+        let app = app.clone();
+        crate::countdown::run(delay, move || begin(&app, mode));
+    }
 }
 
-/// Saves an image to the configured folder using the filename template, format and
-/// counter from settings; adds it to recents. Returns the written path.
-pub fn save_image(app: &Rc<App>, image: &image::RgbaImage) -> anyhow::Result<std::path::PathBuf> {
-    let _ = (app, image);
-    anyhow::bail!("not implemented")
+fn begin(app: &Rc<App>, mode: CaptureMode) {
+    match mode {
+        CaptureMode::Area => crate::overlay::open(app, Mode::Area),
+        CaptureMode::Window => crate::overlay::open(app, Mode::Window),
+        CaptureMode::Ocr => crate::overlay::open(app, Mode::Ocr),
+        CaptureMode::ColorPicker => crate::overlay::open(app, Mode::Color),
+        CaptureMode::Scrolling => crate::overlay::open(app, Mode::Scroll),
+        CaptureMode::Screen => capture_screen(app),
+        CaptureMode::RepeatArea => repeat_area(app),
+    }
+}
+
+/// Full-screen capture of the display under the cursor.
+fn capture_screen(app: &Rc<App>) {
+    let id = display_under_cursor().map(|d| d.id);
+    let result = match id {
+        Some(id) => snaptern_capture::capture_display(id),
+        None => snaptern_capture::capture_all_displays().and_then(|mut all| {
+            all.drain(..)
+                .find(|c| c.info.primary)
+                .ok_or_else(|| CaptureError::Other("no display".into()))
+        }),
+    };
+    match result {
+        Ok(c) => {
+            let scale = c.image.width() as f32 / c.info.width.max(1) as f32;
+            after_capture(app, c.image, scale);
+        }
+        Err(e) => handle_error(app, e),
+    }
+}
+
+/// Captures `settings.last_area` again without showing the overlay.
+fn repeat_area(app: &Rc<App>) {
+    let Some([x, y, w, h]) = app.settings.borrow().last_area else {
+        crate::overlay::open(app, Mode::Area);
+        return;
+    };
+    let captures = match snaptern_capture::capture_all_displays() {
+        Ok(c) => c,
+        Err(e) => return handle_error(app, e),
+    };
+    let area = Rect::new(x as f32, y as f32, w as f32, h as f32);
+    let found = captures.into_iter().find_map(|c| {
+        let i = &c.info;
+        let screen = Rect::new(i.x as f32, i.y as f32, i.width as f32, i.height as f32);
+        let local = area.intersect(&screen)?.translate(-screen.x, -screen.y);
+        let scale = c.image.width() as f32 / i.width.max(1) as f32;
+        let (px, py, pw, ph) =
+            crate::selection::to_physical(local, scale, c.image.width(), c.image.height())?;
+        Some((
+            image::imageops::crop_imm(&c.image, px, py, pw, ph).to_image(),
+            scale,
+        ))
+    });
+    match found {
+        Some((img, scale)) => after_capture(app, img, scale),
+        None => crate::overlay::open(app, Mode::Area),
+    }
+}
+
+/// Window capture after the overlay was hidden: waits for the compositor to remove the
+/// overlay, then asks the OS for the window's own pixels (with shadow if enabled).
+pub fn capture_window_after_overlay(
+    app: &Rc<App>,
+    id: u32,
+    fallback: Option<image::RgbaImage>,
+    scale: f32,
+) {
+    let app = app.clone();
+    slint::Timer::single_shot(Duration::from_millis(150), move || {
+        let shadow = app.settings.borrow().window_shadow;
+        match snaptern_capture::capture_window(id, shadow) {
+            Ok(img) => after_capture(&app, img, scale),
+            Err(CaptureError::PermissionDenied) => {
+                handle_error(&app, CaptureError::PermissionDenied)
+            }
+            Err(e) => {
+                log::warn!("window capture failed ({e}); using the frozen screen");
+                if let Some(img) = fallback {
+                    after_capture(&app, img, scale);
+                }
+            }
+        }
+    });
 }
 
 /// Applies the after-capture settings (auto copy, auto save, open editor / quick markup).
 pub fn after_capture(app: &Rc<App>, image: image::RgbaImage, scale_factor: f32) {
-    let _ = (app, image, scale_factor);
+    let (auto_copy, auto_save, action) = {
+        let s = app.settings.borrow();
+        (s.auto_copy, s.auto_save, s.after_capture)
+    };
+    let copy = auto_copy || action == AfterCapture::CopyOnly;
+    let save = auto_save || action == AfterCapture::SaveOnly;
+    if copy && let Err(e) = crate::clipboard::copy_image(&image) {
+        log::warn!("copy failed: {e}");
+    }
+    let saved = if save {
+        match save_image(app, &image) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                crate::toast::show(&format!("Saving failed: {e}"));
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    match action {
+        // Quick markup happens inside the overlay; captures that never showed the
+        // overlay (screen, window, repeat) open the editor instead.
+        AfterCapture::OpenEditor | AfterCapture::QuickMarkup => {
+            crate::editor::open_image(app, image, scale_factor)
+        }
+        AfterCapture::CopyOnly | AfterCapture::SaveOnly => {
+            crate::toast::show(&confirmation(copy, saved.as_deref()))
+        }
+    }
 }
 
+fn confirmation(copied: bool, saved: Option<&Path>) -> String {
+    let name = saved
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned());
+    match (copied, name) {
+        (true, Some(_)) => "Copied and saved".into(),
+        (false, Some(n)) => format!("Saved {n}"),
+        _ => "Copied to clipboard".into(),
+    }
+}
+
+/// HUD "Copy" action: copy (and auto-save when enabled), then confirm.
+pub fn copy_and_confirm(app: &Rc<App>, image: &image::RgbaImage) {
+    if let Err(e) = crate::clipboard::copy_image(image) {
+        crate::toast::show(&format!("Copy failed: {e}"));
+        return;
+    }
+    let saved = app
+        .settings
+        .borrow()
+        .auto_save
+        .then(|| save_image(app, image).ok())
+        .flatten();
+    crate::toast::show(&confirmation(true, saved.as_deref()));
+}
+
+/// HUD "Save" action.
+pub fn save_and_confirm(app: &Rc<App>, image: &image::RgbaImage) {
+    match save_image(app, image) {
+        Ok(p) => crate::toast::show(&confirmation(false, Some(&p))),
+        Err(e) => crate::toast::show(&format!("Saving failed: {e}")),
+    }
+}
+
+/// OCR on a background thread; the text goes to the clipboard.
+pub fn recognize_and_copy(app: &Rc<App>, image: image::RgbaImage) {
+    let join = app.settings.borrow().ocr_join_lines;
+    std::thread::spawn(move || {
+        let result = snaptern_ml::recognize_text(&image)
+            .map(|lines| (snaptern_ml::lines_to_text(&lines, join), lines.len()));
+        let _ = slint::invoke_from_event_loop(move || match result {
+            Ok((text, _)) if text.trim().is_empty() => crate::toast::show("No text found"),
+            Ok((text, n)) => match crate::clipboard::copy_text(&text) {
+                Ok(()) => crate::toast::show(&format!(
+                    "Copied {n} line{} of text",
+                    if n == 1 { "" } else { "s" }
+                )),
+                Err(e) => crate::toast::show(&format!("Copy failed: {e}")),
+            },
+            Err(snaptern_ml::MlError::ModelMissing(_)) => {
+                crate::toast::show("Text recognition models aren't installed")
+            }
+            Err(e) => crate::toast::show(&format!("Text recognition failed: {e}")),
+        });
+    });
+}
+
+/// Explains capture errors: a permission explainer for denied access, a toast otherwise.
+pub fn handle_error(app: &Rc<App>, error: CaptureError) {
+    log::warn!("capture failed: {error}");
+    match error {
+        CaptureError::PermissionDenied => crate::permission::show(app, None),
+        CaptureError::Unsupported(what) => {
+            crate::toast::show(&format!("Not supported here: {what}"))
+        }
+        CaptureError::Other(msg) => crate::toast::show(&format!("Capture failed: {msg}")),
+    }
+}
+
+// ---------------------------------------------------------------- saving
+
+/// Saves an image to the configured folder using the filename template, format and
+/// counter from settings; adds it to recents. Returns the written path.
+pub fn save_image(app: &Rc<App>, image: &image::RgbaImage) -> anyhow::Result<PathBuf> {
+    let settings = app.settings.borrow().clone();
+    let path = save_path(
+        &settings,
+        "Screenshot",
+        settings.image_format.extension(),
+        image.dimensions(),
+        chrono::Local::now(),
+    );
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    encode(image, settings.image_format, settings.jpeg_quality, &path)?;
+    app.settings.borrow_mut().counter = settings.counter + 1;
+    app.save_settings();
+    app.add_recent(path.clone());
+    Ok(path)
+}
+
+/// Output path for a new capture: template rendered with the next counter value, made
+/// unique by appending " (2)", " (3)"… when the file exists.
+pub fn save_path(
+    settings: &Settings,
+    kind: &str,
+    ext: &str,
+    (width, height): (u32, u32),
+    now: chrono::DateTime<chrono::Local>,
+) -> PathBuf {
+    let name = template::render(
+        &settings.filename_template,
+        &template::TemplateContext {
+            now,
+            counter: settings.counter + 1,
+            kind,
+            width,
+            height,
+        },
+    );
+    unique_path(&settings.save_dir, &name, ext)
+}
+
+fn unique_path(dir: &Path, name: &str, ext: &str) -> PathBuf {
+    let first = dir.join(format!("{name}.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    (2..)
+        .map(|i| dir.join(format!("{name} ({i}).{ext}")))
+        .find(|p| !p.exists())
+        .unwrap_or(first)
+}
+
+pub fn encode(
+    image: &image::RgbaImage,
+    format: ImageFormat,
+    jpeg_quality: u8,
+    path: &Path,
+) -> anyhow::Result<()> {
+    use image::ImageEncoder;
+    let file = std::fs::File::create(path)?;
+    let mut out = std::io::BufWriter::new(file);
+    let (w, h) = image.dimensions();
+    match format {
+        ImageFormat::Png => image::codecs::png::PngEncoder::new_with_quality(
+            &mut out,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::Adaptive,
+        )
+        .write_image(image.as_raw(), w, h, image::ExtendedColorType::Rgba8)?,
+        ImageFormat::Jpeg => {
+            let rgb = image::DynamicImage::ImageRgba8(image.clone()).to_rgb8();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, jpeg_quality.clamp(1, 100))
+                .write_image(rgb.as_raw(), w, h, image::ExtendedColorType::Rgb8)?
+        }
+        ImageFormat::Webp => image::codecs::webp::WebPEncoder::new_lossless(&mut out).write_image(
+            image.as_raw(),
+            w,
+            h,
+            image::ExtendedColorType::Rgba8,
+        )?,
+    }
+    std::io::Write::flush(&mut out)?;
+    Ok(())
+}
+
+// -------------------------------------------------------------- recording
+
+/// Starts the record flow: pick an area, window or screen in the overlay. When a
+/// recording is already running, this stops it (same hotkey / tray item toggles).
 pub fn start_recording(app: &Rc<App>) {
+    if crate::recording::is_active() {
+        crate::recording::stop(app);
+        return;
+    }
+    if crate::overlay::is_open() || crate::countdown::is_running() {
+        return;
+    }
+    crate::overlay::open(app, Mode::Record);
+}
+
+/// 3-2-1 countdown, then recording of `target`.
+pub fn record(app: &Rc<App>, target: RecordTarget) {
+    let app = app.clone();
+    crate::countdown::run(3, move || crate::recording::start(&app, target));
+}
+
+// -------------------------------------------------------- scrolling capture
+
+/// Scrolling capture of `rect` (logical, local to `display`): grabs the area every
+/// ~120 ms while the user scrolls, then stitches the frames.
+pub fn start_scrolling(app: &Rc<App>, display: DisplayInfo, rect: Rect, scale: f32) {
+    crate::scrolling::start(app, display, rect, scale);
+}
+
+// ------------------------------------------------------------- displays
+
+pub fn primary_display() -> Option<DisplayInfo> {
+    let displays = snaptern_capture::displays().ok()?;
+    displays
+        .iter()
+        .find(|d| d.primary)
+        .or(displays.first())
+        .cloned()
+}
+
+/// Display under the mouse cursor; the primary display when the cursor position is
+/// unknown (Wayland doesn't expose it).
+pub fn display_under_cursor() -> Option<DisplayInfo> {
+    let displays = snaptern_capture::displays().ok()?;
+    let cursor = if snaptern_capture::is_wayland() {
+        None
+    } else {
+        match mouse_position::mouse_position::Mouse::get_mouse_position() {
+            mouse_position::mouse_position::Mouse::Position { x, y } => Some((x, y)),
+            mouse_position::mouse_position::Mouse::Error => None,
+        }
+    };
+    let under = cursor.and_then(|(x, y)| {
+        displays.iter().find(|d| {
+            // The cursor position is physical on some platforms; accept either.
+            let inside = |s: f32| {
+                let (dx, dy) = (d.x as f32 * s, d.y as f32 * s);
+                let (dw, dh) = (d.width as f32 * s, d.height as f32 * s);
+                (x as f32) >= dx && (x as f32) < dx + dw && (y as f32) >= dy && (y as f32) < dy + dh
+            };
+            inside(1.0) || inside(d.scale_factor)
+        })
+    });
+    under
+        .or_else(|| displays.iter().find(|d| d.primary))
+        .or(displays.first())
+        .cloned()
+}
+
+/// Demo states for `--screenshots` of the capture HUDs (called from overlay::shots).
+pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
+    crate::countdown::shots(shot);
+    crate::toast::shots(shot);
+    crate::scrolling::shots(shot);
+    crate::permission::shots(shot);
     let _ = app;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn save_path_uses_template_counter_and_is_unique() {
+        let dir = tempfile_dir();
+        let settings = Settings {
+            save_dir: dir.clone(),
+            filename_template: "{kind} {counter} {width}x{height}".into(),
+            counter: 4,
+            ..Settings::default()
+        };
+        let now = chrono::Local
+            .with_ymd_and_hms(2026, 11, 27, 9, 5, 3)
+            .unwrap();
+        let p = save_path(&settings, "Screenshot", "png", (640, 480), now);
+        assert_eq!(p, dir.join("Screenshot 005 640x480.png"));
+        std::fs::write(&p, b"x").unwrap();
+        let p2 = save_path(&settings, "Screenshot", "png", (640, 480), now);
+        assert_eq!(p2, dir.join("Screenshot 005 640x480 (2).png"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn encodes_every_format() {
+        let dir = tempfile_dir();
+        let img = image::RgbaImage::from_pixel(8, 6, image::Rgba([10, 20, 30, 255]));
+        for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Webp] {
+            let path = dir.join(format!("x.{}", format.extension()));
+            encode(&img, format, 80, &path).unwrap();
+            let back = image::open(&path).unwrap();
+            assert_eq!((back.width(), back.height()), (8, 6));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn confirmation_texts() {
+        assert_eq!(confirmation(true, None), "Copied to clipboard");
+        assert_eq!(
+            confirmation(false, Some(Path::new("/a/b.png"))),
+            "Saved b.png"
+        );
+        assert_eq!(
+            confirmation(true, Some(Path::new("/a/b.png"))),
+            "Copied and saved"
+        );
+    }
+
+    fn tempfile_dir() -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "snaptern-capture-flow-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
 }

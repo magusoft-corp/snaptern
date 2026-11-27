@@ -1,9 +1,140 @@
-import { Theme, PillButton } from "theme.slint";
+// Pinned screenshot: borderless always-on-top floating image. Owner: capture-ux agent.
+// Drag to move, wheel to resize, Alt+wheel for opacity, double-click or Esc to close,
+// right-click for Copy / Save / Open in Editor / Close.
+
+import { Theme } from "theme.slint";
 
 export component PinWindow inherits Window {
-    title: "Snaptern";
-    background: Theme.window-bg;
+    title: "Snaptern Pin";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    default-font-family: Theme.font-family;
     preferred-width: 640px;
     preferred-height: 400px;
-    Text { text: "PinWindow"; color: Theme.text; }
+
+    in property <image> image;
+    in property <float> image-opacity: 1;
+    in property <length> margin: 16px;
+    in property <string> zoom-label;
+    in property <bool> zoom-label-visible;
+    in property <image> backdrop;
+
+    // Wheel delta (logical px) and modifiers (alt, control/command).
+    callback wheel(length, bool, bool);
+    callback close-pin();
+    callback copy();
+    callback save();
+    callback edit();
+
+    forward-focus: keys;
+
+    Image {
+        source: backdrop;
+        width: 100%;
+        height: 100%;
+        image-fit: cover;
+    }
+
+    card := Rectangle {
+        x: margin;
+        y: margin;
+        width: root.width - 2 * margin;
+        height: root.height - 2 * margin;
+        border-radius: 8px;
+        background: #000000;
+        opacity: image-opacity;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #00000080;
+        drop-shadow-offset-y: 4px;
+
+        Rectangle {
+            border-radius: parent.border-radius;
+            clip: true;
+            Image {
+                source: image;
+                width: 100%;
+                height: 100%;
+                image-fit: fill;
+            }
+        }
+        Rectangle {
+            border-radius: parent.border-radius;
+            border-width: 0.5px;
+            border-color: touch.has-hover ? #ffffff59 : #ffffff26;
+        }
+
+        ContextMenuArea {
+            Menu {
+                MenuItem {
+                    title: "Copy";
+                    activated => {
+                        root.copy();
+                    }
+                }
+                MenuItem {
+                    title: "Save…";
+                    activated => {
+                        root.save();
+                    }
+                }
+                MenuItem {
+                    title: "Open in Editor";
+                    activated => {
+                        root.edit();
+                    }
+                }
+                MenuSeparator { }
+                MenuItem {
+                    title: "Close";
+                    activated => {
+                        root.close-pin();
+                    }
+                }
+            }
+
+            WindowMoveArea {
+                touch := TouchArea {
+                    mouse-cursor: move;
+                    double-clicked => {
+                        root.close-pin();
+                    }
+                    scroll-event(ev) => {
+                        root.wheel(ev.delta-y, ev.modifiers.alt, ev.modifiers.control || ev.modifiers.meta);
+                        return accept;
+                    }
+                }
+            }
+        }
+
+        if zoom-label-visible: Rectangle {
+            x: parent.width - self.width - 8px;
+            y: 8px;
+            width: zoom-text.preferred-width + 14px;
+            height: 22px;
+            border-radius: 6px;
+            background: #1c1c1ee0;
+            zoom-text := Text {
+                text: zoom-label;
+                color: #ffffff;
+                font-size: 11px;
+                font-weight: 600;
+            }
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(ev) => {
+            if ev.text == Key.Escape {
+                root.close-pin();
+                return accept;
+            }
+            if (ev.modifiers.control || ev.modifiers.meta) && (ev.text == "c" || ev.text == "C") {
+                root.copy();
+                return accept;
+            }
+            return reject;
+        }
+    }
 }

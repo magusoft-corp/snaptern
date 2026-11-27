@@ -1,9 +1,717 @@
-import { Theme, PillButton } from "theme.slint";
+// Region-selection overlay: one borderless fullscreen window per display showing the
+// frozen screen. Owner: capture-ux agent. Logic lives in overlay.rs / selection.rs; this
+// file only draws state and forwards input.
+
+import { Theme, ToolButton, PillButton, HudPanel, VSeparator } from "theme.slint";
+
+// Small dark pill used for size labels, coordinates and hints on top of the frozen screen.
+component InfoPill inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size: 11px;
+    height: 22px;
+    width: label.preferred-width + 14px;
+    border-radius: 6px;
+    background: #1c1c1ee0;
+    border-width: 0.5px;
+    border-color: #ffffff26;
+    label := Text {
+        text: root.text;
+        color: #ffffff;
+        font-size: root.font-size;
+        font-weight: 600;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+}
+
+component Handle inherits Rectangle {
+    in property <length> cx;
+    in property <length> cy;
+    x: cx - 5px;
+    y: cy - 5px;
+    width: 10px;
+    height: 10px;
+    border-radius: 5px;
+    background: #ffffff;
+    border-width: 1px;
+    border-color: Theme.accent;
+    drop-shadow-blur: 3px;
+    drop-shadow-color: #00000066;
+}
+
+// Pixel loupe: ~10x zoom of the pixels around the cursor with a grid, the center pixel
+// highlighted, and HEX + coordinates underneath.
+component Loupe inherits Rectangle {
+    in property <image> screen;
+    in property <int> clip-x;
+    in property <int> clip-y;
+    in property <int> center-dx;
+    in property <int> center-dy;
+    in property <string> hex;
+    in property <color> swatch;
+    in property <string> coords;
+    property <int> cells: 15;
+    property <length> cell: 8px;
+    width: lens.width;
+    height: lens.height + 6px + info.height;
+
+    lens := Rectangle {
+        y: 0;
+        width: cells * cell;
+        height: cells * cell;
+        border-radius: self.width / 2;
+        clip: true;
+        background: #000000;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #00000080;
+
+        Image {
+            source: screen;
+            source-clip-x: clip-x;
+            source-clip-y: clip-y;
+            source-clip-width: cells;
+            source-clip-height: cells;
+            width: parent.width;
+            height: parent.height;
+            image-fit: fill;
+            image-rendering: pixelated;
+        }
+        for i in cells + 1: Rectangle {
+            x: i * cell;
+            y: 0;
+            width: 0.5px;
+            height: parent.height;
+            background: #00000033;
+        }
+        for i in cells + 1: Rectangle {
+            x: 0;
+            y: i * cell;
+            width: parent.width;
+            height: 0.5px;
+            background: #00000033;
+        }
+        // Center pixel: dark + white double outline is visible on any color.
+        Rectangle {
+            x: center-dx * cell - 1px;
+            y: center-dy * cell - 1px;
+            width: cell + 2px;
+            height: cell + 2px;
+            border-width: 1px;
+            border-color: #000000b3;
+            Rectangle {
+                width: cell;
+                height: cell;
+                border-width: 1px;
+                border-color: #ffffff;
+            }
+        }
+    }
+    // Ring drawn above the clipped lens so the edge stays crisp.
+    Rectangle {
+        y: 0;
+        width: lens.width;
+        height: lens.height;
+        border-radius: self.width / 2;
+        border-width: 2px;
+        border-color: #ffffffe6;
+    }
+
+    info := Rectangle {
+        y: lens.height + 6px;
+        width: info-row.preferred-width;
+        height: 24px;
+        border-radius: 7px;
+        background: #1c1c1ee6;
+        border-width: 0.5px;
+        border-color: #ffffff26;
+        info-row := HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 9px;
+            spacing: 6px;
+            alignment: center;
+            Rectangle {
+                width: 12px;
+                height: 12px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 3px;
+                background: swatch;
+                border-width: 0.5px;
+                border-color: #ffffff59;
+            }
+            Text {
+                text: hex;
+                color: #ffffff;
+                font-size: 11px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Text {
+                text: coords;
+                color: #ffffff99;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
 
 export component OverlayWindow inherits Window {
-    title: "Snaptern";
-    background: Theme.window-bg;
-    preferred-width: 640px;
-    preferred-height: 400px;
-    Text { text: "OverlayWindow"; color: Theme.text; }
+    title: "Snaptern Capture";
+    no-frame: true;
+    always-on-top: true;
+    background: #000000;
+    default-font-family: Theme.font-family;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+
+    // Frozen screen (physical pixels) and physical pixels per logical pixel.
+    in property <image> screen;
+    // 0 area, 1 window, 2 color picker, 3 OCR, 4 record, 5 scrolling
+    in property <int> mode: 0;
+    in property <bool> window-mode;
+    in property <bool> lasso-mode;
+    in property <bool> windows-available;
+
+    // Selection (logical px).
+    in property <bool> has-selection;
+    in property <bool> selecting;
+    in property <bool> adjustable: true;
+    in property <length> sel-x;
+    in property <length> sel-y;
+    in property <length> sel-w;
+    in property <length> sel-h;
+    in property <string> size-label;
+    in property <string> dim-path;
+    in property <string> lasso-outline;
+    in property <bool> hud-visible;
+
+    // Pointer and loupe.
+    in property <bool> pointer-inside;
+    in property <length> cursor-x;
+    in property <length> cursor-y;
+    in property <int> cursor-kind;
+    in property <bool> loupe-visible;
+    in property <int> clip-x;
+    in property <int> clip-y;
+    in property <int> center-dx: 7;
+    in property <int> center-dy: 7;
+    in property <string> hex: "#000000";
+    in property <color> hex-color;
+    in property <string> coords;
+
+    // Window hover highlight.
+    in property <bool> hover-visible;
+    in property <length> hover-x;
+    in property <length> hover-y;
+    in property <length> hover-w;
+    in property <length> hover-h;
+    in property <string> hover-label;
+
+    // Quick markup.
+    in property <image> markup;
+    in property <bool> markup-visible;
+    in property <int> tool: -1;
+    in property <color> tool-color: #ff3b30;
+    in property <bool> text-editing;
+    in property <length> text-x;
+    in property <length> text-y;
+    in property <length> text-size: 20px;
+
+    in property <string> hint;
+
+    // Pointer: kind 0 down, 1 up, 2 move, 3 cancel; button 0 left, 1 right, 2 other.
+    callback pointer-input(int, int, length, length, bool, bool);
+    // Key text and modifiers (shift, control/command); returns true when handled.
+    callback key(string, bool, bool) -> bool;
+    callback action(string);
+    callback select-tool(int);
+    callback cycle-color();
+    callback commit-text(string);
+    callback cancel-text();
+
+    property <bool> has-hole: has-selection || hover-visible;
+    property <length> hole-x: has-selection ? sel-x : hover-x;
+    property <length> hole-y: has-selection ? sel-y : hover-y;
+    property <length> hole-w: has-selection ? sel-w : hover-w;
+    property <length> hole-h: has-selection ? sel-h : hover-h;
+    property <bool> dim-enabled: mode != 2;
+
+    forward-focus: keys;
+
+    public function refocus() {
+        keys.focus();
+    }
+
+    Image {
+        source: screen;
+        width: root.width;
+        height: root.height;
+        image-fit: fill;
+    }
+
+    // Quick-markup rendering of the selection (base crop + annotations).
+    if markup-visible && has-selection: Image {
+        x: sel-x;
+        y: sel-y;
+        width: sel-w;
+        height: sel-h;
+        source: markup;
+        image-fit: fill;
+    }
+
+    // Dim everything outside the selection / hovered window.
+    if dim-enabled && dim-path != "": Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        commands: dim-path;
+        fill: Theme.overlay-dim;
+        fill-rule: evenodd;
+    }
+    if dim-enabled && dim-path == "" && has-hole: Rectangle {
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: max(0px, hole-y);
+            background: Theme.overlay-dim;
+        }
+        Rectangle {
+            x: 0;
+            y: hole-y + hole-h;
+            width: root.width;
+            height: max(0px, root.height - hole-y - hole-h);
+            background: Theme.overlay-dim;
+        }
+        Rectangle {
+            x: 0;
+            y: hole-y;
+            width: max(0px, hole-x);
+            height: hole-h;
+            background: Theme.overlay-dim;
+        }
+        Rectangle {
+            x: hole-x + hole-w;
+            y: hole-y;
+            width: max(0px, root.width - hole-x - hole-w);
+            height: hole-h;
+            background: Theme.overlay-dim;
+        }
+    }
+    if dim-enabled && !has-hole && !selecting: Rectangle {
+        background: #00000026;
+    }
+
+    // Hovered window highlight.
+    if hover-visible && !has-selection: Rectangle {
+        x: hover-x;
+        y: hover-y;
+        width: hover-w;
+        height: hover-h;
+        background: #0a84ff1f;
+        border-width: 2px;
+        border-color: Theme.accent;
+        if hover-label != "": InfoPill {
+            x: max(6px, (parent.width - self.width) / 2);
+            y: (parent.height - self.height) / 2;
+            height: 26px;
+            font-size: 12px;
+            text: hover-label;
+        }
+    }
+
+    // Crosshair guide lines.
+    if pointer-inside && !has-selection && !window-mode && !hover-visible: Rectangle {
+        Rectangle {
+            x: cursor-x;
+            y: 0;
+            width: 1px;
+            height: root.height;
+            background: #ffffff8c;
+        }
+        Rectangle {
+            x: 0;
+            y: cursor-y;
+            width: root.width;
+            height: 1px;
+            background: #ffffff8c;
+        }
+    }
+
+    // Selection outline + lasso outline.
+    if has-selection && lasso-outline == "": Rectangle {
+        x: sel-x - 1px;
+        y: sel-y - 1px;
+        width: sel-w + 2px;
+        height: sel-h + 2px;
+        border-width: 1px;
+        border-color: #ffffffd9;
+    }
+    if lasso-outline != "": Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        commands: lasso-outline;
+        stroke: #ffffff;
+        stroke-width: 1.5px;
+    }
+
+    // Resize handles.
+    if has-selection && hud-visible && adjustable && lasso-outline == "": Rectangle {
+        Handle {
+            cx: sel-x;
+            cy: sel-y;
+        }
+        Handle {
+            cx: sel-x + sel-w / 2;
+            cy: sel-y;
+        }
+        Handle {
+            cx: sel-x + sel-w;
+            cy: sel-y;
+        }
+        Handle {
+            cx: sel-x + sel-w;
+            cy: sel-y + sel-h / 2;
+        }
+        Handle {
+            cx: sel-x + sel-w;
+            cy: sel-y + sel-h;
+        }
+        Handle {
+            cx: sel-x + sel-w / 2;
+            cy: sel-y + sel-h;
+        }
+        Handle {
+            cx: sel-x;
+            cy: sel-y + sel-h;
+        }
+        Handle {
+            cx: sel-x;
+            cy: sel-y + sel-h / 2;
+        }
+    }
+
+    // Size label above the selection (inside when there is no room).
+    if has-selection && size-label != "": InfoPill {
+        x: min(max(4px, sel-x), root.width - self.width - 4px);
+        y: sel-y >= 30px ? sel-y - self.height - 8px : sel-y + 8px;
+        text: size-label;
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        // Input: everything below the HUD goes through Rust.
+        touch := TouchArea {
+            mouse-cursor: cursor-kind == 1 ? MouseCursor.move
+                : cursor-kind == 2 ? MouseCursor.nwse-resize
+                : cursor-kind == 3 ? MouseCursor.nesw-resize
+                : cursor-kind == 4 ? MouseCursor.ns-resize
+                : cursor-kind == 5 ? MouseCursor.ew-resize
+                : cursor-kind == 6 ? MouseCursor.default
+                : cursor-kind == 7 ? MouseCursor.text
+                : MouseCursor.crosshair;
+            pointer-event(ev) => {
+                root.pointer-input(
+                    ev.kind == PointerEventKind.down ? 0 : ev.kind == PointerEventKind.up ? 1 : ev.kind == PointerEventKind.move ? 2 : 3,
+                    ev.button == PointerEventButton.left ? 0 : ev.button == PointerEventButton.right ? 1 : 2,
+                    self.mouse-x,
+                    self.mouse-y,
+                    ev.modifiers.shift,
+                    ev.modifiers.alt);
+            }
+        }
+
+        key-pressed(ev) => {
+            if root.key(ev.text, ev.modifiers.shift, ev.modifiers.control || ev.modifiers.meta) {
+                return accept;
+            }
+            return reject;
+        }
+
+        // Inline text entry for the Text tool.
+        if text-editing: Rectangle {
+            x: text-x - 4px;
+            y: text-y - 3px;
+            width: max(80px, text-input.preferred-width + 12px);
+            height: text-input.preferred-height + 6px;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: Theme.accent;
+            background: #ffffff1a;
+            text-input := TextInput {
+                x: 4px;
+                y: 3px;
+                font-size: text-size;
+                font-weight: 600;
+                color: tool-color;
+                single-line: true;
+                init => {
+                    self.focus();
+                }
+                accepted => {
+                    root.commit-text(self.text);
+                }
+                key-pressed(ev) => {
+                    if ev.text == Key.Escape {
+                        root.cancel-text();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+        }
+    }
+
+    // Loupe next to the cursor (flips near the screen edges).
+    if loupe-visible && pointer-inside: Loupe {
+        x: cursor-x + 24px + self.width > root.width ? cursor-x - 24px - self.width : cursor-x + 24px;
+        y: cursor-y + 24px + self.height > root.height ? cursor-y - 24px - self.height : cursor-y + 24px;
+        screen: screen;
+        clip-x: clip-x;
+        clip-y: clip-y;
+        center-dx: center-dx;
+        center-dy: center-dy;
+        hex: hex;
+        swatch: hex-color;
+        coords: coords;
+    }
+
+    // Mode bar at the top while nothing is selected (fades away when the cursor is near).
+    if !has-selection && !selecting && mode != 2: mode-bar := HudPanel {
+        property <bool> near: pointer-inside && cursor-y < self.y + self.height + 40px && cursor-x > self.x - 40px && cursor-x < self.x + self.width + 40px;
+        x: (root.width - self.width) / 2;
+        y: 28px;
+        width: mode-row.preferred-width;
+        height: 44px;
+        opacity: near ? 0 : 1;
+        animate opacity { duration: 150ms; }
+        mode-row := HorizontalLayout {
+            padding-left: 7px;
+            padding-right: 14px;
+            spacing: 4px;
+            alignment: center;
+            ToolButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("icons/square-dashed.svg");
+                tooltip: "Area";
+                checked: !window-mode && !lasso-mode;
+                clicked => {
+                    root.action("mode-area");
+                }
+            }
+            if windows-available: ToolButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("icons/app-window-mac.svg");
+                tooltip: "Window (Space)";
+                checked: window-mode;
+                clicked => {
+                    root.action("mode-window");
+                }
+            }
+            if mode == 0 || mode == 3: ToolButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("icons/lasso.svg");
+                tooltip: "Freeform (L)";
+                checked: lasso-mode;
+                clicked => {
+                    root.action("mode-lasso");
+                }
+            }
+            if mode == 4: ToolButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("icons/monitor.svg");
+                tooltip: "Full Screen (Enter)";
+                clicked => {
+                    root.action("record-screen");
+                }
+            }
+            VSeparator {
+                y: (parent.height - self.height) / 2;
+            }
+            Text {
+                text: hint;
+                color: Theme.text-secondary;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // Action HUD under the selection.
+    if has-selection && hud-visible: hud := HudPanel {
+        property <length> gap: 10px;
+        x: min(max(8px, sel-x + (sel-w - self.width) / 2), root.width - self.width - 8px);
+        y: sel-y + sel-h + gap + self.height <= root.height - 8px ? sel-y + sel-h + gap
+            : sel-y - gap - self.height >= 8px ? sel-y - gap - self.height
+            : sel-y + sel-h - gap - self.height;
+        width: hud-row.preferred-width;
+        height: 46px;
+
+        // Swallow clicks so they don't reach the selection below.
+        TouchArea {
+            mouse-cursor: default;
+        }
+
+        hud-row := HorizontalLayout {
+            padding-left: 7px;
+            padding-right: 7px;
+            spacing: 3px;
+            alignment: center;
+
+            if mode == 0 || mode == 1: HorizontalLayout {
+                spacing: 3px;
+                ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/move-up-right.svg");
+                    tooltip: "Arrow (A)";
+                    checked: tool == 0;
+                    clicked => {
+                        root.select-tool(0);
+                    }
+                }
+                ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/square.svg");
+                    tooltip: "Rectangle (R)";
+                    checked: tool == 1;
+                    clicked => {
+                        root.select-tool(1);
+                    }
+                }
+                ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/pencil.svg");
+                    tooltip: "Pen (P)";
+                    checked: tool == 2;
+                    clicked => {
+                        root.select-tool(2);
+                    }
+                }
+                ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/type.svg");
+                    tooltip: "Text (T)";
+                    checked: tool == 3;
+                    clicked => {
+                        root.select-tool(3);
+                    }
+                }
+                ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/hash.svg");
+                    tooltip: "Counter (N)";
+                    checked: tool == 4;
+                    clicked => {
+                        root.select-tool(4);
+                    }
+                }
+                ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/droplets.svg");
+                    tooltip: "Blur (B)";
+                    checked: tool == 5;
+                    clicked => {
+                        root.select-tool(5);
+                    }
+                }
+                // Current color; click cycles through the palette.
+                Rectangle {
+                    width: 30px;
+                    height: 30px;
+                    y: (parent.height - self.height) / 2;
+                    Rectangle {
+                        width: 18px;
+                        height: 18px;
+                        border-radius: 9px;
+                        background: tool-color;
+                        border-width: 2px;
+                        border-color: #ffffff;
+                        drop-shadow-blur: 2px;
+                        drop-shadow-color: #00000059;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.cycle-color();
+                        }
+                    }
+                }
+                VSeparator {
+                    y: (parent.height - self.height) / 2;
+                }
+                ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/scan-text.svg");
+                    tooltip: "Copy Text";
+                    clicked => {
+                        root.action("ocr");
+                    }
+                }
+                ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/pin.svg");
+                    tooltip: "Pin";
+                    clicked => {
+                        root.action("pin");
+                    }
+                }
+                ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/video.svg");
+                    tooltip: "Record Area";
+                    clicked => {
+                        root.action("record");
+                    }
+                }
+                ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/square-pen.svg");
+                    tooltip: "Open in Editor";
+                    clicked => {
+                        root.action("edit");
+                    }
+                }
+                ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/download.svg");
+                    tooltip: "Save";
+                    clicked => {
+                        root.action("save");
+                    }
+                }
+                VSeparator {
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+
+            ToolButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("icons/x.svg");
+                tooltip: "Cancel (Esc)";
+                clicked => {
+                    root.action("cancel");
+                }
+            }
+            if mode == 4: PillButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("icons/monitor.svg");
+                text: "Full Screen";
+                clicked => {
+                    root.action("record-screen");
+                }
+            }
+            PillButton {
+                y: (parent.height - self.height) / 2;
+                primary: true;
+                icon: mode == 4 ? @image-url("icons/circle-dot.svg") : mode == 5 ? @image-url("icons/scroll-text.svg") : @image-url("icons/copy.svg");
+                text: mode == 4 ? "Record" : mode == 5 ? "Start Scrolling Capture" : "Copy";
+                clicked => {
+                    root.action("confirm");
+                }
+            }
+        }
+    }
 }

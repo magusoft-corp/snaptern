@@ -1,9 +1,1291 @@
-//! Region-selection overlay (frozen screen, loupe, quick markup). Owner: capture-ux agent.
+//! Region-selection overlay (frozen screen, loupe, window picking, quick markup).
+//! Owner: capture-ux agent.
+//!
+//! One borderless fullscreen window per display shows the screen frozen at the moment the
+//! capture started, so selection is pixel-exact and works the same on Wayland. Input goes
+//! to Rust; the selection state machine lives in `selection.rs`.
+
+use crate::OverlayWindow;
+use crate::app::App;
+use crate::selection::{self, CursorKind, Release, Selection};
+use slint::ComponentHandle;
+use snaptern_capture::{DisplayCapture, RecordTarget, WindowInfo};
+use snaptern_core::settings::AfterCapture;
+use snaptern_core::{AnnotationId, Color, Document, Point, Rect, Shape, Style, TextAlign};
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Area = 0,
+    Window = 1,
+    Color = 2,
+    Ocr = 3,
+    Record = 4,
+    Scroll = 5,
+}
+
+/// Quick-markup tools, in HUD order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Arrow = 0,
+    Rect = 1,
+    Pen = 2,
+    Text = 3,
+    Counter = 4,
+    Blur = 5,
+}
+
+impl Tool {
+    fn from_index(i: i32) -> Option<Tool> {
+        Some(match i {
+            0 => Tool::Arrow,
+            1 => Tool::Rect,
+            2 => Tool::Pen,
+            3 => Tool::Text,
+            4 => Tool::Counter,
+            5 => Tool::Blur,
+            _ => return None,
+        })
+    }
+}
+
+const LOUPE_CELLS: i32 = 15;
+/// Logical font size of quick-markup text.
+const TEXT_SIZE: f32 = 20.0;
+
+thread_local! {
+    static SESSION: RefCell<Option<Rc<Session>>> = const { RefCell::new(None) };
+}
+
+pub fn is_open() -> bool {
+    SESSION.with(|s| s.borrow().is_some())
+}
+
+/// Freezes every display and shows the selection overlay in `mode`.
+pub fn open(app: &Rc<App>, mode: Mode) {
+    if is_open() {
+        return;
+    }
+    // The window list must be read before our own overlay windows exist.
+    let windows = if matches!(mode, Mode::Color) {
+        Vec::new()
+    } else {
+        snaptern_capture::windows().unwrap_or_default()
+    };
+    let captures = match snaptern_capture::capture_all_displays() {
+        Ok(c) if !c.is_empty() => c,
+        Ok(_) => {
+            crate::toast::show("No display found");
+            return;
+        }
+        Err(e) => {
+            crate::capture_flow::handle_error(app, e);
+            return;
+        }
+    };
+    match Session::new(app, mode, captures, windows, true) {
+        Ok(session) => SESSION.with(|s| *s.borrow_mut() = Some(session)),
+        Err(e) => log::error!("overlay: {e}"),
+    }
+}
+
+/// Hides the overlay windows. The session is dropped on the next event-loop turn so that
+/// a window is never destroyed from inside its own callback.
+pub fn close() {
+    if let Some(session) = SESSION.with(|s| s.borrow_mut().take()) {
+        for s in &session.screens {
+            let _ = s.ui.hide();
+        }
+        slint::Timer::single_shot(Duration::ZERO, move || drop(session));
+    }
+}
+
+struct Markup {
+    doc: Document,
+    renderer: snaptern_render::CanvasRenderer,
+    /// Annotation being drawn and where the drag started (crop pixels).
+    drawing: Option<(AnnotationId, Point)>,
+    /// Where the pending text annotation goes (crop pixels).
+    text_at: Option<Point>,
+}
+
+struct Screen {
+    ui: OverlayWindow,
+    capture: DisplayCapture,
+    /// Physical pixels per logical pixel.
+    scale: f32,
+    /// Window rects in this display's local logical coordinates, front to back.
+    windows: Vec<(Rect, WindowInfo)>,
+    sel: RefCell<Selection>,
+    cursor: Cell<Point>,
+    inside: Cell<bool>,
+    hover: Cell<Option<usize>>,
+    hud: Cell<bool>,
+    markup: RefCell<Option<Markup>>,
+}
+
+impl Screen {
+    fn logical_size(&self) -> (f32, f32) {
+        (
+            self.capture.info.width as f32,
+            self.capture.info.height as f32,
+        )
+    }
+
+    fn window_at(&self, p: Point) -> Option<usize> {
+        self.windows.iter().position(|(r, _)| r.contains(p))
+    }
+
+    /// Selection rect → physical crop rect.
+    fn crop_rect(&self) -> Option<(u32, u32, u32, u32)> {
+        let r = self.sel.borrow().rect?;
+        let img = &self.capture.image;
+        selection::to_physical(r, self.scale, img.width(), img.height())
+    }
+
+    fn base_crop(&self) -> Option<image::RgbaImage> {
+        let (x, y, w, h) = self.crop_rect()?;
+        Some(image::imageops::crop_imm(&self.capture.image, x, y, w, h).to_image())
+    }
+
+    /// The final image: crop, quick markup and freeform mask applied.
+    fn final_image(&self) -> Option<image::RgbaImage> {
+        let mut img = match &*self.markup.borrow() {
+            Some(m) if !m.doc.state.annotations.is_empty() => snaptern_render::export(&m.doc),
+            _ => self.base_crop()?,
+        };
+        let sel = self.sel.borrow();
+        if !sel.lasso.is_empty()
+            && let Some(r) = sel.rect
+        {
+            let poly: Vec<Point> = sel
+                .lasso
+                .iter()
+                .map(|p| Point::new((p.x - r.x) * self.scale, (p.y - r.y) * self.scale))
+                .collect();
+            selection::mask_outside_polygon(&mut img, &poly);
+        }
+        Some(img)
+    }
+
+    /// Converts a point in window coordinates to crop pixel coordinates.
+    fn to_crop(&self, p: Point) -> Point {
+        let r = self.sel.borrow().rect.unwrap_or_default();
+        Point::new((p.x - r.x) * self.scale, (p.y - r.y) * self.scale)
+    }
+
+    /// Selection in desktop logical coordinates.
+    fn desktop_rect(&self) -> Option<Rect> {
+        let r = self.sel.borrow().rect?;
+        let i = &self.capture.info;
+        Some(r.translate(i.x as f32, i.y as f32))
+    }
+}
+
+struct Session {
+    app: Rc<App>,
+    mode: Mode,
+    screens: Vec<Screen>,
+    window_mode: Cell<bool>,
+    lasso_mode: Cell<bool>,
+    active: Cell<Option<usize>>,
+    tool: Cell<Option<Tool>>,
+    color: Cell<Color>,
+}
+
+impl Session {
+    fn new(
+        app: &Rc<App>,
+        mode: Mode,
+        captures: Vec<DisplayCapture>,
+        windows: Vec<WindowInfo>,
+        show: bool,
+    ) -> anyhow::Result<Rc<Session>> {
+        let windows_available = !windows.is_empty();
+        let mode = if mode == Mode::Window && !windows_available {
+            if show {
+                crate::toast::show("Window capture isn't available here — select an area");
+            }
+            Mode::Area
+        } else {
+            mode
+        };
+        let color = Color::from_hex(&app.settings.borrow().default_color).unwrap_or(Color::RED);
+        let mut screens = Vec::new();
+        for capture in captures {
+            let ui = OverlayWindow::new()?;
+            let info = &capture.info;
+            let scale = capture.image.width() as f32 / info.width.max(1) as f32;
+            let local: Vec<(Rect, WindowInfo)> = windows
+                .iter()
+                .filter_map(|w| {
+                    let r = Rect::new(
+                        (w.x - info.x) as f32,
+                        (w.y - info.y) as f32,
+                        w.width as f32,
+                        w.height as f32,
+                    );
+                    let screen = Rect::new(0.0, 0.0, info.width as f32, info.height as f32);
+                    r.intersect(&screen).map(|r| (r, w.clone()))
+                })
+                .collect();
+            ui.set_screen(crate::imaging::to_slint(&capture.image));
+            ui.set_mode(mode as i32);
+            ui.set_window_mode(mode == Mode::Window);
+            ui.set_windows_available(windows_available);
+            ui.set_tool_color(slint_color(color));
+            ui.set_text_size(TEXT_SIZE);
+            ui.set_hint(hint(mode, windows_available, false).into());
+            ui.set_loupe_visible(mode == Mode::Color);
+            screens.push(Screen {
+                ui,
+                sel: RefCell::new(Selection::new(info.width as f32, info.height as f32)),
+                capture,
+                scale,
+                windows: local,
+                cursor: Cell::new(Point::default()),
+                inside: Cell::new(false),
+                hover: Cell::new(None),
+                hud: Cell::new(false),
+                markup: RefCell::new(None),
+            });
+        }
+        let session = Rc::new(Session {
+            app: app.clone(),
+            mode,
+            screens,
+            window_mode: Cell::new(mode == Mode::Window),
+            lasso_mode: Cell::new(false),
+            active: Cell::new(None),
+            tool: Cell::new(None),
+            color: Cell::new(color),
+        });
+        for (idx, s) in session.screens.iter().enumerate() {
+            session.wire(idx);
+            if show {
+                let info = &s.capture.info;
+                let win = s.ui.window();
+                win.set_position(slint::LogicalPosition::new(info.x as f32, info.y as f32));
+                win.set_size(slint::LogicalSize::new(
+                    info.width as f32,
+                    info.height as f32,
+                ));
+                s.ui.show()?;
+                cover_display(win, info, s.capture.image.dimensions());
+            }
+            session.sync(idx);
+        }
+        Ok(session)
+    }
+
+    fn wire(self: &Rc<Self>, idx: usize) {
+        let ui = &self.screens[idx].ui;
+        let weak = Rc::downgrade(self);
+        let w = weak.clone();
+        ui.on_pointer_input(move |kind, button, x, y, shift, _alt| {
+            if let Some(s) = w.upgrade() {
+                s.pointer(idx, kind, button, Point::new(x, y), shift);
+            }
+        });
+        let w = weak.clone();
+        ui.on_key(move |text, shift, ctrl| {
+            w.upgrade()
+                .is_some_and(|s| s.key(idx, text.as_str(), shift, ctrl))
+        });
+        let w = weak.clone();
+        ui.on_action(move |name| {
+            if let Some(s) = w.upgrade() {
+                s.action(idx, name.as_str());
+            }
+        });
+        let w = weak.clone();
+        ui.on_select_tool(move |t| {
+            if let Some(s) = w.upgrade() {
+                s.select_tool(Tool::from_index(t));
+            }
+        });
+        let w = weak.clone();
+        ui.on_cycle_color(move || {
+            if let Some(s) = w.upgrade() {
+                s.cycle_color();
+            }
+        });
+        let w = weak.clone();
+        ui.on_commit_text(move |text| {
+            if let Some(s) = w.upgrade() {
+                s.commit_text(idx, text.as_str());
+            }
+        });
+        let w: Weak<Session> = weak;
+        ui.on_cancel_text(move || {
+            if let Some(s) = w.upgrade() {
+                s.cancel_text(idx);
+            }
+        });
+    }
+
+    fn quick_markup(&self) -> bool {
+        self.app.settings.borrow().after_capture == AfterCapture::QuickMarkup
+    }
+
+    // ---------------------------------------------------------------- input
+
+    fn pointer(self: &Rc<Self>, idx: usize, kind: i32, button: i32, p: Point, shift: bool) {
+        let s = &self.screens[idx];
+        match kind {
+            // move
+            2 => {
+                self.enter(idx);
+                s.cursor.set(p);
+                if s.markup
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|m| m.drawing.is_some())
+                {
+                    self.markup_drag(idx, p, shift);
+                    return;
+                }
+                if s.sel.borrow().is_dragging() {
+                    s.sel.borrow_mut().drag_to(p, shift);
+                } else {
+                    self.update_hover(idx, p);
+                }
+                self.sync(idx);
+            }
+            // down
+            0 => {
+                if button == 1 {
+                    // Right click: drop the selection, or cancel when there is none.
+                    if s.sel.borrow().rect.is_some() && s.markup.borrow().is_none() {
+                        self.reset_selection(idx);
+                    } else {
+                        close();
+                    }
+                    return;
+                }
+                if button != 0 {
+                    return;
+                }
+                if self.mode == Mode::Color {
+                    self.pick_color(idx, p);
+                    return;
+                }
+                let inside_sel = s.sel.borrow().rect.is_some_and(|r| r.contains(p));
+                if self.tool.get().is_some() && inside_sel && self.active.get() == Some(idx) {
+                    self.markup_press(idx, p);
+                    return;
+                }
+                if s.markup.borrow().is_some() {
+                    // The selection is locked once it has markup.
+                    return;
+                }
+                if self.window_mode.get() {
+                    return; // handled on release
+                }
+                if self.active.get() != Some(idx) {
+                    self.set_active(idx);
+                }
+                s.hud.set(false);
+                s.sel.borrow_mut().press(p);
+                self.sync(idx);
+            }
+            // up
+            1 => {
+                if button != 0 {
+                    return;
+                }
+                if s.markup
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|m| m.drawing.is_some())
+                {
+                    self.markup_release(idx);
+                    return;
+                }
+                if self.window_mode.get() {
+                    if let Some(w) = s.window_at(p) {
+                        self.window_clicked(idx, w);
+                    }
+                    return;
+                }
+                let release = s.sel.borrow_mut().release(p);
+                match release {
+                    Release::Click(pt) => match s.window_at(pt) {
+                        Some(w) => self.window_clicked(idx, w),
+                        None if s.sel.borrow().rect.is_none() && s.hud.get() => {
+                            s.hud.set(false);
+                            self.sync(idx);
+                        }
+                        None => self.sync(idx),
+                    },
+                    Release::Selected(_) => self.selection_done(idx),
+                    Release::Adjusted(_) => {
+                        s.hud.set(true);
+                        self.sync(idx);
+                    }
+                    Release::Nothing => {}
+                }
+            }
+            // cancel
+            _ => {
+                if s.sel.borrow().is_dragging() {
+                    let release = s.sel.borrow_mut().release(p);
+                    if matches!(release, Release::Selected(_)) {
+                        self.selection_done(idx);
+                    } else {
+                        self.sync(idx);
+                    }
+                }
+            }
+        }
+    }
+
+    fn key(self: &Rc<Self>, idx: usize, text: &str, shift: bool, ctrl: bool) -> bool {
+        use slint::platform::Key;
+        let Some(c) = text.chars().next() else {
+            return false;
+        };
+        let s = &self.screens[idx];
+        let has_sel = s.sel.borrow().rect.is_some() && s.hud.get();
+        let is = |k: Key| c == char::from(k);
+        if is(Key::Escape) {
+            close();
+            return true;
+        }
+        if is(Key::Return) || c == '\n' {
+            if self.mode == Mode::Color {
+                self.pick_color(idx, s.cursor.get());
+            } else if has_sel {
+                self.action(idx, "confirm");
+            } else if self.mode == Mode::Record {
+                self.action(idx, "record-screen");
+            }
+            return true;
+        }
+        if is(Key::Shift) {
+            let mut sel = s.sel.borrow_mut();
+            if sel.is_dragging() {
+                sel.drag_to(s.cursor.get(), true);
+                drop(sel);
+                self.sync(idx);
+            }
+            return true;
+        }
+        let arrow = [
+            (Key::LeftArrow, -1.0, 0.0),
+            (Key::RightArrow, 1.0, 0.0),
+            (Key::UpArrow, 0.0, -1.0),
+            (Key::DownArrow, 0.0, 1.0),
+        ]
+        .into_iter()
+        .find(|(k, _, _)| is(*k));
+        if let Some((_, dx, dy)) = arrow {
+            let step = if shift { 10.0 } else { 1.0 };
+            if has_sel && s.markup.borrow().is_none() {
+                s.sel.borrow_mut().nudge(dx * step, dy * step);
+            } else {
+                self.nudge_cursor(idx, dx * step, dy * step);
+            }
+            self.sync(idx);
+            return true;
+        }
+        if ctrl {
+            return match c.to_ascii_lowercase() {
+                'c' if has_sel => {
+                    self.action(idx, "copy");
+                    true
+                }
+                's' if has_sel => {
+                    self.action(idx, "save");
+                    true
+                }
+                _ => false,
+            };
+        }
+        let area_like = matches!(self.mode, Mode::Area | Mode::Window);
+        if has_sel && area_like {
+            let tool = match c.to_ascii_lowercase() {
+                'a' => Some(Tool::Arrow),
+                'r' => Some(Tool::Rect),
+                'p' => Some(Tool::Pen),
+                't' => Some(Tool::Text),
+                'n' => Some(Tool::Counter),
+                'b' => Some(Tool::Blur),
+                _ => None,
+            };
+            if let Some(t) = tool {
+                self.select_tool(Some(t));
+                return true;
+            }
+        }
+        if !has_sel {
+            if c == ' ' && s.ui.get_windows_available() && self.mode != Mode::Color {
+                self.action(idx, "mode-window");
+                return true;
+            }
+            if c.eq_ignore_ascii_case(&'l') && matches!(self.mode, Mode::Area | Mode::Ocr) {
+                self.action(idx, "mode-lasso");
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Arrow keys without a selection move the cursor by whole pixels (precise selection).
+    fn nudge_cursor(&self, idx: usize, dx: f32, dy: f32) {
+        let s = &self.screens[idx];
+        let (w, h) = s.logical_size();
+        let c = s.cursor.get();
+        let p = Point::new(
+            (c.x + dx).clamp(0.0, w - 1.0),
+            (c.y + dy).clamp(0.0, h - 1.0),
+        );
+        s.cursor.set(p);
+        warp_cursor(s.ui.window(), p);
+        if s.sel.borrow().is_dragging() {
+            s.sel.borrow_mut().drag_to(p, false);
+        } else {
+            self.update_hover(idx, p);
+        }
+    }
+
+    /// The pointer entered screen `idx`: hide cursor decorations on the others.
+    fn enter(&self, idx: usize) {
+        let s = &self.screens[idx];
+        if s.inside.replace(true) {
+            return;
+        }
+        for (i, other) in self.screens.iter().enumerate() {
+            if i != idx && other.inside.replace(false) {
+                other.hover.set(None);
+                self.sync(i);
+            }
+        }
+    }
+
+    fn set_active(&self, idx: usize) {
+        if let Some(prev) = self.active.replace(Some(idx))
+            && prev != idx
+        {
+            self.reset_selection(prev);
+        }
+    }
+
+    fn reset_selection(&self, idx: usize) {
+        let s = &self.screens[idx];
+        s.sel.borrow_mut().clear();
+        s.hud.set(false);
+        s.markup.borrow_mut().take();
+        s.ui.set_markup_visible(false);
+        s.ui.set_text_editing(false);
+        self.sync(idx);
+    }
+
+    fn update_hover(&self, idx: usize, p: Point) {
+        let s = &self.screens[idx];
+        let hover = if self.window_mode.get() {
+            s.window_at(p)
+        } else {
+            None
+        };
+        s.hover.set(hover);
+    }
+
+    // ------------------------------------------------------------ outcomes
+
+    fn selection_done(self: &Rc<Self>, idx: usize) {
+        let s = &self.screens[idx];
+        match self.mode {
+            Mode::Area | Mode::Window if !self.quick_markup() => self.action(idx, "capture"),
+            Mode::Ocr => self.action(idx, "ocr"),
+            _ => {
+                s.hud.set(true);
+                self.sync(idx);
+            }
+        }
+    }
+
+    fn window_clicked(self: &Rc<Self>, idx: usize, w: usize) {
+        let s = &self.screens[idx];
+        let (rect, info) = s.windows[w].clone();
+        match self.mode {
+            Mode::Record => {
+                close();
+                crate::capture_flow::record(&self.app, RecordTarget::Window(info.id));
+            }
+            Mode::Area | Mode::Window if !self.quick_markup() => {
+                // Real window capture (includes covered parts and the shadow); the
+                // frozen-screen crop is the fallback.
+                s.sel.borrow_mut().set_rect(rect);
+                let fallback = s.final_image();
+                let scale = s.scale;
+                self.remember_area(idx);
+                close();
+                crate::capture_flow::capture_window_after_overlay(
+                    &self.app, info.id, fallback, scale,
+                );
+            }
+            _ => {
+                self.window_mode.set(false);
+                for (i, sc) in self.screens.iter().enumerate() {
+                    sc.hover.set(None);
+                    sc.ui.set_window_mode(false);
+                    if i != idx {
+                        self.sync(i);
+                    }
+                }
+                self.set_active(idx);
+                s.sel.borrow_mut().set_rect(rect);
+                self.selection_done(idx);
+            }
+        }
+    }
+
+    fn action(self: &Rc<Self>, idx: usize, name: &str) {
+        let s = &self.screens[idx];
+        let app = self.app.clone();
+        match name {
+            "cancel" => close(),
+            "mode-area" => {
+                self.window_mode.set(false);
+                self.lasso_mode.set(false);
+                self.sync_all();
+            }
+            "mode-window" => {
+                self.window_mode.set(!self.window_mode.get());
+                self.lasso_mode.set(false);
+                for sc in &self.screens {
+                    sc.hover.set(None);
+                }
+                self.update_hover(idx, s.cursor.get());
+                self.sync_all();
+            }
+            "mode-lasso" => {
+                self.lasso_mode.set(!self.lasso_mode.get());
+                self.window_mode.set(false);
+                self.sync_all();
+            }
+            "record-screen" => {
+                let id = s.capture.info.id;
+                close();
+                crate::capture_flow::record(&app, RecordTarget::Display(id));
+            }
+            "confirm" => match self.mode {
+                Mode::Record => self.action(idx, "record"),
+                Mode::Scroll => self.action(idx, "scroll"),
+                _ => self.action(idx, "copy"),
+            },
+            "capture" => {
+                let Some(img) = s.final_image() else { return };
+                let scale = s.scale;
+                self.remember_area(idx);
+                close();
+                crate::capture_flow::after_capture(&app, img, scale);
+            }
+            "copy" => {
+                let Some(img) = s.final_image() else { return };
+                self.remember_area(idx);
+                close();
+                crate::capture_flow::copy_and_confirm(&app, &img);
+            }
+            "save" => {
+                let Some(img) = s.final_image() else { return };
+                self.remember_area(idx);
+                close();
+                crate::capture_flow::save_and_confirm(&app, &img);
+            }
+            "edit" => {
+                let Some(img) = s.final_image() else { return };
+                let scale = s.scale;
+                self.remember_area(idx);
+                close();
+                crate::editor::open_image(&app, img, scale);
+            }
+            "pin" => {
+                let Some(img) = s.final_image() else { return };
+                close();
+                crate::pin::pin_image(&app, img);
+            }
+            "ocr" => {
+                let Some(img) = s.base_crop() else { return };
+                self.remember_area(idx);
+                close();
+                crate::capture_flow::recognize_and_copy(&app, img);
+            }
+            "record" => {
+                let Some(r) = s.desktop_rect() else { return };
+                let id = s.capture.info.id;
+                self.remember_area(idx);
+                close();
+                crate::capture_flow::record(
+                    &app,
+                    RecordTarget::Region {
+                        display: id,
+                        x: r.x.round() as i32,
+                        y: r.y.round() as i32,
+                        width: r.width.round() as u32,
+                        height: r.height.round() as u32,
+                    },
+                );
+            }
+            "scroll" => {
+                let Some(r) = s.sel.borrow().rect else { return };
+                let info = s.capture.info.clone();
+                let scale = s.scale;
+                close();
+                crate::capture_flow::start_scrolling(&app, info, r, scale);
+            }
+            other => log::debug!("overlay: unknown action {other}"),
+        }
+    }
+
+    fn pick_color(&self, idx: usize, p: Point) {
+        let s = &self.screens[idx];
+        let img = &s.capture.image;
+        let x = ((p.x * s.scale) as u32).min(img.width().saturating_sub(1));
+        let y = ((p.y * s.scale) as u32).min(img.height().saturating_sub(1));
+        let pixel = *img.get_pixel(x, y);
+        let hex = selection::hex(pixel);
+        close();
+        match crate::clipboard::copy_text(&hex) {
+            Ok(()) => crate::toast::show_with_swatch(
+                &format!("Copied {hex}"),
+                Some(slint::Color::from_rgb_u8(
+                    pixel.0[0], pixel.0[1], pixel.0[2],
+                )),
+            ),
+            Err(e) => crate::toast::show(&format!("Copy failed: {e}")),
+        }
+    }
+
+    fn remember_area(&self, idx: usize) {
+        let Some(r) = self.screens[idx].desktop_rect() else {
+            return;
+        };
+        let mut settings = self.app.settings.borrow_mut();
+        if !settings.remember_last_area {
+            return;
+        }
+        settings.last_area = Some([
+            r.x.round() as i32,
+            r.y.round() as i32,
+            r.width.round() as i32,
+            r.height.round() as i32,
+        ]);
+        drop(settings);
+        self.app.save_settings();
+    }
+
+    // --------------------------------------------------------- quick markup
+
+    fn select_tool(&self, tool: Option<Tool>) {
+        let tool = if self.tool.get() == tool { None } else { tool };
+        self.tool.set(tool);
+        self.sync_all();
+    }
+
+    fn cycle_color(&self) {
+        let palette = Color::PALETTE;
+        let i = palette
+            .iter()
+            .position(|c| *c == self.color.get())
+            .map_or(0, |i| (i + 1) % palette.len());
+        self.color.set(palette[i]);
+        for s in &self.screens {
+            s.ui.set_tool_color(slint_color(palette[i]));
+        }
+    }
+
+    fn style(&self, scale: f32) -> Style {
+        let width = self.app.settings.borrow().default_stroke_width.max(1.0);
+        Style {
+            stroke: self.color.get(),
+            width: width * scale,
+            ..Style::default()
+        }
+    }
+
+    fn ensure_markup(&self, idx: usize) {
+        let s = &self.screens[idx];
+        if s.markup.borrow().is_some() {
+            return;
+        }
+        let Some(base) = s.base_crop() else { return };
+        let mut doc = Document::new(base);
+        doc.state.scale_factor = s.scale;
+        *s.markup.borrow_mut() = Some(Markup {
+            doc,
+            renderer: snaptern_render::CanvasRenderer::new(),
+            drawing: None,
+            text_at: None,
+        });
+        s.sel.borrow_mut().adjustable = false;
+    }
+
+    fn markup_press(&self, idx: usize, p: Point) {
+        let Some(tool) = self.tool.get() else { return };
+        let s = &self.screens[idx];
+        self.ensure_markup(idx);
+        let q = s.to_crop(p);
+        let style = self.style(s.scale);
+        let mut markup = s.markup.borrow_mut();
+        let Some(m) = markup.as_mut() else { return };
+        let shape = match tool {
+            Tool::Arrow => Shape::Arrow {
+                from: q,
+                to: q,
+                control: None,
+                double_headed: false,
+            },
+            Tool::Rect => Shape::Rect {
+                rect: Rect::new(q.x, q.y, 0.0, 0.0),
+                corner_radius: 4.0 * s.scale,
+            },
+            Tool::Pen => Shape::Freehand { points: vec![q] },
+            Tool::Blur => Shape::Blur {
+                rect: Rect::new(q.x, q.y, 0.0, 0.0),
+                radius: 10.0 * s.scale,
+            },
+            Tool::Counter => {
+                m.doc.add(
+                    Shape::Counter {
+                        center: q,
+                        number: 0,
+                        radius: 14.0 * s.scale,
+                    },
+                    style,
+                );
+                drop(markup);
+                self.render_markup(idx);
+                return;
+            }
+            Tool::Text => {
+                m.text_at = Some(q);
+                drop(markup);
+                s.ui.set_text_x(p.x);
+                s.ui.set_text_y(p.y);
+                s.ui.set_text_editing(false);
+                s.ui.set_text_editing(true);
+                self.sync(idx);
+                return;
+            }
+        };
+        let id = m.doc.add(shape, style);
+        m.drawing = Some((id, q));
+        drop(markup);
+        self.render_markup(idx);
+    }
+
+    fn markup_drag(&self, idx: usize, p: Point, shift: bool) {
+        let s = &self.screens[idx];
+        let mut q = s.to_crop(p);
+        {
+            let mut markup = s.markup.borrow_mut();
+            let Some(m) = markup.as_mut() else { return };
+            let Some((id, start)) = m.drawing else { return };
+            let Some(a) = m.doc.get_mut(id) else { return };
+            match &mut a.shape {
+                Shape::Arrow { to, .. } => {
+                    if shift {
+                        q = snap_angle(start, q);
+                    }
+                    *to = q;
+                }
+                Shape::Rect { rect, .. } | Shape::Blur { rect, .. } => {
+                    if shift {
+                        let side = (q.x - start.x).abs().max((q.y - start.y).abs());
+                        q = Point::new(
+                            start.x + side * (q.x - start.x).signum(),
+                            start.y + side * (q.y - start.y).signum(),
+                        );
+                    }
+                    *rect = Rect::from_points(start, q);
+                }
+                Shape::Freehand { points }
+                    if points.last().is_none_or(|l| l.distance(q) >= 1.5) =>
+                {
+                    points.push(q);
+                }
+                _ => {}
+            }
+        }
+        self.render_markup(idx);
+    }
+
+    fn markup_release(&self, idx: usize) {
+        let s = &self.screens[idx];
+        {
+            let mut markup = s.markup.borrow_mut();
+            let Some(m) = markup.as_mut() else { return };
+            if let Some((id, _)) = m.drawing.take() {
+                let tiny = m.doc.get(id).is_some_and(|a| {
+                    let b = a.bounds().inflate(-(a.style.width / 2.0 + 1.0));
+                    b.width < 3.0 && b.height < 3.0
+                });
+                if tiny {
+                    m.doc.remove(id);
+                }
+            }
+        }
+        self.render_markup(idx);
+    }
+
+    fn commit_text(&self, idx: usize, text: &str) {
+        let s = &self.screens[idx];
+        s.ui.set_text_editing(false);
+        s.ui.invoke_refocus();
+        let style = self.style(s.scale);
+        {
+            let mut markup = s.markup.borrow_mut();
+            let Some(m) = markup.as_mut() else { return };
+            let Some(origin) = m.text_at.take() else {
+                return;
+            };
+            if text.trim().is_empty() {
+                return;
+            }
+            m.doc.add(
+                Shape::Text {
+                    origin,
+                    text: text.to_string(),
+                    font_size: TEXT_SIZE * s.scale,
+                    bold: true,
+                    align: TextAlign::Left,
+                    background: None,
+                },
+                Style {
+                    fill: Some(style.stroke),
+                    ..style
+                },
+            );
+        }
+        self.render_markup(idx);
+    }
+
+    fn cancel_text(&self, idx: usize) {
+        let s = &self.screens[idx];
+        s.ui.set_text_editing(false);
+        s.ui.invoke_refocus();
+        if let Some(m) = s.markup.borrow_mut().as_mut() {
+            m.text_at = None;
+        }
+    }
+
+    fn render_markup(&self, idx: usize) {
+        let s = &self.screens[idx];
+        let mut markup = s.markup.borrow_mut();
+        let Some(m) = markup.as_mut() else { return };
+        let (w, h) = m.doc.base.dimensions();
+        let img = m.renderer.render(
+            &m.doc,
+            snaptern_render::Viewport {
+                source: m.doc.canvas_rect(),
+                width: w,
+                height: h,
+            },
+            None,
+            None,
+        );
+        s.ui.set_markup(crate::imaging::to_slint(&img));
+        s.ui.set_markup_visible(true);
+        drop(markup);
+        self.sync(idx);
+    }
+
+    // ---------------------------------------------------------- UI syncing
+
+    fn sync_all(&self) {
+        for i in 0..self.screens.len() {
+            self.sync(i);
+        }
+    }
+
+    /// Pushes the state of screen `idx` to its window.
+    fn sync(&self, idx: usize) {
+        let s = &self.screens[idx];
+        let ui = &s.ui;
+        let sel = s.sel.borrow();
+        let cursor = s.cursor.get();
+        let tool = self.tool.get();
+        let window_mode = self.window_mode.get();
+        let physical = self.app.settings.borrow().use_physical_pixels;
+
+        ui.set_window_mode(window_mode);
+        ui.set_lasso_mode(self.lasso_mode.get());
+        ui.set_hint(hint(self.mode, ui.get_windows_available(), window_mode).into());
+        ui.set_pointer_inside(s.inside.get());
+        ui.set_cursor_x(cursor.x);
+        ui.set_cursor_y(cursor.y);
+        ui.set_tool(tool.map_or(-1, |t| t as i32));
+
+        match sel.rect {
+            Some(r) => {
+                ui.set_has_selection(true);
+                ui.set_sel_x(r.x);
+                ui.set_sel_y(r.y);
+                ui.set_sel_w(r.width);
+                ui.set_sel_h(r.height);
+                let (w, h) = if physical {
+                    (
+                        (r.width * s.scale).round() as i64,
+                        (r.height * s.scale).round() as i64,
+                    )
+                } else {
+                    (r.width.round() as i64, r.height.round() as i64)
+                };
+                ui.set_size_label(format!("{w} × {h}").into());
+            }
+            None => {
+                ui.set_has_selection(false);
+                ui.set_size_label("".into());
+            }
+        }
+        ui.set_selecting(sel.is_creating());
+        ui.set_adjustable(sel.adjustable);
+        ui.set_hud_visible(s.hud.get() && sel.rect.is_some() && !sel.is_dragging());
+        let (w, h) = s.logical_size();
+        if sel.lasso.len() >= 2 {
+            ui.set_lasso_outline(selection::polygon_path(&sel.lasso).into());
+            ui.set_dim_path(selection::dim_outside_path(w, h, &sel.lasso).into());
+        } else {
+            ui.set_lasso_outline("".into());
+            ui.set_dim_path("".into());
+        }
+
+        // Hovered window.
+        match s.hover.get().and_then(|i| s.windows.get(i)) {
+            Some((r, info)) if sel.rect.is_none() => {
+                ui.set_hover_visible(true);
+                ui.set_hover_x(r.x);
+                ui.set_hover_y(r.y);
+                ui.set_hover_w(r.width);
+                ui.set_hover_h(r.height);
+                let name = if info.app_name.is_empty() {
+                    info.title.clone()
+                } else {
+                    info.app_name.clone()
+                };
+                let (ww, wh) = if physical {
+                    (
+                        (info.width as f32 * s.scale) as u32,
+                        (info.height as f32 * s.scale) as u32,
+                    )
+                } else {
+                    (info.width, info.height)
+                };
+                ui.set_hover_label(format!("{name}  {ww} × {wh}").trim().into());
+            }
+            _ => ui.set_hover_visible(false),
+        }
+
+        // Cursor shape.
+        let over_sel = sel.rect.is_some_and(|r| r.contains(cursor));
+        let cursor_kind = if self.mode == Mode::Color {
+            CursorKind::Crosshair as i32
+        } else if tool.is_some() && over_sel {
+            if tool == Some(Tool::Text) {
+                7
+            } else {
+                CursorKind::Crosshair as i32
+            }
+        } else if window_mode {
+            CursorKind::Arrow as i32
+        } else if s.hud.get() && !sel.is_dragging() {
+            sel.cursor_at(cursor) as i32
+        } else {
+            CursorKind::Crosshair as i32
+        };
+        ui.set_cursor_kind(cursor_kind);
+
+        // Loupe.
+        let loupe = match self.mode {
+            Mode::Color => true,
+            _ => !window_mode && !s.hud.get() && s.markup.borrow().is_none(),
+        };
+        ui.set_loupe_visible(loupe);
+        if loupe {
+            let img = &s.capture.image;
+            let (iw, ih) = (img.width() as i32, img.height() as i32);
+            let px = ((cursor.x * s.scale) as i32).clamp(0, iw - 1);
+            let py = ((cursor.y * s.scale) as i32).clamp(0, ih - 1);
+            let half = LOUPE_CELLS / 2;
+            let cx = (px - half).clamp(0, (iw - LOUPE_CELLS).max(0));
+            let cy = (py - half).clamp(0, (ih - LOUPE_CELLS).max(0));
+            ui.set_clip_x(cx);
+            ui.set_clip_y(cy);
+            ui.set_center_dx(px - cx);
+            ui.set_center_dy(py - cy);
+            let pixel = *img.get_pixel(px as u32, py as u32);
+            ui.set_hex(selection::hex(pixel).into());
+            ui.set_hex_color(slint::Color::from_rgb_u8(
+                pixel.0[0], pixel.0[1], pixel.0[2],
+            ));
+            let coords = if physical {
+                format!("{px}, {py}")
+            } else {
+                format!("{}, {}", cursor.x.round() as i32, cursor.y.round() as i32)
+            };
+            ui.set_coords(coords.into());
+        }
+    }
+}
+
+fn hint(mode: Mode, windows: bool, window_mode: bool) -> &'static str {
+    match mode {
+        _ if window_mode => "Click a window  ·  Space for area  ·  Esc to cancel",
+        Mode::Area | Mode::Window if windows => {
+            "Drag to select  ·  Click a window  ·  Space for windows"
+        }
+        Mode::Area | Mode::Window => "Drag to select  ·  Shift for square  ·  Esc to cancel",
+        Mode::Ocr => "Select the text to copy",
+        Mode::Record => "Select an area to record  ·  Enter for full screen",
+        Mode::Scroll => "Select the area that scrolls",
+        Mode::Color => "Click to copy the color",
+    }
+}
+
+/// Snaps the end point to 45° steps (Shift while drawing arrows).
+fn snap_angle(start: Point, p: Point) -> Point {
+    let (dx, dy) = (p.x - start.x, p.y - start.y);
+    let len = (dx * dx + dy * dy).sqrt();
+    let step = std::f32::consts::FRAC_PI_4;
+    let angle = (dy.atan2(dx) / step).round() * step;
+    Point::new(start.x + len * angle.cos(), start.y + len * angle.sin())
+}
+
+pub fn slint_color(c: Color) -> slint::Color {
+    slint::Color::from_argb_u8(c.a, c.r, c.g, c.b)
+}
+
+/// Makes the window cover exactly `info`'s display, above everything (incl. the menu bar).
+fn cover_display(win: &slint::Window, info: &snaptern_capture::DisplayInfo, physical: (u32, u32)) {
+    use slint::winit_030::{WinitWindowAccessor, winit};
+    let done = win.with_winit_window(|w| {
+        let target = w.available_monitors().find(|m| {
+            if m.name().is_some_and(|n| !n.is_empty() && n == info.name) {
+                return true;
+            }
+            let pos = m.position().to_logical::<f64>(m.scale_factor());
+            let same_pos =
+                (pos.x - info.x as f64).abs() < 2.0 && (pos.y - info.y as f64).abs() < 2.0;
+            let same_size = (m.size().width, m.size().height) == physical;
+            same_pos && (same_size || info.name.is_empty())
+        });
+        #[cfg(target_os = "macos")]
+        {
+            use winit::platform::macos::WindowExtMacOS;
+            if let Some(m) = &target {
+                w.set_outer_position(m.position());
+            }
+            w.set_simple_fullscreen(true);
+        }
+        #[cfg(not(target_os = "macos"))]
+        w.set_fullscreen(Some(winit::window::Fullscreen::Borderless(target)));
+        w.focus_window();
+    });
+    if done.is_none() {
+        win.set_fullscreen(true);
+    }
+}
+
+/// Moves the OS cursor (arrow-key nudging). Not possible on Wayland; there only the
+/// overlay's own crosshair moves.
+fn warp_cursor(win: &slint::Window, p: Point) {
+    use slint::winit_030::{WinitWindowAccessor, winit};
+    win.with_winit_window(|w| {
+        let _ = w.set_cursor_position(winit::dpi::LogicalPosition::new(p.x as f64, p.y as f64));
+    });
+}
+
+// ------------------------------------------------------------------ shots
+
+fn demo_session(app: &Rc<App>, mode: Mode, windows: Vec<WindowInfo>) -> Option<Rc<Session>> {
+    let info = snaptern_capture::DisplayInfo {
+        id: 1,
+        name: "Demo".into(),
+        x: 0,
+        y: 0,
+        width: 900,
+        height: 600,
+        scale_factor: 2.0,
+        primary: true,
+    };
+    let capture = DisplayCapture {
+        info,
+        image: crate::shots::demo_image(1800, 1200),
+    };
+    Session::new(app, mode, vec![capture], windows, false).ok()
+}
+
+fn drag(s: &Rc<Session>, from: (f32, f32), to: (f32, f32), release: bool) {
+    s.pointer(0, 2, 0, Point::new(from.0, from.1), false);
+    s.pointer(0, 0, 0, Point::new(from.0, from.1), false);
+    let steps = 8;
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let p = Point::new(from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+        s.pointer(0, 2, 0, p, false);
+    }
+    if release {
+        s.pointer(0, 1, 0, Point::new(to.0, to.1), false);
+    }
+}
 
 /// Demo states for `--screenshots` (see shots.rs).
-pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
-    use slint::ComponentHandle;
-    let _ = app;
-    let w = crate::OverlayWindow::new().unwrap();
-    shot("overlay", w.window(), 900, 600);
+pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
+    // Selecting: crosshair selection in progress with loupe and size label.
+    if let Some(s) = demo_session(app, Mode::Area, Vec::new()) {
+        drag(&s, (190.0, 150.0), (560.0, 372.0), false);
+        shot("overlay-select", s.screens[0].ui.window(), 900, 600);
+    }
+
+    // Quick markup: finished selection, HUD toolbar and a few annotations.
+    let previous = app.settings.borrow().after_capture;
+    app.settings.borrow_mut().after_capture = AfterCapture::QuickMarkup;
+    if let Some(s) = demo_session(app, Mode::Area, Vec::new()) {
+        drag(&s, (170.0, 110.0), (700.0, 430.0), true);
+        s.select_tool(Some(Tool::Rect));
+        drag(&s, (240.0, 168.0), (480.0, 222.0), true);
+        s.select_tool(Some(Tool::Arrow));
+        drag(&s, (620.0, 360.0), (490.0, 230.0), true);
+        s.select_tool(Some(Tool::Counter));
+        drag(&s, (230.0, 300.0), (230.0, 300.0), true);
+        drag(&s, (230.0, 350.0), (230.0, 350.0), true);
+        s.select_tool(Some(Tool::Arrow));
+        s.screens[0].cursor.set(Point::new(600.0, 300.0));
+        s.sync(0);
+        shot("overlay-markup", s.screens[0].ui.window(), 900, 600);
+    }
+    app.settings.borrow_mut().after_capture = previous;
+
+    // Window mode: hovering a window highlights it.
+    let demo_window = WindowInfo {
+        id: 7,
+        title: "Notes".into(),
+        app_name: "Notes".into(),
+        x: 112,
+        y: 75,
+        width: 675,
+        height: 450,
+    };
+    if let Some(s) = demo_session(app, Mode::Window, vec![demo_window]) {
+        s.pointer(0, 2, 0, Point::new(420.0, 300.0), false);
+        shot("overlay-window", s.screens[0].ui.window(), 900, 600);
+    }
+
+    // Color picker: loupe only.
+    if let Some(s) = demo_session(app, Mode::Color, Vec::new()) {
+        s.pointer(0, 2, 0, Point::new(126.0, 82.0), false);
+        shot("overlay-color", s.screens[0].ui.window(), 900, 600);
+    }
+
+    // Record: area selected, record HUD.
+    if let Some(s) = demo_session(app, Mode::Record, Vec::new()) {
+        drag(&s, (220.0, 140.0), (680.0, 420.0), true);
+        shot("overlay-record", s.screens[0].ui.window(), 900, 600);
+    }
+
+    crate::capture_flow::shots(app, shot);
 }

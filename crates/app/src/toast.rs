@@ -1,0 +1,81 @@
+//! Floating confirmation toast ("Copied to clipboard") shown after captures that leave no
+//! window open. Owner: capture-ux agent.
+
+use crate::ToastWindow;
+use crate::window_flags::{Flags, with_flags};
+use slint::ComponentHandle;
+use std::cell::RefCell;
+use std::time::Duration;
+
+const VISIBLE_FOR: Duration = Duration::from_millis(1800);
+
+struct State {
+    window: ToastWindow,
+    timer: slint::Timer,
+}
+
+thread_local! {
+    static TOAST: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+pub fn show(text: &str) {
+    show_with_swatch(text, None);
+}
+
+/// Toast with a color dot instead of the check mark (color picker).
+pub fn show_with_swatch(text: &str, swatch: Option<slint::Color>) {
+    log::info!("{text}");
+    TOAST.with(|t| {
+        let mut t = t.borrow_mut();
+        if t.is_none() {
+            let Ok(window) = with_flags(Flags::TOAST, ToastWindow::new) else {
+                return;
+            };
+            *t = Some(State {
+                window,
+                timer: slint::Timer::default(),
+            });
+        }
+        let Some(state) = t.as_ref() else { return };
+        let w = &state.window;
+        w.set_text(text.into());
+        w.set_swatch(swatch.unwrap_or(slint::Color::from_argb_u8(0, 0, 0, 0)));
+        w.set_shown(true);
+        if let Err(e) = with_flags(Flags::TOAST, || w.show()) {
+            log::warn!("toast: {e}");
+            return;
+        }
+        if let Some(d) = crate::capture_flow::primary_display() {
+            let win = w.window();
+            let width = win.size().to_logical(win.scale_factor()).width.max(160.0);
+            win.set_position(slint::LogicalPosition::new(
+                d.x as f32 + (d.width as f32 - width) / 2.0,
+                d.y as f32 + d.height as f32 - 140.0,
+            ));
+        }
+        let weak = w.as_weak();
+        state
+            .timer
+            .start(slint::TimerMode::SingleShot, VISIBLE_FOR, move || {
+                if let Some(w) = weak.upgrade() {
+                    let _ = w.hide();
+                }
+            });
+    });
+}
+
+/// Demo state for `--screenshots`.
+pub fn shots(shot: crate::shots::Shot) {
+    if let Ok(w) = ToastWindow::new() {
+        w.set_text("Copied to clipboard".into());
+        w.set_stage_width(360.0);
+        w.set_stage_height(80.0);
+        w.set_backdrop(crate::imaging::to_slint(&crate::shots::demo_image(
+            720, 160,
+        )));
+        shot("toast", w.window(), 360, 80);
+        w.set_text("Copied #FF3B30".into());
+        w.set_swatch(slint::Color::from_rgb_u8(0xff, 0x3b, 0x30));
+        shot("toast-color", w.window(), 360, 80);
+    }
+}

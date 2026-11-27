@@ -39,6 +39,8 @@ impl App {
 
     /// Runs the initial command, then the event loop until the user quits.
     pub fn run(self: &Rc<Self>, command: Command) -> anyhow::Result<()> {
+        crate::window_flags::install_backend();
+        crate::ipc::listen(self);
         crate::hotkeys::install(self);
         crate::tray::install(self);
         self.dispatch(command);
