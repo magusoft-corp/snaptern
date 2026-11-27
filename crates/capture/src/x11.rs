@@ -432,7 +432,9 @@ impl X11 {
                     .send_request(&x::GetWindowAttributes { window: client }),
             )
             .ok()?;
-        if attrs.map_state() != x::MapState::Viewable || attrs.class() == x::WindowClass::InputOnly
+        if attrs.map_state() != x::MapState::Viewable
+            || attrs.class() == x::WindowClass::InputOnly
+            || attrs.override_redirect()
         {
             return None;
         }

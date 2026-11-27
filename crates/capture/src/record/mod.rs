@@ -832,6 +832,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recorder_can_move_across_threads() {
+        fn assert_send<T: Send>() {}
+        assert_send::<Recorder>();
+    }
+
+    #[test]
     fn clock_excludes_pauses() {
         let c = Clock::new();
         assert!(c.is_paused());

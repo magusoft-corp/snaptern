@@ -91,9 +91,26 @@ pub(crate) fn split_desktop(desktop: &RgbaImage, displays: &[DisplayInfo]) -> Ve
 }
 
 pub(crate) fn capture_all() -> Result<Vec<DisplayCapture>, CaptureError> {
-    let displays = xcap_backend::displays()?;
+    // Display geometry comes from XWayland/wlr-output; without it the whole desktop
+    // becomes a single display.
+    let displays = xcap_backend::displays().ok().filter(|d| !d.is_empty());
     match portal_screenshot() {
-        Ok(desktop) => Ok(split_desktop(&desktop, &displays)),
+        Ok(desktop) => Ok(match displays {
+            Some(displays) => split_desktop(&desktop, &displays),
+            None => vec![DisplayCapture {
+                info: DisplayInfo {
+                    id: 0,
+                    name: "Screen".into(),
+                    x: 0,
+                    y: 0,
+                    width: desktop.width(),
+                    height: desktop.height(),
+                    scale_factor: 1.0,
+                    primary: true,
+                },
+                image: desktop,
+            }],
+        }),
         Err(CaptureError::PermissionDenied) => Err(CaptureError::PermissionDenied),
         Err(e) => {
             log::warn!("portal screenshot failed ({e}); trying compositor-specific capture");
