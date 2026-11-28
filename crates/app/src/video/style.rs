@@ -450,6 +450,7 @@ fn fallback_backdrop_model(backdrop: &Backdrop, short: f32) -> BackdropModel {
         aspect: aspect as i32,
         can_blur: false,
         padding_percent: true,
+        color: slint::Color::default(),
     }
 }
 

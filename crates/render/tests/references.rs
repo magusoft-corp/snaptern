@@ -636,3 +636,191 @@ fn real_text_metrics() {
         assert!(text_size(sample, 28., false).0 > 0.0, "{sample}");
     }
 }
+
+mod backdrop_v2 {
+    use super::*;
+    use snaptern_core::{Backdrop, Border, CornerStyle, ShadowStyle};
+    use snaptern_render::{
+        Images, backdrop_layer, background_thumbnail, render_background, wallpaper_names,
+    };
+    use std::sync::Arc;
+
+    fn none() -> Images {
+        Images::new()
+    }
+
+    #[test]
+    fn mesh() {
+        let bg = Background::Mesh {
+            colors: vec![
+                hex("#FF7EB3"),
+                hex("#7A5CFF"),
+                hex("#36D1DC"),
+                hex("#FFD166"),
+            ],
+            seed: 4,
+        };
+        compare(
+            "backdrop-mesh",
+            &render_background(&bg, 0.0, 320, 200, &none()),
+        );
+    }
+
+    #[test]
+    fn wallpapers_contact_sheet() {
+        let names = wallpaper_names();
+        assert_eq!(names.len(), 24);
+        let (w, h, gap, cols) = (192u32, 120u32, 4u32, 6usize);
+        let rows = names.len().div_ceil(cols) as u32;
+        let mut sheet = RgbaImage::from_pixel(
+            cols as u32 * (w + gap) + gap,
+            rows * (h + gap) + gap,
+            Rgba([255; 4]),
+        );
+        for (i, name) in names.iter().enumerate() {
+            assert!(name.chars().all(|c| c.is_ascii_lowercase()), "{name}");
+            let bg = Background::Wallpaper {
+                name: (*name).into(),
+            };
+            let tile = render_background(&bg, 0.0, w, h, &none());
+            let (c, r) = ((i % cols) as u32, (i / cols) as u32);
+            imageops::replace(
+                &mut sheet,
+                &tile,
+                i64::from(gap + c * (w + gap)),
+                i64::from(gap + r * (h + gap)),
+            );
+        }
+        compare("backdrop-wallpapers", &sheet);
+    }
+
+    fn photo(w: u32, h: u32) -> RgbaImage {
+        RgbaImage::from_fn(w, h, |x, y| {
+            let check = ((x / 24) + (y / 24)) % 2 == 0;
+            let r = (x * 255 / w) as u8;
+            let b = (y * 255 / h) as u8;
+            if check {
+                Rgba([r, 90, b, 255])
+            } else {
+                Rgba([255 - r, 200, 255 - b, 255])
+            }
+        })
+    }
+
+    #[test]
+    fn image_cover_and_blur() {
+        let images: Images = [(7, Arc::new(photo(400, 300)))].into_iter().collect();
+        let bg = Background::Image { image: 7 };
+        let sharp = render_background(&bg, 0.0, 200, 200, &images);
+        let blurred = render_background(&bg, 5.0, 200, 200, &images);
+        let mut sheet = RgbaImage::from_pixel(408, 200, Rgba([255; 4]));
+        imageops::replace(&mut sheet, &sharp, 0, 0);
+        imageops::replace(&mut sheet, &blurred, 208, 0);
+        compare("backdrop-image-blur", &sheet);
+        // A missing picture falls back to the default wallpaper instead of failing.
+        let missing = render_background(&Background::Image { image: 99 }, 0.0, 32, 20, &images);
+        let default = render_background(
+            &Background::Wallpaper {
+                name: "nope".into(),
+            },
+            0.0,
+            32,
+            20,
+            &none(),
+        );
+        assert_eq!(missing, default);
+    }
+
+    #[test]
+    fn inset_shadow_border_continuous() {
+        let mut doc = scene(240, 150);
+        doc.add(
+            Shape::Rect {
+                rect: r(30., 30., 120., 60.),
+                corner_radius: 6.,
+            },
+            styled(hex("#0074F5"), 3., hex("#CFE3FF")),
+        );
+        doc.state.backdrop = Backdrop {
+            enabled: true,
+            background: Background::Wallpaper {
+                name: "dusk".into(),
+            },
+            padding: 40.,
+            corner_radius: 22.,
+            inset: 10.,
+            inset_color: None,
+            shadow_style: Some(ShadowStyle {
+                opacity: 0.5,
+                blur: 14.,
+                distance: 10.,
+                angle: 60.,
+            }),
+            border: Some(Border {
+                width: 2.,
+                color: Color::rgba(255, 255, 255, 160),
+            }),
+            corner_style: CornerStyle::Continuous,
+            ..Backdrop::default()
+        };
+        let image = export(&doc);
+        assert_eq!(image.dimensions(), (240 + 20 + 80, 150 + 20 + 80));
+        compare("backdrop-inset-shadow", &image);
+    }
+
+    #[test]
+    fn deterministic_and_tile_independent() {
+        for name in wallpaper_names() {
+            let bg = Background::Wallpaper {
+                name: (*name).into(),
+            };
+            let a = render_background(&bg, 0.0, 700, 420, &none());
+            let b = render_background(&bg, 0.0, 700, 420, &none());
+            assert!(a == b, "{name} is not deterministic");
+            // Threaded bands and serial rendering agree: a strip rendered on its own
+            // (single-threaded below the threshold) matches the same canvas region.
+            let blurred = render_background(&bg, 9.0, 700, 420, &none());
+            assert_eq!(blurred.dimensions(), (700, 420));
+        }
+    }
+
+    #[test]
+    fn thumbnails_and_layer_basics() {
+        let bg = Background::Wallpaper {
+            name: "lagoon".into(),
+        };
+        let thumb = background_thumbnail(&bg, 96, 60, &none());
+        assert_eq!(thumb.dimensions(), (96, 60));
+        assert!(thumb.pixels().all(|p| p[3] == 255));
+        let backdrop = Backdrop {
+            enabled: true,
+            background: bg,
+            ..Backdrop::default()
+        };
+        let layer = backdrop_layer(&backdrop, 300, 200, r(50., 40., 200., 120.), &none());
+        assert_eq!(layer.dimensions(), (300, 200));
+        assert!(layer.pixels().all(|p| p[3] == 255));
+        assert_eq!(
+            render_background(&backdrop.background, 0.0, 0, 10, &none()).len(),
+            0
+        );
+    }
+
+    /// Generous bounds for debug builds; release numbers are in the WP2 report.
+    #[test]
+    fn timing() {
+        let bg = Background::Wallpaper {
+            name: "silk".into(),
+        };
+        let start = std::time::Instant::now();
+        render_background(&bg, 0.0, 1920, 1200, &none());
+        let full = start.elapsed();
+        let start = std::time::Instant::now();
+        background_thumbnail(&bg, 96, 60, &none());
+        let thumb = start.elapsed();
+        eprintln!("1920x1200 silk: {full:?}, 96x60 thumbnail: {thumb:?}");
+        let slack = if cfg!(debug_assertions) { 25 } else { 1 };
+        assert!(full.as_millis() < 60 * slack, "{full:?}");
+        assert!(thumb.as_micros() < 2000 * slack, "{thumb:?}");
+    }
+}

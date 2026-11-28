@@ -185,7 +185,7 @@ pub(crate) fn rounded_coverage(rect: Rect, rx: f32, ry: f32, x: i32, y: i32) -> 
     (0.5 + (1.0 - length) * length / gradient).clamp(0.0, 1.0)
 }
 
-fn bilinear(image: &RgbaImage, x: f32, y: f32, straight: bool) -> [u8; 4] {
+pub(crate) fn bilinear(image: &RgbaImage, x: f32, y: f32, straight: bool) -> [u8; 4] {
     let x = x.clamp(0.0, (image.width() - 1) as f32);
     let y = y.clamp(0.0, (image.height() - 1) as f32);
     let (left, top) = (x as u32, y as u32);

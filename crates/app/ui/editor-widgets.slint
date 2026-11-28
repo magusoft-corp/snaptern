@@ -68,31 +68,14 @@ export struct EdCrop {
     unit: string,
 }
 
-export struct EdBackdrop {
-    enabled: bool,
-    preset: int,
-    padding: float,
-    radius: float,
-    shadow: float,
-    aspect: int,
-}
-
-export struct EdBackdropPreset {
-    a: color,
-    b: color,
-    angle: float,
-    // Spoken name ("Sunset gradient").
-    name: string,
-}
-
+// Backdrop preview: `image` (rendered by snaptern-render) fills `rect` under the canvas;
+// `cap` covers the card at `cap-rect` above it (corners, inset ring, border).
 export struct EdBackdropView {
     enabled: bool,
     rect: EdRect,
-    a: color,
-    b: color,
-    angle: float,
-    radius: length,
-    shadow: float,
+    image: image,
+    cap: image,
+    cap-rect: EdRect,
 }
 
 export struct EdColorInfo {
