@@ -1,6 +1,7 @@
 //! Integration tests against the system ffmpeg; each test is skipped when ffmpeg is missing.
 
 use image::{Rgba, RgbaImage};
+use snaptern_core::cursor_track::Click;
 use snaptern_core::video::{ExportOptions, VideoFormat, VideoProject};
 use snaptern_core::{Annotation, Rect, Shape, Style, TimeRange};
 use snaptern_media::{
@@ -331,6 +332,58 @@ fn cuts_and_markups_are_mapped_to_output_time() {
     assert!(luma(&f3, 50, 50) < 40 && luma(&f3, 230, 50) < 40);
     let f = at(1.1);
     assert!(luma(&f, 230, 50) > 200, "markup 2 continues after the cut");
+}
+
+/// Brightest pixel in the square of half-size `r` around (cx, cy).
+fn max_luma(img: &RgbaImage, cx: u32, cy: u32, r: u32) -> u32 {
+    let mut best = 0;
+    for y in cy.saturating_sub(r)..(cy + r).min(img.height()) {
+        for x in cx.saturating_sub(r)..(cx + r).min(img.width()) {
+            best = best.max(luma(img, x, y));
+        }
+    }
+    best
+}
+
+#[test]
+fn clicks_get_ripples_in_output_time() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = black_clip(dir.path(), 3.0);
+    let mut p = project_for(&src);
+    let info = probe(&src).unwrap();
+    let opts = ExportOptions::default();
+    p.clicks = vec![
+        Click {
+            t: 1.2,
+            x: 100.0,
+            y: 120.0,
+        },
+        // Inside the cut: never shown.
+        Click {
+            t: 0.7,
+            x: 250.0,
+            y: 120.0,
+        },
+    ];
+    // Clicks alone don't force a re-encode while they are hidden.
+    assert_eq!(
+        export_method(&p, &opts, &info, None),
+        ExportMethod::StreamCopy
+    );
+    p.show_clicks = true;
+    p.add_cut(0.5, 1.0);
+    let out = dir.path().join("clicks.mp4");
+    export(&p, &opts, &no_overlay, &out, &mut |_| true).unwrap();
+    let at = |t: f64| extract_frame(&out, t, 0).unwrap();
+    // Source 1.2 is output 0.7; the ripple lasts under half a second.
+    let during = at(0.78);
+    assert!(max_luma(&during, 100, 120, 20) > 150, "ripple drawn");
+    assert!(max_luma(&during, 250, 120, 20) < 40, "cut click dropped");
+    assert!(max_luma(&at(0.3), 250, 120, 20) < 40);
+    assert!(max_luma(&at(1.6), 100, 120, 20) < 40, "ripple gone");
 }
 
 #[test]

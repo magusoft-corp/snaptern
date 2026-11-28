@@ -32,7 +32,7 @@ for name in libx264 "$webm_video" libopus aac gif; do
     require_entry "$encoders" "$name"
 done
 filters=$("$ffmpeg" -hide_banner -filters)
-for name in palettegen paletteuse; do
+for name in palettegen paletteuse atempo; do
     require_entry "$filters" "$name"
 done
 devices=$("$ffmpeg" -hide_banner -devices)

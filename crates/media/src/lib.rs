@@ -11,7 +11,7 @@
 //! - demuxers: mov/mp4, matroska/webm, image2, png_pipe, gif, lavfi (hardware-encoder probe)
 //! - muxers: mp4, webm, gif, image2, image2pipe, f32le, null, framecrc
 //! - filters: setpts, asetpts, concat, overlay, scale, crop, fps, format, null, palettegen,
-//!   paletteuse, showinfo, aresample, color (lavfi source), hwupload (vaapi)
+//!   paletteuse, showinfo, aresample, atempo, color (lavfi source), hwupload (vaapi)
 //! - protocols: file, pipe
 //!
 //! CONTRACT (owned by the media agent — keep these signatures stable):
@@ -28,7 +28,9 @@ mod probe;
 pub mod process;
 
 pub use encoders::{H264Encoder, h264_encoder, webm_encoder};
-pub use export::{ExportMethod, GIF_DEFAULT_FPS, GIF_DEFAULT_MAX_WIDTH, export_method};
+pub use export::{
+    ExportMethod, GIF_DEFAULT_FPS, GIF_DEFAULT_MAX_WIDTH, click_ripple, export_method,
+};
 pub use frames::{AudioReader, FrameReader, FrameReaderOptions, extract_keyframe};
 pub use probe::keyframes;
 
