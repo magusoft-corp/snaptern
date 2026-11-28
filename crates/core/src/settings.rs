@@ -125,6 +125,8 @@ pub struct Settings {
     pub record_microphone: bool,
     pub record_system_audio: bool,
     pub record_show_clicks: bool,
+    /// Record the mouse pointer (separate from `show_cursor`, which is for screenshots).
+    pub record_show_cursor: bool,
     pub ocr_join_lines: bool,
     pub ocr_languages: Vec<String>,
     pub use_physical_pixels: bool,
@@ -158,6 +160,7 @@ impl Default for Settings {
             record_microphone: false,
             record_system_audio: false,
             record_show_clicks: true,
+            record_show_cursor: true,
             ocr_join_lines: false,
             ocr_languages: vec!["en".into(), "latin".into()],
             use_physical_pixels: false,

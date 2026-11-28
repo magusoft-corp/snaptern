@@ -1,49 +1,11 @@
 //! Cursor track recorded next to a video so the editor can restyle or smooth the cursor.
 
 use super::Clock;
-use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+pub use snaptern_core::cursor_track::{CursorSample, CursorTrack, path_for as cursor_track_path};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
-
-/// Cursor positions in video pixels, timestamps in seconds on the recording timeline
-/// (paused time excluded). Samples are taken at ~60 Hz and stored only when something changed.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CursorTrack {
-    pub version: u32,
-    /// Size of the captured area in video pixels.
-    pub width: u32,
-    pub height: u32,
-    pub samples: Vec<CursorSample>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct CursorSample {
-    pub t: f64,
-    pub x: f32,
-    pub y: f32,
-    /// Bit 0 left, bit 1 right, bit 2 middle.
-    pub buttons: u8,
-}
-
-impl CursorTrack {
-    pub fn load(path: &Path) -> std::io::Result<CursorTrack> {
-        let data = std::fs::read(path)?;
-        serde_json::from_slice(&data).map_err(std::io::Error::other)
-    }
-
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let data = serde_json::to_vec(self).map_err(std::io::Error::other)?;
-        std::fs::write(path, data)
-    }
-}
-
-/// `<output stem>.cursor.json` next to the recording.
-pub fn cursor_track_path(output: &Path) -> PathBuf {
-    output.with_extension("cursor.json")
-}
 
 /// Maps pointer coordinates (platform pointer space) into video pixels.
 #[derive(Debug, Clone, Copy)]
@@ -72,7 +34,7 @@ impl Tracker {
             .name("cursor-track".into())
             .spawn(move || {
                 let mut samples: Vec<CursorSample> = Vec::new();
-                let mut last_t = -1.0f64;
+                let mut last_t = 0u64;
                 while !stop_flag.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_micros(16_667));
                     if clock.is_paused() {
@@ -81,15 +43,20 @@ impl Tracker {
                     let Some((px, py, buttons)) = source.query() else {
                         continue;
                     };
-                    let t = clock.elapsed().as_secs_f64();
+                    let t_ms = clock.elapsed().as_millis() as u64;
                     let x = ((px - mapping.origin_x) * mapping.scale) as f32;
                     let y = ((py - mapping.origin_y) * mapping.scale) as f32;
                     let changed = samples
                         .last()
-                        .is_none_or(|s| s.x != x || s.y != y || s.buttons != buttons);
-                    if changed || t - last_t >= 1.0 {
-                        samples.push(CursorSample { t, x, y, buttons });
-                        last_t = t;
+                        .is_none_or(|s| s.x != x || s.y != y || s.pressed != buttons);
+                    if changed || t_ms.saturating_sub(last_t) >= 1000 {
+                        samples.push(CursorSample {
+                            t_ms,
+                            x,
+                            y,
+                            pressed: buttons,
+                        });
+                        last_t = t_ms;
                     }
                 }
                 samples
@@ -106,10 +73,8 @@ impl Tracker {
         self.stop.store(true, Ordering::Relaxed);
         let samples = self.handle.join().unwrap_or_default();
         CursorTrack {
-            version: 1,
-            width: self.mapping.width,
-            height: self.mapping.height,
             samples,
+            ..CursorTrack::new(self.mapping.width, self.mapping.height)
         }
     }
 }
@@ -207,32 +172,5 @@ impl PointerSource {
     }
     fn query(&mut self) -> Option<(f64, f64, u8)> {
         None
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn track_round_trips() {
-        let dir = std::env::temp_dir().join(format!("snaptern-cursor-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = cursor_track_path(&dir.join("rec.mp4"));
-        assert!(path.ends_with("rec.cursor.json"));
-        let track = CursorTrack {
-            version: 1,
-            width: 640,
-            height: 480,
-            samples: vec![CursorSample {
-                t: 0.5,
-                x: 10.0,
-                y: 20.5,
-                buttons: 1,
-            }],
-        };
-        track.save(&path).unwrap();
-        assert_eq!(CursorTrack::load(&path).unwrap(), track);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

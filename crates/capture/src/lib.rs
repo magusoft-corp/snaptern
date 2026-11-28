@@ -23,7 +23,8 @@ use std::path::PathBuf;
 
 pub use record::cursor::{CursorSample, CursorTrack, cursor_track_path};
 pub use record::{
-    Recorder, set_wayland_restore_token, system_audio_supported, warm_up, wayland_restore_token,
+    Recorder, cursor_tracking_supported, set_wayland_restore_token, system_audio_supported,
+    warm_up, wayland_restore_token,
 };
 pub use shadow::{ShadowPadding, add_window_shadow, shadow_padding};
 #[cfg(target_os = "linux")]

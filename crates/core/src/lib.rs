@@ -3,6 +3,7 @@
 
 pub mod annotation;
 pub mod color;
+pub mod cursor_track;
 pub mod document;
 pub mod geom;
 pub mod history;
