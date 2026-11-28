@@ -49,6 +49,30 @@ fn begin(app: &Rc<App>, mode: CaptureMode) {
     }
 }
 
+/// Opens the clipboard's image in the editor as if it had just been captured (copied
+/// image files open in the viewer instead). Returns whether something was opened.
+pub fn open_clipboard(app: &Rc<App>) -> bool {
+    match crate::clipboard::paste() {
+        Some(crate::clipboard::Pasted::Image(img)) => {
+            log::info!(
+                "pasted a {}x{} image from the clipboard",
+                img.width(),
+                img.height()
+            );
+            crate::editor::open_image(app, img, 1.0);
+            true
+        }
+        Some(crate::clipboard::Pasted::Files(files)) => {
+            app.open_paths(&files);
+            true
+        }
+        None => {
+            crate::toast::show("There's no image on the clipboard");
+            false
+        }
+    }
+}
+
 /// Full-screen capture of the display under the cursor.
 fn capture_screen(app: &Rc<App>) {
     let id = display_under_cursor().map(|d| d.id);

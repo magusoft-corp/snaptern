@@ -13,6 +13,20 @@ enum Request {
     Image(image::RgbaImage),
     Text(String),
     PasteImage(Sender<Option<image::RgbaImage>>),
+    Paste(Sender<Option<Pasted>>),
+}
+
+/// What "paste" found on the clipboard.
+pub enum Pasted {
+    Image(image::RgbaImage),
+    /// Files copied in a file manager.
+    Files(Vec<std::path::PathBuf>),
+}
+
+fn read_image(clipboard: &mut arboard::Clipboard) -> Option<image::RgbaImage> {
+    clipboard.get_image().ok().and_then(|d| {
+        image::RgbaImage::from_raw(d.width as u32, d.height as u32, d.bytes.into_owned())
+    })
 }
 
 fn worker() -> anyhow::Result<&'static Sender<Request>> {
@@ -49,14 +63,21 @@ fn worker() -> anyhow::Result<&'static Sender<Request>> {
                                 }
                             }
                             Request::PasteImage(reply) => {
-                                let img = clipboard.get_image().ok().and_then(|d| {
-                                    image::RgbaImage::from_raw(
-                                        d.width as u32,
-                                        d.height as u32,
-                                        d.bytes.into_owned(),
-                                    )
-                                });
-                                let _ = reply.send(img);
+                                let _ = reply.send(read_image(&mut clipboard));
+                            }
+                            Request::Paste(reply) => {
+                                let pasted =
+                                    read_image(&mut clipboard).map(Pasted::Image).or_else(|| {
+                                        let files: Vec<_> = clipboard
+                                            .get()
+                                            .file_list()
+                                            .ok()?
+                                            .into_iter()
+                                            .filter(|p| p.is_file())
+                                            .collect();
+                                        (!files.is_empty()).then_some(Pasted::Files(files))
+                                    });
+                                let _ = reply.send(pasted);
                             }
                         }
                     }
@@ -86,6 +107,15 @@ pub fn copy_text(text: &str) -> anyhow::Result<()> {
 pub fn paste_image() -> Option<image::RgbaImage> {
     let (tx, rx) = channel();
     worker().ok()?.send(Request::PasteImage(tx)).ok()?;
+    rx.recv_timeout(std::time::Duration::from_secs(3))
+        .ok()
+        .flatten()
+}
+
+/// Image (or copied image files) currently on the clipboard.
+pub fn paste() -> Option<Pasted> {
+    let (tx, rx) = channel();
+    worker().ok()?.send(Request::Paste(tx)).ok()?;
     rx.recv_timeout(std::time::Duration::from_secs(3))
         .ok()
         .flatten()

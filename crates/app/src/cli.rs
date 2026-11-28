@@ -19,6 +19,8 @@ pub enum Command {
     Home,
     Capture(CaptureMode, u32),
     Record,
+    /// Open the clipboard's image in the editor.
+    Paste,
     /// Files to open; several images open in one editor that steps through them.
     Open(Vec<PathBuf>),
     Settings,
@@ -49,6 +51,7 @@ pub fn parse(args: impl Iterator<Item = String>) -> anyhow::Result<Command> {
         }
         match arg.as_str() {
             "record" => cmd = Some(Command::Record),
+            "paste" => cmd = Some(Command::Paste),
             "settings" => cmd = Some(Command::Settings),
             "--background" => cmd = Some(Command::Background),
             "capture" => {}
@@ -108,6 +111,7 @@ Commands:
   ocr        Copy text from a selected area
   color      Pick a color from the screen
   record     Record the screen
+  paste      Edit the image on the clipboard
   open FILE… Open images, projects or videos (several images: use ← → to browse)
   settings   Open settings
 

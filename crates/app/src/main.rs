@@ -23,6 +23,8 @@ mod hotkeys;
 mod tray;
 // Capture UX helpers (capture-ux agent).
 mod countdown;
+#[cfg(target_os = "linux")]
+mod desktop_entry;
 mod ipc;
 mod logging;
 #[cfg(target_os = "macos")]

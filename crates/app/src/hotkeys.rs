@@ -171,9 +171,47 @@ mod portal {
         static APP: RefCell<Weak<App>> = const { RefCell::new(Weak::new()) };
     }
 
+    /// A session-bus connection registered as `com.magusoft.snaptern`. The portal finds a
+    /// just-written desktop entry only after its file monitor noticed it, so registration
+    /// is retried for a few seconds, each time on a fresh connection.
+    async fn register_app_id() -> ashpd::Result<ashpd::zbus::Connection> {
+        let app_id = crate::desktop_entry::APP_ID;
+        let mut last = None;
+        for attempt in 0..20 {
+            let conn = ashpd::zbus::Connection::session().await?;
+            let id = ashpd::AppID::try_from(app_id)?;
+            match ashpd::register_host_app_with_connection(conn.clone(), id).await {
+                Ok(()) => {
+                    log::info!(
+                        "registered portal app id {app_id} (attempt {})",
+                        attempt + 1
+                    );
+                    return Ok(conn);
+                }
+                Err(e) => {
+                    log::debug!("registering the portal app id: {e}");
+                    last = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+            }
+        }
+        if let Some(e) = &last {
+            log::warn!("registering the portal app id {app_id} failed: {e}");
+        }
+        // Fall back to the portal's own guess (works when started from the app menu).
+        ashpd::zbus::Connection::session().await.map_err(Into::into)
+    }
+
     /// Binds the shortcuts through the portal on a background thread (non-blocking; the
     /// desktop may show a one-time confirmation dialog). Failures only log.
+    ///
+    /// GNOME remembers approved shortcuts per app ID. A host (non-Flatpak) app's ID is
+    /// otherwise guessed from its systemd scope, which differs between autostart, the app
+    /// menu and a terminal, so the shortcuts were lost or asked for again. The portal
+    /// connection therefore first registers the fixed ID `com.magusoft.snaptern`
+    /// (org.freedesktop.host.portal.Registry, needs the matching desktop entry).
     pub fn install(app: &Rc<App>) {
+        let registered_id = crate::desktop_entry::ensure_allowed();
         APP.with(|a| *a.borrow_mut() = Rc::downgrade(app));
         let hotkeys = app.settings.borrow().hotkeys.clone();
         let shortcuts: Vec<NewShortcut> = ACTIONS
@@ -187,15 +225,29 @@ mod portal {
             .name("snaptern-shortcuts".into())
             .spawn(move || {
                 let result: ashpd::Result<()> = ashpd::zbus::block_on(async move {
-                    let portal = GlobalShortcuts::new().await?;
+                    // A connection of its own: the registration must be its first call.
+                    let conn = if registered_id {
+                        register_app_id().await?
+                    } else {
+                        ashpd::zbus::Connection::session().await?
+                    };
+                    let portal = GlobalShortcuts::with_connection(conn).await?;
                     let session = portal.create_session(Default::default()).await?;
-                    portal
+                    let bound = portal
                         .bind_shortcuts(&session, &shortcuts, None, Default::default())
                         .await?
                         .response()?;
+                    for s in bound.shortcuts() {
+                        log::info!(
+                            "global shortcut {} = {}",
+                            s.id(),
+                            s.trigger_description()
+                        );
+                    }
                     let mut activated = portal.receive_activated().await?;
                     while let Some(ev) = activated.next().await {
                         let id = ev.shortcut_id().to_string();
+                        log::info!("global shortcut activated: {id}");
                         let _ = slint::invoke_from_event_loop(move || {
                             let app = APP.with(|a| a.borrow().upgrade());
                             if let (Some(app), Some(cmd)) = (app, command_for(&id)) {

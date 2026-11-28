@@ -55,6 +55,7 @@ fn build(app: &Rc<App>) -> anyhow::Result<()> {
         &item("ocr", "Copy Text (OCR)", Some(&hk.ocr_area)),
         &item("color", "Pick Color", Some(&hk.color_picker)),
         &PredefinedMenuItem::separator(),
+        &item("paste", "Edit Clipboard Image", None),
         &item("open", "Open…", None),
         &item("home", "Show Home", None),
         &item("settings", "Settings…", None),
@@ -121,6 +122,7 @@ fn handle(id: &str) {
         "window" => Command::Capture(CaptureMode::Window, 0),
         "scroll" => Command::Capture(CaptureMode::Scrolling, 0),
         "record" => Command::Record,
+        "paste" => Command::Paste,
         "ocr" => Command::Capture(CaptureMode::Ocr, 0),
         "color" => Command::Capture(CaptureMode::ColorPicker, 0),
         // The home window has the file picker.

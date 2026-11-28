@@ -825,6 +825,8 @@ fn auto_launch() -> Option<auto_launch::AutoLaunch> {
         .set_app_name("Snaptern")
         .set_app_path(exe.to_str()?)
         .set_args(&["--background"])
+        // Per user (HKCU Run key), even when running as an administrator.
+        .set_windows_enable_mode(auto_launch::WindowsEnableMode::CurrentUser)
         .build()
         .ok()
 }

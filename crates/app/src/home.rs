@@ -57,10 +57,11 @@ pub fn refresh(app: &Rc<App>) {
 fn shortcut_hints(app: &Rc<App>) -> Vec<SharedString> {
     let settings = app.settings.borrow();
     let keys = &settings.hotkeys;
+    // The last tile also hints at pasting a clipboard image into the editor.
     let open = if cfg!(target_os = "macos") {
-        "⌘O"
+        "⌘O · ⌘V"
     } else {
-        "Ctrl+O"
+        "Ctrl+O · Ctrl+V"
     };
     // Same order as the tiles in home.slint.
     [
@@ -110,6 +111,13 @@ fn create(app: &Rc<App>) -> Rc<Home> {
             let delay = DELAYS[(window.get_delay_index().clamp(0, 3)) as usize];
             let mode = match id.as_str() {
                 "open" => return pick_file(&app),
+                "paste" => {
+                    if crate::capture_flow::open_clipboard(&app) {
+                        let _ = window.hide();
+                        release_later();
+                    }
+                    return;
+                }
                 "record" => None,
                 "area" => Some(CaptureMode::Area),
                 "window" => Some(CaptureMode::Window),

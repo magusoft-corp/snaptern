@@ -96,6 +96,9 @@ impl App {
             Command::Home => crate::home::open(self),
             Command::Capture(mode, delay) => crate::capture_flow::start(self, mode, delay),
             Command::Record => crate::capture_flow::start_recording(self),
+            Command::Paste => {
+                crate::capture_flow::open_clipboard(self);
+            }
             Command::Open(paths) => self.open_paths(&paths),
             Command::Settings => crate::settings_window::open(self),
             Command::Background | Command::Screenshots(_) => {}

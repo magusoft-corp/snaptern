@@ -282,7 +282,7 @@ export component HomeWindow inherits Window {
         { id: "record", title: "Record Screen", icon: @image-url("icons/video.svg"), tint: Theme.red },
         { id: "ocr", title: "Copy Text", icon: @image-url("icons/scan-text.svg"), tint: Theme.orange },
         { id: "color", title: "Pick Color", icon: @image-url("icons/pipette.svg"), tint: Theme.green },
-        { id: "open", title: "Open File…", icon: @image-url("icons/folder-open.svg"), tint: Theme.dark ? #aeaeb2 : #636366 },
+        { id: "open", title: "Open or Paste", icon: @image-url("icons/folder-open.svg"), tint: Theme.dark ? #aeaeb2 : #636366 },
     ];
 
     property <int> recent-columns: max(3, floor((self.width - 2 * margin + 12px) / 172px));
@@ -294,6 +294,10 @@ export component HomeWindow inherits Window {
 
     keys := FocusScope {
         key-pressed(event) => {
+            if ((event.modifiers.control || event.modifiers.meta) && event.text == "v") {
+                root.capture("paste");
+                return accept;
+            }
             if ((event.modifiers.control || event.modifiers.meta) && event.text == "o") {
                 root.capture("open");
                 return accept;

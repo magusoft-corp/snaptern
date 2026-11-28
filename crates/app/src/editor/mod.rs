@@ -1330,7 +1330,9 @@ impl EditorWin {
         let spawned = std::thread::Builder::new()
             .name("snaptern-livetext".into())
             .spawn(move || {
+                log::info!("live text: recognizing {}x{}", base.width(), base.height());
                 let result = ocr::run(&base);
+                log::info!("live text: done");
                 drop(base);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(this) = EditorWin::find(id) {

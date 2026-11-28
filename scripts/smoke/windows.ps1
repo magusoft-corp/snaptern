@@ -129,10 +129,15 @@ Start-Sleep 2
 Shot '4-editor-from-card'
 Check ((WindowTitles) -match 'Screenshot') "editor opened (windows: $(WindowTitles))"
 
+Start-Sleep 6
+Shot '4b-editor-later'
+Check ([bool](Get-Process snaptern -ErrorAction SilentlyContinue)) 'Snaptern still running after the editor opened'
+
 # --- 4. File association: the registered command opens the viewer with the folder.
 $first = Join-Path $images 'image1.png'
-$line = $cmd.Replace('%1', $first)
-Start-Process cmd -ArgumentList '/c', $line -Wait
+$target = ($cmd -replace '^"([^"]+)".*$', '$1')
+$cmdArgs = $cmd.Substring($cmd.IndexOf('"', 1) + 1).Trim().Replace('%1', $first)
+Start-Process -FilePath $target -ArgumentList $cmdArgs -Wait
 Check ([bool](WaitLog 'opening 1 file\(s\)')) 'association command forwarded the file'
 Start-Sleep 3
 Shot '5-viewer'
@@ -140,4 +145,7 @@ Check ((WindowTitles) -match 'image1') "viewer shows image1 (windows: $(WindowTi
 
 Stop-Process -Name snaptern -Force -ErrorAction SilentlyContinue
 Write-Host '--- log'; Get-Content $log
+Write-Host '--- crash events'
+Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-15) } -ErrorAction SilentlyContinue |
+    Where-Object { $_.Message -match 'snaptern' } | Select-Object -First 5 | ForEach-Object { $_.TimeCreated; $_.Message }
 if ($failures.Count) { Write-Host "FAILED: $($failures -join '; ')"; exit 1 }
