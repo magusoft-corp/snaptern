@@ -8,6 +8,8 @@ export struct HomeRecent {
     thumb: image,
     loaded: bool,
     video: bool,
+    // A capture from the last day that was never saved (kept in the cache folder).
+    unsaved: bool,
 }
 
 component ActionTile inherits Rectangle {
@@ -102,9 +104,11 @@ component ThumbAction inherits Rectangle {
 component RecentCard inherits Rectangle {
     in property <HomeRecent> item;
     in property <length> thumb-height;
+    in property <string> reveal-label;
     callback open();
     callback copy();
     callback reveal();
+    callback save();
     callback remove();
 
     property <bool> hovered: touch.has-hover || copy-button.has-hover || reveal-button.has-hover || remove-button.has-hover;
@@ -141,6 +145,21 @@ component RecentCard inherits Rectangle {
             image-fit: contain;
         }
 
+        if item.unsaved: Rectangle {
+            x: 8px;
+            y: parent.height - self.height - 8px;
+            width: unsaved-label.preferred-width + 14px;
+            height: 18px;
+            border-radius: 5px;
+            background: #000000a6;
+            unsaved-label := Text {
+                text: "Not saved";
+                color: #ffffff;
+                font-size: Theme.font-small;
+                font-weight: 600;
+            }
+        }
+
         if item.video: Rectangle {
             x: 8px;
             y: parent.height - self.height - 8px;
@@ -171,14 +190,20 @@ component RecentCard inherits Rectangle {
             }
 
             reveal-button := ThumbAction {
-                icon: @image-url("icons/folder-open.svg");
-                label: "Show in folder";
-                clicked => { root.reveal(); }
+                icon: item.unsaved ? @image-url("icons/download.svg") : @image-url("icons/folder-open.svg");
+                label: item.unsaved ? "Save" : root.reveal-label;
+                clicked => {
+                    if item.unsaved {
+                        root.save();
+                    } else {
+                        root.reveal();
+                    }
+                }
             }
 
             remove-button := ThumbAction {
-                icon: @image-url("icons/x.svg");
-                label: "Remove from recents";
+                icon: item.unsaved ? @image-url("icons/trash-2.svg") : @image-url("icons/x.svg");
+                label: item.unsaved ? "Discard" : "Remove from recents";
                 clicked => { root.remove(); }
             }
         }
@@ -266,8 +291,12 @@ export component HomeWindow inherits Window {
     callback open-recent(path: string);
     callback copy-recent(path: string);
     callback reveal-recent(path: string);
+    callback save-recent(path: string);
     callback remove-recent(path: string);
     callback reopen-last();
+    // The last selected area can be captured again (Repeat Last Area).
+    in property <bool> has-last-area;
+    callback quit();
     // An image waiting on the clipboard (shown as a card; Ctrl+V or Edit opens it).
     in property <bool> has-clip;
     in property <image> clip-image;
@@ -286,7 +315,7 @@ export component HomeWindow inherits Window {
         { id: "record", title: "Record Screen", icon: @image-url("icons/video.svg"), tint: Theme.red },
         { id: "ocr", title: "Copy Text", icon: @image-url("icons/scan-text.svg"), tint: Theme.orange },
         { id: "color", title: "Pick Color", icon: @image-url("icons/pipette.svg"), tint: Theme.green },
-        { id: "open", title: "Open or Paste", icon: @image-url("icons/folder-open.svg"), tint: Theme.dark ? #aeaeb2 : #636366 },
+        { id: "open", title: "Open…", icon: @image-url("icons/folder-open.svg"), tint: Theme.dark ? #aeaeb2 : #636366 },
     ];
 
     property <int> recent-columns: max(3, floor((self.width - 2 * margin + 12px) / 172px));
@@ -314,6 +343,10 @@ export component HomeWindow inherits Window {
                 root.close-requested();
                 return accept;
             }
+            if ((event.modifiers.control || event.modifiers.meta) && event.text == "q") {
+                root.quit();
+                return accept;
+            }
             reject
         }
 
@@ -333,14 +366,6 @@ export component HomeWindow inherits Window {
                             width: 30px;
                             height: 30px;
                         }
-                    }
-
-                    Text {
-                        text: "Snaptern";
-                        font-size: Theme.font-headline;
-                        font-weight: 600;
-                        color: Theme.text;
-                        vertical-alignment: center;
                     }
 
                     Rectangle {
@@ -436,6 +461,7 @@ export component HomeWindow inherits Window {
                         VerticalLayout {
                             alignment: center;
                             spacing: 3px;
+                            horizontal-stretch: 1;
                             Text {
                                 text: "Image on the clipboard";
                                 font-size: Theme.font-body;
@@ -450,6 +476,7 @@ export component HomeWindow inherits Window {
                         }
                         VerticalLayout {
                             alignment: center;
+                            horizontal-stretch: 0;
                             PillButton {
                                 primary: true;
                                 icon: @image-url("icons/square-pen.svg");
@@ -475,12 +502,22 @@ export component HomeWindow inherits Window {
                     y: 0;
                 }
 
-                if has-last: LinkButton {
+                HorizontalLayout {
                     x: parent.width - self.width - margin;
                     y: 0;
-                    text: "Reopen last screenshot";
-                    icon: @image-url("icons/history.svg");
-                    clicked => { root.reopen-last(); }
+                    width: self.preferred-width;
+                    height: 20px;
+                    spacing: 16px;
+                    if has-last-area: LinkButton {
+                        text: "Repeat last area";
+                        icon: @image-url("icons/square-dashed.svg");
+                        clicked => { root.capture("repeat"); }
+                    }
+                    if has-last: LinkButton {
+                        text: "Reopen last screenshot";
+                        icon: @image-url("icons/history.svg");
+                        clicked => { root.reopen-last(); }
+                    }
                 }
             }
 
@@ -519,7 +556,7 @@ export component HomeWindow inherits Window {
                     }
 
                     Text {
-                        text: "Screenshots and recordings you take will appear here.\nDrop an image or video onto this window to open it.";
+                        text: "Your captures of the last day and the files you save appear here.\nDrop an image or video onto this window to open it.";
                         font-size: Theme.font-body;
                         color: Theme.text-secondary;
                         horizontal-alignment: center;
@@ -536,9 +573,11 @@ export component HomeWindow inherits Window {
                         height: card-height;
                         item: item;
                         thumb-height: root.thumb-height;
+                        reveal-label: root.reveal-label;
                         open => { root.open-recent(item.path); }
                         copy => { root.copy-recent(item.path); }
                         reveal => { root.reveal-recent(item.path); }
+                        save => { root.save-recent(item.path); }
                         remove => { root.remove-recent(item.path); }
                     }
                 }

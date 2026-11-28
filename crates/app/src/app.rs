@@ -21,9 +21,12 @@ impl App {
     }
 
     pub fn save_settings(&self) {
-        if let Err(e) = self.settings.borrow().save() {
+        let settings = self.settings.borrow();
+        if let Err(e) = settings.save() {
             log::warn!("saving settings failed: {e}");
         }
+        // Shortcuts may have changed: the tray menu shows them.
+        crate::tray::sync_accelerators(&settings.hotkeys);
     }
 
     pub fn add_recent(self: &Rc<Self>, path: PathBuf) {

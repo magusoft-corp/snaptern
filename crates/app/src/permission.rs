@@ -109,6 +109,7 @@ pub fn show(app: &Rc<App>, retry: Option<Command>) {
             let Ok(w) = PermissionWindow::new() else {
                 return;
             };
+            crate::settings_window::track_appearance(app, &w);
             fill(&w);
             let weak = w.as_weak();
             w.on_open_settings(move || {

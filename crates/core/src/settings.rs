@@ -132,6 +132,8 @@ pub struct Settings {
     pub counter: u32,
     pub default_stroke_width: f32,
     pub default_color: String,
+    /// Closing Home without a tray icon explained once how to get back and quit.
+    pub background_hint_shown: bool,
 }
 
 impl Default for Settings {
@@ -165,6 +167,7 @@ impl Default for Settings {
             counter: 0,
             default_stroke_width: 4.0,
             default_color: "#FF3B30".into(),
+            background_hint_shown: false,
         }
     }
 }

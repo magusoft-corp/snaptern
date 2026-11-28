@@ -21,6 +21,8 @@ struct Home {
     recents: Rc<VecModel<HomeRecent>>,
     toast_timer: slint::Timer,
     clip_timer: slint::Timer,
+    /// Refreshes "12 min ago" labels while the window stays open.
+    time_timer: slint::Timer,
 }
 
 thread_local! {
@@ -41,6 +43,8 @@ pub fn open(app: &Rc<App>) {
     home.window
         .set_shortcuts(ModelRc::from(shortcut_hints(app).as_slice()));
     refresh_recents(app, &home);
+    home.window
+        .set_has_last_area(app.settings.borrow().last_area.is_some());
     let _ = home.window.show();
     home.window.window().with_winit_window(|w| {
         w.set_minimized(false);
@@ -51,6 +55,34 @@ pub fn open(app: &Rc<App>) {
     // A window of ours is in front: the desktop may now ask to confirm the shortcuts.
     crate::hotkeys::bind_now();
     watch_clipboard(&home);
+    watch_times(&home);
+}
+
+/// Updates the relative times of the recent cards every minute while Home is visible.
+fn watch_times(home: &Rc<Home>) {
+    let weak = Rc::downgrade(home);
+    home.time_timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_secs(60),
+        move || {
+            let Some(home) = weak.upgrade() else { return };
+            if !home.window.window().is_visible() {
+                home.time_timer.stop();
+                return;
+            }
+            let now = SystemTime::now();
+            for i in 0..home.recents.row_count() {
+                let Some(mut row) = home.recents.row_data(i) else {
+                    continue;
+                };
+                let time = modified_label(Path::new(row.path.as_str()), now);
+                if row.time != time.as_str() {
+                    row.time = time.into();
+                    home.recents.set_row_data(i, row);
+                }
+            }
+        },
+    );
 }
 
 thread_local! {
@@ -218,12 +250,17 @@ fn shortcut_hints(app: &Rc<App>) -> Vec<SharedString> {
     } else {
         "Ctrl+O · Ctrl+V"
     };
+    let scroll = if snaptern_capture::is_wayland() {
+        "Not available on Wayland"
+    } else {
+        "Long pages"
+    };
     // Same order as the tiles in home.slint.
     [
         format_shortcut(&keys.capture_area),
         format_shortcut(&keys.capture_window),
         format_shortcut(&keys.capture_screen),
-        String::new(),
+        scroll.to_string(),
         format_shortcut(&keys.record_screen),
         format_shortcut(&keys.ocr_area),
         format_shortcut(&keys.color_picker),
@@ -252,6 +289,7 @@ fn new_window(app: &Rc<App>) -> Rc<Home> {
         recents,
         toast_timer: slint::Timer::default(),
         clip_timer: slint::Timer::default(),
+        time_timer: slint::Timer::default(),
     })
 }
 
@@ -285,6 +323,7 @@ fn create(app: &Rc<App>) -> Rc<Home> {
                 "window" => Some(CaptureMode::Window),
                 "screen" => Some(CaptureMode::Screen),
                 "scroll" => Some(CaptureMode::Scrolling),
+                "repeat" => Some(CaptureMode::RepeatArea),
                 "ocr" => Some(CaptureMode::Ocr),
                 "color" => Some(CaptureMode::ColorPicker),
                 _ => return,
@@ -311,20 +350,43 @@ fn create(app: &Rc<App>) -> Rc<Home> {
         let app = app.clone();
         move |path| {
             let path = PathBuf::from(path.as_str());
-            if path.exists() {
-                app.open_path(&path);
-            } else {
+            if !path.exists() {
                 remove_recent(&app, &path);
                 toast("The file no longer exists");
+            } else if crate::notice::is_unsaved_capture(&path) {
+                // Edit it as a fresh capture: saving goes to the screenshots folder.
+                match crate::imaging::load(&path) {
+                    Ok(img) => crate::editor::open_image(&app, img, 1.0),
+                    Err(e) => {
+                        log::warn!("opening {} failed: {e}", path.display());
+                        toast("Couldn't open the capture");
+                    }
+                }
+            } else {
+                app.open_path(&path);
             }
         }
     });
 
     window.on_copy_recent(|path| copy_recent(PathBuf::from(path.as_str())));
     window.on_reveal_recent(|path| reveal_in_folder(Path::new(path.as_str())));
+    window.on_save_recent({
+        let app = app.clone();
+        move |path| match crate::notice::save_cached(&app, Path::new(path.as_str())) {
+            Ok(saved) => toast(&format!(
+                "Saved {}",
+                saved.file_name().unwrap_or_default().to_string_lossy()
+            )),
+            Err(e) => crate::toast::show_error(&crate::capture_flow::save_failed(&app, &e)),
+        }
+    });
     window.on_remove_recent({
         let app = app.clone();
         move |path| remove_recent(&app, Path::new(path.as_str()))
+    });
+    window.on_quit({
+        let app = app.clone();
+        move || app.quit()
     });
 
     window.on_reopen_last({
@@ -338,16 +400,22 @@ fn create(app: &Rc<App>) -> Rc<Home> {
 
     window.on_close_requested({
         let weak = window.as_weak();
+        let app = app.clone();
         move || {
             if let Some(window) = weak.upgrade() {
                 let _ = window.hide();
             }
+            explain_background(&app);
             release_later();
         }
     });
-    window.window().on_close_requested(|| {
-        release_later();
-        slint::CloseRequestResponse::HideWindow
+    window.window().on_close_requested({
+        let app = app.clone();
+        move || {
+            explain_background(&app);
+            release_later();
+            slint::CloseRequestResponse::HideWindow
+        }
     });
 
     // Files dropped from the file manager open in the matching editor.
@@ -397,6 +465,24 @@ fn create(app: &Rc<App>) -> Rc<Home> {
     home
 }
 
+/// Without a tray icon (GNOME without the AppIndicator extension) closing Home leaves no
+/// visible trace of Snaptern: say once where it went and how to quit.
+fn explain_background(app: &Rc<App>) {
+    if crate::tray::is_available() || app.settings.borrow().background_hint_shown {
+        return;
+    }
+    app.settings.borrow_mut().background_hint_shown = true;
+    app.save_settings();
+    crate::toast::show_info(&format!(
+        "Snaptern keeps running for its shortcuts. Open it again from the app menu, or quit with {}+Q.",
+        if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl"
+        }
+    ));
+}
+
 /// Frees the window (and its thumbnails) once the current event has been handled, unless
 /// it was shown again in the meantime.
 fn release_later() {
@@ -415,7 +501,7 @@ fn release_later() {
     });
 }
 
-fn pick_file(app: &Rc<App>) {
+pub(crate) fn pick_file(app: &Rc<App>) {
     let app = app.clone();
     let dialog = rfd::AsyncFileDialog::new()
         .set_title("Open")
@@ -444,27 +530,63 @@ fn is_video(path: &Path) -> bool {
     matches!(ext.as_str(), "mp4" | "mov" | "webm" | "mkv" | "m4v")
 }
 
+fn modified_time(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+fn modified_label(path: &Path, now: SystemTime) -> String {
+    modified_time(path)
+        .map(|m| relative_time(m, now))
+        .unwrap_or_default()
+}
+
 fn row_for(path: &Path, now: SystemTime) -> HomeRecent {
-    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    HomeRecent {
-        path: path.to_string_lossy().as_ref().into(),
-        name: path
-            .file_name()
+    let unsaved = crate::notice::is_unsaved_capture(path);
+    let name = if unsaved {
+        // The cache file is named by a timestamp; show what it is instead.
+        match modified_time(path) {
+            Some(m) => format!(
+                "Screenshot {}",
+                chrono::DateTime::<chrono::Local>::from(m).format("%H.%M.%S")
+            ),
+            None => "Screenshot".into(),
+        }
+    } else {
+        path.file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default()
-            .into(),
-        time: modified
-            .map(|m| relative_time(m, now))
-            .unwrap_or_default()
-            .into(),
+    };
+    HomeRecent {
+        path: path.to_string_lossy().as_ref().into(),
+        name: name.into(),
+        time: modified_label(path, now).into(),
         thumb: slint::Image::default(),
         loaded: false,
         video: is_video(path),
+        unsaved,
     }
 }
 
+/// Saved recent files and unsaved captures of the last day, newest first.
+fn merge_recents(saved: Vec<PathBuf>, unsaved: Vec<PathBuf>) -> Vec<PathBuf> {
+    if unsaved.is_empty() {
+        return saved;
+    }
+    let mut all: Vec<(Option<SystemTime>, PathBuf)> = unsaved
+        .into_iter()
+        .chain(saved)
+        .map(|p| (modified_time(&p), p))
+        .collect();
+    // Stable: equal or unknown times keep the saved list's order.
+    all.sort_by_key(|a| std::cmp::Reverse(a.0));
+    all.into_iter().map(|(_, p)| p).take(36).collect()
+}
+
 fn refresh_recents(app: &Rc<App>, home: &Rc<Home>) {
-    let paths: Vec<PathBuf> = app.recent.borrow().clone();
+    let paths = merge_recents(
+        app.recent.borrow().clone(),
+        crate::notice::unsaved_captures(),
+    );
     let now = SystemTime::now();
     // Keep thumbnails that are already on screen to avoid flicker.
     let old: Vec<HomeRecent> = home.recents.iter().collect();
@@ -710,6 +832,9 @@ fn copy_recent(path: PathBuf) {
 }
 
 fn remove_recent(app: &Rc<App>, path: &Path) {
+    if crate::notice::is_unsaved_capture(path) {
+        crate::notice::forget_capture(path);
+    }
     app.remove_recent(path);
     let _ = std::fs::remove_file(thumbs_dir().join(cache_name(path)));
     if let Some(home) = HOME.with(|h| h.borrow().clone()) {
@@ -725,9 +850,10 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     let home = new_window(app);
     // (name, time, size, is video, wallpaper channel order)
     type Demo = (&'static str, &'static str, (u32, u32), bool, [usize; 3]);
+    // The first card is an unsaved capture from the cache.
     let demo: [Demo; 6] = [
         (
-            "Snaptern 2026-11-27 at 09.41.12.png",
+            "Screenshot 09.41.12",
             "Just now",
             (1440, 900),
             false,
@@ -771,7 +897,8 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     ];
     let rows: Vec<HomeRecent> = demo
         .iter()
-        .map(|(name, time, (w, h), video, channels)| {
+        .enumerate()
+        .map(|(i, (name, time, (w, h), video, channels))| {
             let mut img = crate::shots::demo_image(*w, *h);
             for p in img.pixels_mut() {
                 // Vary the wallpaper hue between demo files; grays stay untouched.
@@ -784,11 +911,13 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
                 thumb: crate::imaging::to_slint(&make_thumbnail(&img)),
                 loaded: true,
                 video: *video,
+                unsaved: i == 0,
             }
         })
         .collect();
     home.recents.set_vec(rows);
     home.window.set_has_last(true);
+    home.window.set_has_last_area(true);
     shot("home", home.window.window(), 720, 520);
     let clip = crate::shots::demo_image(1440, 900);
     home.window
@@ -814,6 +943,36 @@ mod tests {
         assert_eq!(ago(5), "Just now");
         assert_eq!(ago(12 * 60), "12 min ago");
         assert!(ago(400 * 24 * 3600).len() >= 10);
+    }
+
+    #[test]
+    fn unsaved_captures_merge_into_recents_by_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, age: u64| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, b"x").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(age))
+                .unwrap();
+            p
+        };
+        let saved_new = file("a.png", 10);
+        let saved_old = file("b.png", 500);
+        let unsaved = file("c.png", 100);
+        assert_eq!(
+            merge_recents(
+                vec![saved_new.clone(), saved_old.clone()],
+                vec![unsaved.clone()]
+            ),
+            vec![saved_new.clone(), unsaved, saved_old.clone()]
+        );
+        assert_eq!(
+            merge_recents(vec![saved_new.clone(), saved_old.clone()], Vec::new()),
+            vec![saved_new, saved_old]
+        );
     }
 
     #[test]

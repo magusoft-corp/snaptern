@@ -76,7 +76,7 @@ fn unsaved_in(dir: &Path) -> Vec<PathBuf> {
             fresh.then_some((modified, path))
         })
         .collect();
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.sort_by_key(|a| std::cmp::Reverse(a.0));
     found.into_iter().map(|(_, p)| p).collect()
 }
 
@@ -224,7 +224,7 @@ pub fn capture_taken(
         while s.pending.len() > KEEP_PENDING {
             s.pending.pop_front();
         }
-        let card = s.card.get_or_insert_with(new_card);
+        let card = s.card.get_or_insert_with(|| new_card(app));
         let w = &card.0;
         w.set_heading(heading.into());
         w.set_detail(detail.as_str().into());
@@ -242,8 +242,9 @@ fn thumbnail(image: &image::RgbaImage, max: u32) -> image::RgbaImage {
     image::imageops::thumbnail(image, tw, th)
 }
 
-fn new_card() -> (CaptureNotice, slint::Timer) {
+fn new_card(app: &Rc<App>) -> (CaptureNotice, slint::Timer) {
     let w = with_flags(Flags::TOAST, CaptureNotice::new).expect("capture notice");
+    crate::settings_window::track_appearance(app, &w);
     (w, slint::Timer::default())
 }
 
@@ -375,8 +376,9 @@ fn activate(id: u32, action: &str) {
 }
 
 /// Demo state for `--screenshots`.
-pub fn shots(shot: crate::shots::Shot) {
+pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     if let Ok(w) = CaptureNotice::new() {
+        crate::settings_window::track_appearance(app, &w);
         w.set_stage_width(440.0);
         w.set_stage_height(130.0);
         w.set_backdrop(crate::imaging::to_slint(&crate::shots::demo_image(
