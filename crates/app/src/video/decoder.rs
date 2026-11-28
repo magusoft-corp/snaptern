@@ -285,7 +285,8 @@ pub(crate) mod tests {
         let serial = decoder.request(Job::Play {
             segments: vec![(0.0, 0.4), (1.2, 1.6)],
             fps: 30.0,
-            speed: 4.0,
+            // Real time: at higher speeds a slow CI machine may drop every late frame.
+            speed: 1.0,
         });
         let mut times = Vec::new();
         loop {

@@ -487,13 +487,13 @@ mod tests {
     }
 
     fn tempfile_dir() -> PathBuf {
+        // A counter, not the clock: macOS clocks are coarse enough for two parallel tests
+        // to get the same name, and one would delete the other's folder.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let d = std::env::temp_dir().join(format!(
             "snaptern-capture-flow-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&d).unwrap();
         d
