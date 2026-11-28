@@ -5,6 +5,7 @@
 //! with the concat demuxer (stream copy) into the final file.
 
 mod args;
+pub(crate) mod camera;
 pub(crate) mod cursor;
 // Parsers for every platform are kept (and unit-tested) everywhere; each OS uses one.
 #[allow(dead_code)]

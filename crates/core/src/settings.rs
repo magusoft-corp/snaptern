@@ -155,6 +155,8 @@ pub struct Settings {
     pub record_microphone: bool,
     pub record_system_audio: bool,
     pub record_show_clicks: bool,
+    /// Record the webcam next to screen recordings (shown as a bubble in the editor).
+    pub record_camera: bool,
     /// Cursor handling for screen recordings (`show_cursor` stays for screenshots).
     /// Files written before the field existed load as `Editable`: recordings never
     /// followed `show_cursor` (they always showed the pointer), so it carries no choice.
@@ -211,6 +213,7 @@ impl Default for Settings {
             record_microphone: false,
             record_system_audio: false,
             record_show_clicks: true,
+            record_camera: false,
             record_cursor: crate::cursor::RecordCursor::default(),
             legacy_record_show_cursor: None,
             ocr_join_lines: false,

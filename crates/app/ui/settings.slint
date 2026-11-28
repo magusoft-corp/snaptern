@@ -461,6 +461,8 @@ export component SettingsWindow inherits Window {
     in property <bool> system-audio-supported: true;
     in property <string> system-audio-note;
     in-out property <bool> record-show-clicks;
+    in-out property <bool> record-camera;
+    in property <bool> camera-supported;
     // 0 Editable, 1 In video, 2 Hidden (`record_cursor`).
     in-out property <int> record-cursor-index;
     // Clicks are tracked everywhere but on Wayland.
@@ -972,6 +974,15 @@ export component SettingsWindow inherits Window {
                             detail: "Draws a ripple where you click. Turn it on or off for each video in the editor.";
                             checked <=> root.record-show-clicks;
                             toggled(on) => { root.set-bool("record-show-clicks", on); }
+                        }
+
+                        if root.camera-supported: RowSeparator { }
+
+                        if root.camera-supported: SwitchRow {
+                            label: "Record camera";
+                            detail: "Records your webcam too. The editor shows it as a bubble you can move, resize or hide.";
+                            checked <=> root.record-camera;
+                            toggled(on) => { root.set-bool("record-camera", on); }
                         }
                     }
 

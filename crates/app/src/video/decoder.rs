@@ -212,16 +212,20 @@ fn play(
                 max_height: PREVIEW_MAX.1,
             },
         )?;
+        let mut shown_any = false;
         for (time, image) in reader.by_ref() {
             let due = started + Duration::from_secs_f64((played + (time - start) / rate) / speed);
             if !wait_until(shared, serial, due) {
                 return Ok(());
             }
-            // Running late (slow decode or a busy UI): drop this frame and catch up.
+            // Running late (slow decode or a busy UI): drop this frame and catch up, but
+            // show at least one frame of every segment.
             let late = Instant::now().saturating_duration_since(due) > frame * 2;
-            if late || shared.pending.load(Ordering::Relaxed) >= MAX_PENDING {
+            let busy = shared.pending.load(Ordering::Relaxed) >= MAX_PENDING;
+            if shown_any && (late || busy) {
                 continue;
             }
+            shown_any = true;
             shared.pending.fetch_add(1, Ordering::Relaxed);
             post(Event::Frame {
                 serial,

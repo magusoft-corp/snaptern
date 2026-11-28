@@ -15,6 +15,8 @@ const HUD_SIZE: (f32, f32) = (262.0, 72.0);
 
 struct Active {
     recorder: Recorder,
+    /// The webcam, when "Record camera" is on.
+    camera: Option<snaptern_capture::CameraRecorder>,
     hud: RecordingHud,
     timer: slint::Timer,
 }
@@ -57,6 +59,7 @@ pub fn start(app: &Rc<App>, target: RecordTarget) {
         cursor: Some(settings.record_cursor),
         output,
     };
+    let screen_output = config.output.clone();
     let recorder = match Recorder::start(config) {
         Ok(r) => r,
         Err(e) => {
@@ -64,6 +67,18 @@ pub fn start(app: &Rc<App>, target: RecordTarget) {
             return;
         }
     };
+    let camera = settings
+        .record_camera
+        .then(
+            || match snaptern_capture::CameraRecorder::start(&screen_output) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    crate::toast::show_error(&format!("The camera isn't recorded: {e}"));
+                    None
+                }
+            },
+        )
+        .flatten();
     // E.g. a Wayland compositor without cursor metadata (the cursor goes into the video).
     if let Some(w) = recorder.warnings().first() {
         crate::toast::show(&format!("Recording: {w}"));
@@ -115,6 +130,7 @@ pub fn start(app: &Rc<App>, target: RecordTarget) {
     ACTIVE.with(|a| {
         *a.borrow_mut() = Some(Active {
             recorder,
+            camera,
             hud,
             timer,
         })
@@ -266,19 +282,32 @@ fn toggle_pause() {
         if let Some(a) = a.borrow_mut().as_mut() {
             if a.recorder.is_paused() {
                 a.recorder.resume();
+                if let Some(c) = a.camera.as_mut() {
+                    c.resume();
+                }
             } else {
                 a.recorder.pause();
+                if let Some(c) = a.camera.as_mut() {
+                    c.pause();
+                }
             }
             a.hud.set_paused(a.recorder.is_paused());
         }
     });
 }
 
+/// Ends the recording session; the camera (if any) is stopped and its file finished first,
+/// so the video editor finds it.
 fn take() -> Option<Recorder> {
     let active = ACTIVE.with(|a| a.borrow_mut().take())?;
     active.timer.stop();
     let _ = active.hud.hide();
     crate::tray::set_recording(false);
+    if let Some(camera) = active.camera
+        && let Err(e) = camera.stop()
+    {
+        log::warn!("camera: {e}");
+    }
     Some(active.recorder)
 }
 
@@ -300,6 +329,7 @@ pub fn discard() {
     match recorder.stop() {
         Ok(path) => {
             let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(snaptern_core::video::camera_path(&path));
             crate::toast::show_info("Recording discarded");
         }
         Err(e) => log::warn!("discarding recording: {e}"),

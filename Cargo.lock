@@ -5811,6 +5811,7 @@ dependencies = [
  "serde_json",
  "snaptern-core",
  "snaptern-media",
+ "tempfile",
  "thiserror 2.0.21",
  "windows",
  "xcap",
