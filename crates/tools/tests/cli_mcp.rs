@@ -407,6 +407,72 @@ fn cli_prints_schemas() {
     assert_eq!(cli(&["schema", "nope"]).status.code(), Some(1));
 }
 
+/// Every tool's `tools/list` entry, compared with `tests/snapshots/mcp-tools.json`
+/// (regenerate with `UPDATE_SNAPSHOTS=1` and review the diff).
+#[test]
+fn mcp_schema_snapshot() {
+    let tools: Vec<Value> = snaptern_tools::mcp::tools::TOOLS
+        .iter()
+        .map(|t| t.describe())
+        .collect();
+    let text = serde_json::to_string_pretty(&tools).unwrap() + "\n";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots/mcp-tools.json");
+    if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &text).unwrap();
+    }
+    let expected = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        expected.replace("\r\n", "\n") == text,
+        "MCP tool schemas changed; run with UPDATE_SNAPSHOTS=1 and review {}",
+        path.display()
+    );
+
+    // The styling fields are documented for agents.
+    let props = |name: &str| {
+        let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+        tool["inputSchema"]["properties"].clone()
+    };
+    let edit = props("edit_video");
+    for field in [
+        "crop",
+        "backdrop",
+        "zooms",
+        "auto_zoom",
+        "cursor",
+        "motion_blur",
+        "speed",
+    ] {
+        assert!(edit[field]["description"].is_string(), "edit_video.{field}");
+    }
+    let frame = props("extract_frame");
+    assert!(frame["styled"]["description"].is_string());
+    assert!(props("record_screen")["cursor"]["description"].is_string());
+    let beautify = tools
+        .iter()
+        .find(|t| t["name"] == "beautify_image")
+        .unwrap();
+    let backdrop = &beautify["inputSchema"]["$defs"]["BackdropSpec"]["properties"];
+    for field in [
+        "image",
+        "style",
+        "seed",
+        "blur",
+        "inset",
+        "inset_color",
+        "shadow_opacity",
+        "shadow_blur",
+        "shadow_distance",
+        "border",
+        "corners",
+    ] {
+        assert!(
+            backdrop[field]["description"].is_string(),
+            "backdrop.{field}"
+        );
+    }
+}
+
 // ----- docs and examples -------------------------------------------------------------------
 
 fn repo() -> PathBuf {

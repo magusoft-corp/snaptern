@@ -569,11 +569,35 @@ pub fn beautify(params: &BeautifyParams) -> anyhow::Result<ImageResult> {
     )
 }
 
-/// Names of the built-in backdrop gradients.
+/// Names of the built-in backdrop presets: the gradients, then the procedural wallpapers.
 pub fn backdrop_presets() -> Vec<String> {
+    backdrop_preset_entries()
+        .into_iter()
+        .map(|e| e.name)
+        .collect()
+}
+
+/// A backdrop preset and its kind ("gradient" or "wallpaper").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PresetEntry {
+    pub name: String,
+    pub kind: String,
+}
+
+/// Every backdrop preset with its kind, gradients first.
+pub fn backdrop_preset_entries() -> Vec<PresetEntry> {
+    let entry = |name: &str, kind: &str| PresetEntry {
+        name: name.to_owned(),
+        kind: kind.to_owned(),
+    };
     spec::BACKDROP_PRESETS
         .iter()
-        .map(|s| s.to_string())
+        .map(|n| entry(n, "gradient"))
+        .chain(
+            spec::wallpaper_presets()
+                .into_iter()
+                .map(|n| entry(n, "wallpaper")),
+        )
         .collect()
 }
 
@@ -641,7 +665,13 @@ pub fn compose(params: &ComposeParams) -> anyhow::Result<ImageResult> {
             canvas
         }
         Some(spec) => {
-            let mut frame = spec::backdrop(spec, canvas_w, canvas_h)?;
+            let mut pictures = std::collections::BTreeMap::new();
+            let mut frame =
+                spec::backdrop_with_images(spec, canvas_w, canvas_h, &mut |path: &Path| {
+                    let id = pictures.len() as u64 + 1;
+                    pictures.insert(id, std::sync::Arc::new(spec::load_backdrop_image(path)?));
+                    Ok(id)
+                })?;
             let pad = frame.padding.ceil() as u32;
             let mut canvas = RgbaImage::new(canvas_w + 2 * pad, canvas_h + 2 * pad);
             // Shadows first, then every image, so no shadow falls on a neighbor.
@@ -659,7 +689,11 @@ pub fn compose(params: &ComposeParams) -> anyhow::Result<ImageResult> {
             frame.padding = 0.0;
             frame.corner_radius = 0.0;
             frame.shadow = 0.0;
+            frame.shadow_style = None;
+            frame.inset = 0.0;
+            frame.border = None;
             let mut doc = Document::new(canvas);
+            doc.images = pictures;
             doc.state.backdrop = frame;
             snaptern_render::export(&doc)
         }

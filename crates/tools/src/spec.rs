@@ -22,6 +22,7 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 /// A point given as `[x, y]` pixels, or a text target resolved by OCR (the target box's
 /// center; for arrows the nearest edge).
@@ -197,28 +198,148 @@ pub struct StyleSpec {
     pub shadow: Option<bool>,
 }
 
-/// Background frame around the image (gradient, padding, rounded corners, shadow).
+/// Background frame around the image (gradient, wallpaper, mesh or picture; padding,
+/// rounded corners, inset, shadow, border).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BackdropSpec {
-    /// Named gradient preset (see `image_ops::backdrop_presets`).
+    /// Named gradient or procedural wallpaper (see `list_backdrop_presets`).
     #[serde(default)]
     pub preset: Option<String>,
-    /// Custom gradient colors (2+) instead of a preset; one color = solid.
+    /// Custom colors instead of a preset: one = solid, two or more = gradient (first and
+    /// last) or, with `style: "mesh"`, a smooth mesh of 2–6 colors.
     #[serde(default)]
     pub colors: Option<Vec<String>>,
+    /// How `colors` are blended: "linear" (default) or "mesh".
+    #[serde(default)]
+    pub style: Option<String>,
+    /// Seed that places the mesh colors (default 0); change it for a different layout.
+    #[serde(default)]
+    pub seed: Option<u32>,
+    /// Picture file used as the background (scaled to cover); overrides preset and colors.
+    #[serde(default)]
+    pub image: Option<PathBuf>,
     /// Gradient angle in degrees (default 135).
     #[serde(default)]
     pub angle: Option<f32>,
+    /// Gaussian blur of the background in px (useful with `image`; default 0).
+    #[serde(default)]
+    pub blur: Option<f32>,
     #[serde(default)]
     pub padding: Option<f32>,
     /// Corner radius of the image.
     #[serde(default)]
     pub radius: Option<f32>,
+    /// "round" (default) or "continuous" (squircle corners).
+    #[serde(default)]
+    pub corners: Option<String>,
+    /// Space in px between the image and its rounded frame (default 0).
+    #[serde(default)]
+    pub inset: Option<f32>,
+    /// Color of the inset area (default: the average color of the image edge).
+    #[serde(default)]
+    pub inset_color: Option<String>,
+    /// false = no drop shadow (default true).
     #[serde(default)]
     pub shadow: Option<bool>,
+    /// Shadow opacity 0–1; setting any shadow_* field switches to an explicit shadow.
+    #[serde(default)]
+    pub shadow_opacity: Option<f32>,
+    /// Shadow softness (Gaussian sigma) in px.
+    #[serde(default)]
+    pub shadow_blur: Option<f32>,
+    /// Downward shadow offset in px.
+    #[serde(default)]
+    pub shadow_distance: Option<f32>,
+    /// Stroke around the image frame.
+    #[serde(default)]
+    pub border: Option<BorderSpec>,
     /// Output aspect ratio, e.g. "16:9", "1:1", "4:5" (padding grows to fit).
     #[serde(default)]
     pub aspect: Option<String>,
+}
+
+/// A stroke drawn on the edge of the backdrop frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BorderSpec {
+    /// Width in px.
+    pub width: f32,
+    /// `#RRGGBB` or `#RRGGBBAA` (default translucent white `#FFFFFF66`).
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+/// A zoomed stretch of a video (source seconds).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ZoomSpec {
+    pub start: f64,
+    pub end: f64,
+    /// Magnification 1.2–5 (default 2).
+    #[serde(default)]
+    pub scale: Option<f32>,
+    /// Fixed focus, 0–1 across the (cropped) video; omit `x` and `y` to follow the cursor.
+    #[serde(default)]
+    pub x: Option<f32>,
+    #[serde(default)]
+    pub y: Option<f32>,
+    /// Jump to the zoom instead of animating.
+    #[serde(default)]
+    pub instant: bool,
+}
+
+/// How the cursor of a recording is drawn (needs the `<name>.cursor.json` track that
+/// Snaptern records next to the video).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CursorSpec {
+    /// "styled" (default: smooth vector cursor drawn from the track; needs a recording made
+    /// with the editable cursor), "recorded" (keep the pixels) or "hidden".
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Size multiplier (default 1 = 24 px at the source size).
+    #[serde(default)]
+    pub size: Option<f32>,
+    /// "off", "rapid", "medium" (default) or "smooth".
+    #[serde(default)]
+    pub smoothing: Option<String>,
+    /// Fade the cursor out after 2 s without movement.
+    #[serde(default)]
+    pub hide_when_idle: bool,
+    /// Click effect: "none" (default), "ring" or "ripple".
+    #[serde(default)]
+    pub click: Option<String>,
+    /// Color of the click effect (`#RRGGBBAA`).
+    #[serde(default)]
+    pub click_color: Option<String>,
+    /// Draw every cursor shape as the arrow.
+    #[serde(default)]
+    pub always_arrow: bool,
+}
+
+/// Screen Studio-style styling of a video: crop, backdrop, zooms, cursor, motion blur and
+/// speed. Any of these makes the export compose every frame.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct VideoStyleSpec {
+    /// `[x, y, width, height]` of the source to keep, in video pixels.
+    #[serde(default)]
+    pub crop: Option<[f32; 4]>,
+    /// Frame around the video (same fields as for images; lengths in video pixels).
+    #[serde(default)]
+    pub backdrop: Option<BackdropSpec>,
+    /// Zoom segments.
+    #[serde(default)]
+    pub zooms: Vec<ZoomSpec>,
+    /// Add zooms around clicks (or, without clicks, where the cursor rests) from the
+    /// recording's cursor track.
+    #[serde(default)]
+    pub auto_zoom: bool,
+    /// Styled cursor drawn from the recording's cursor track (size, smoothing, clicks).
+    #[serde(default)]
+    pub cursor: Option<CursorSpec>,
+    /// Motion blur of zooms, pans and the cursor, 0–1 (default 0.5).
+    #[serde(default)]
+    pub motion_blur: Option<f32>,
+    /// `[start, end, rate]` playback-rate changes (rate 0.25–16).
+    #[serde(default)]
+    pub speed: Vec<[f64; 3]>,
 }
 
 /// Everything applied to one image.
@@ -251,8 +372,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use image::RgbaImage;
 use snaptern_core::document::ImageId;
 use snaptern_core::{
-    Annotation, Backdrop, Background, Color, Document, LineStyle, Point, Rect, Shape, Style,
-    TextAlign,
+    Annotation, Backdrop, Background, Border, Color, CornerStyle, Document, LineStyle, Point, Rect,
+    ShadowStyle, Shape, Style, TextAlign,
 };
 use snaptern_ml::TextLine;
 use std::collections::BTreeMap;
@@ -934,74 +1055,169 @@ pub fn readable_on(bg: Color) -> Color {
     }
 }
 
-/// The built-in gradient called `name` (case-insensitive, see [`BACKDROP_PRESETS`]).
+/// Names of the built-in procedural wallpapers (accepted by `preset`, like the gradients).
+pub fn wallpaper_presets() -> Vec<&'static str> {
+    snaptern_render::wallpaper_names().to_vec()
+}
+
+/// The built-in gradient or wallpaper called `name` (case-insensitive, see
+/// [`BACKDROP_PRESETS`] and [`wallpaper_presets`]).
 pub fn backdrop_preset(name: &str) -> Result<Background> {
-    let index = BACKDROP_PRESETS
+    let name = name.trim();
+    if let Some(index) = BACKDROP_PRESETS
         .iter()
-        .position(|p| p.eq_ignore_ascii_case(name.trim()))
-        .ok_or_else(|| {
-            anyhow!(
-                "unknown backdrop preset {name:?} (one of: {})",
-                BACKDROP_PRESETS.join(", ")
-            )
-        })?;
-    Ok(Background::presets().swap_remove(index))
+        .position(|p| p.eq_ignore_ascii_case(name))
+    {
+        return Ok(Background::presets().swap_remove(index));
+    }
+    if let Some(wallpaper) = wallpaper_presets()
+        .into_iter()
+        .find(|w| w.eq_ignore_ascii_case(name))
+    {
+        return Ok(Background::Wallpaper {
+            name: wallpaper.to_owned(),
+        });
+    }
+    let mut all: Vec<&str> = BACKDROP_PRESETS.to_vec();
+    all.extend(wallpaper_presets());
+    Err(anyhow!(
+        "unknown backdrop preset {name:?} (one of: {})",
+        all.join(", ")
+    ))
 }
 
 /// Backdrop for an image of `width × height` (after crop). Defaults: the
 /// [`DEFAULT_BACKDROP_PRESET`] gradient, padding 6 % of the longer side, rounded
-/// corners and a soft shadow. With 3+ colors only the first and last are used.
+/// corners and a soft shadow. With 3+ colors only the first and last are used (unless
+/// `style` is "mesh"). Fails for `image` backdrops, which need somewhere to keep the
+/// picture: use [`backdrop_with_images`].
 pub fn backdrop(spec: &BackdropSpec, width: u32, height: u32) -> Result<Backdrop> {
+    backdrop_with_images(spec, width, height, &mut |path: &Path| {
+        bail!(
+            "a backdrop image ({}) is not supported here",
+            path.display()
+        )
+    })
+}
+
+/// Like [`backdrop`]; `add_image` stores the picture of an `image` backdrop and returns
+/// the id that `Background::Image` refers to.
+pub fn backdrop_with_images(
+    spec: &BackdropSpec,
+    width: u32,
+    height: u32,
+    add_image: &mut dyn FnMut(&Path) -> Result<ImageId>,
+) -> Result<Backdrop> {
     let s = size_scale(width, height);
-    let mut background = match (&spec.colors, &spec.preset) {
-        (Some(colors), _) if !colors.is_empty() => {
-            let first = parse_color(&colors[0])?;
-            let last = parse_color(&colors[colors.len() - 1])?;
-            if colors.len() == 1 {
-                Background::Solid { color: first }
+    let mesh = match spec.style.as_deref().map(|v| v.trim().to_ascii_lowercase()) {
+        None => false,
+        Some(v) if v.is_empty() || v == "linear" => false,
+        Some(v) if v == "mesh" => true,
+        Some(v) => bail!("unknown backdrop style {v:?} (use \"linear\" or \"mesh\")"),
+    };
+    let mut background = match (&spec.image, &spec.colors, &spec.preset) {
+        (Some(path), _, _) => Background::Image {
+            image: add_image(path)?,
+        },
+        (None, Some(colors), _) if !colors.is_empty() => {
+            let parsed = colors
+                .iter()
+                .map(|c| parse_color(c))
+                .collect::<Result<Vec<_>>>()?;
+            if parsed.len() == 1 {
+                Background::Solid { color: parsed[0] }
+            } else if mesh {
+                if parsed.len() > 6 {
+                    bail!("a mesh backdrop takes 2 to 6 colors, got {}", parsed.len());
+                }
+                Background::Mesh {
+                    colors: parsed,
+                    seed: spec.seed.unwrap_or(0),
+                }
             } else {
                 Background::Gradient {
-                    from: first,
-                    to: last,
+                    from: parsed[0],
+                    to: parsed[parsed.len() - 1],
                     angle: 135.0,
                 }
             }
         }
-        (_, Some(name)) => backdrop_preset(name)?,
+        (None, _, Some(name)) => backdrop_preset(name)?,
         _ => backdrop_preset(DEFAULT_BACKDROP_PRESET)?,
     };
     if let (Some(a), Background::Gradient { angle, .. }) = (spec.angle, &mut background) {
         *angle = a;
     }
+    let shadow_on = spec.shadow.unwrap_or(true);
+    let explicit_shadow = spec.shadow_opacity.is_some()
+        || spec.shadow_blur.is_some()
+        || spec.shadow_distance.is_some();
+    let shadow_style = (shadow_on && explicit_shadow).then(|| {
+        let d = ShadowStyle::default();
+        ShadowStyle {
+            opacity: spec.shadow_opacity.unwrap_or(d.opacity).clamp(0.0, 1.0),
+            blur: spec.shadow_blur.unwrap_or(d.blur).max(0.0),
+            distance: spec.shadow_distance.unwrap_or(d.distance),
+            angle: d.angle,
+        }
+    });
+    let corner_style = match spec
+        .corners
+        .as_deref()
+        .map(|v| v.trim().to_ascii_lowercase())
+    {
+        None => CornerStyle::Round,
+        Some(v) if v.is_empty() || v == "round" => CornerStyle::Round,
+        Some(v) if v == "continuous" || v == "squircle" => CornerStyle::Continuous,
+        Some(v) => bail!("unknown corners {v:?} (use \"round\" or \"continuous\")"),
+    };
+    let border = spec
+        .border
+        .as_ref()
+        .filter(|b| b.width > 0.0)
+        .map(|b| -> Result<Border> {
+            Ok(Border {
+                width: b.width,
+                color: match &b.color {
+                    Some(c) => parse_color(c)?,
+                    None => Color::rgba(255, 255, 255, 102),
+                },
+            })
+        })
+        .transpose()?;
     let longer = width.max(height) as f32;
     Ok(Backdrop {
         enabled: true,
         background,
         padding: spec.padding.unwrap_or((longer * 0.06).round()).max(0.0),
         corner_radius: spec.radius.unwrap_or((12.0 * s).round()).max(0.0),
-        shadow: if spec.shadow.unwrap_or(true) {
-            0.6
-        } else {
-            0.0
-        },
+        shadow: if shadow_on { 0.6 } else { 0.0 },
         aspect: spec.aspect.as_deref().map(parse_aspect).transpose()?,
-        ..Backdrop::default()
+        background_blur: spec.blur.unwrap_or(0.0).max(0.0),
+        inset: spec.inset.unwrap_or(0.0).max(0.0),
+        inset_color: spec.inset_color.as_deref().map(parse_color).transpose()?,
+        shadow_style,
+        border,
+        corner_style,
     })
 }
 
-/// Output size of a `width × height` image on `backdrop` (same math as the renderer).
+/// Output size of a `width × height` image on `backdrop` ([`Backdrop::layout`]).
 pub fn backdrop_size(width: u32, height: u32, backdrop: &Backdrop) -> (u32, u32) {
-    let double = (backdrop.padding.max(0.0).ceil() as u32).saturating_mul(2);
-    let (mut w, mut h) = (width.saturating_add(double), height.saturating_add(double));
-    if let Some(aspect) = backdrop.aspect.filter(|a| a.is_finite() && *a > 0.0) {
-        let (wf, hf, aspect) = (f64::from(w), f64::from(h), f64::from(aspect));
-        if wf / hf < aspect {
-            w = (hf * aspect).round().max(wf) as u32;
-        } else {
-            h = (wf / aspect).round().max(hf) as u32;
-        }
+    let canvas = Backdrop {
+        enabled: true,
+        ..backdrop.clone()
     }
-    (w, h)
+    .layout(width, height)
+    .canvas;
+    (canvas.width, canvas.height)
+}
+
+/// Opens a backdrop picture.
+pub fn load_backdrop_image(path: &Path) -> Result<RgbaImage> {
+    Ok(image::open(path)
+        .with_context(|| format!("cannot open backdrop image {}", path.display()))?
+        .into_rgba8())
 }
 
 /// Builds an editable document from `base` and `spec` (annotations, crop, backdrop).
@@ -1032,7 +1248,13 @@ pub fn to_document(
     if let Some(b) = &spec.backdrop {
         let visible = doc.visible_rect();
         let (vw, vh) = (visible.width.round() as u32, visible.height.round() as u32);
-        doc.state.backdrop = backdrop(b, vw, vh)?;
+        let images = &mut doc.images;
+        doc.state.backdrop = backdrop_with_images(b, vw, vh, &mut |path: &Path| {
+            let img = load_backdrop_image(path)?;
+            let id = images.keys().next_back().copied().unwrap_or(0) + 1;
+            images.insert(id, Arc::new(img));
+            Ok(id)
+        })?;
     }
     Ok((doc, resolver.warnings))
 }

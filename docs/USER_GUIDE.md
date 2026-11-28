@@ -44,7 +44,7 @@ Snaptern is also an image viewer: open one or more images and use ← / → to m
 
 Shift keeps lines at 45° and shapes square.
 The inspector on the right sets color, width, fill, opacity, line style, hand-drawn style and shadow.
-**Backdrop** adds a gradient background, padding, rounded corners and a shadow.
+**Backdrop** adds a wallpaper, gradient, color or picture background, padding, corners, inset and shadow.
 **Color** shows the picked color as HEX, RGB, HSL and OKLCH and checks contrast (WCAG and APCA).
 Paste or drop another image to combine screenshots on one canvas.
 
@@ -57,11 +57,12 @@ Cmd+Z undoes, Cmd+C copies, Cmd+S saves, and Shift+Cmd+S saves a `.snaptern` pro
 ## Edit a recording
 
 When a recording stops, it opens in the video editor.
-Drag the yellow handles to trim the start and end.
+Drag the yellow handles to trim it.
 Mark a range with **I** and **O**, then press **X** to cut it out.
-Add arrows, boxes, text, highlights or blur and drag their bars on the timeline to set when they show.
+Add arrows, boxes, text or blur and drag their timeline bars to set when they show.
+The inspector adds a **Backdrop**, **Zoom** (on the zoom lane, or **Add zooms from clicks**) and a smooth **Cursor** with click effects.
 **Export** saves MP4, WebM or GIF at the original size, 4K, 1080p or 720p.
-Trims without markups are saved instantly without losing quality.
+Plain trims save instantly without quality loss.
 
 ## Settings
 

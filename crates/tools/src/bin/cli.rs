@@ -9,7 +9,9 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use snaptern_tools::image_ops::{self, ImageResult};
 use snaptern_tools::mcp::tools;
-use snaptern_tools::spec::{BackdropSpec, ImageSpec, OverlaySpec};
+use snaptern_tools::spec::{
+    BackdropSpec, BorderSpec, CursorSpec, ImageSpec, OverlaySpec, VideoStyleSpec, ZoomSpec,
+};
 use snaptern_tools::video_ops::{self, VideoResult};
 use std::io::Read;
 use std::path::PathBuf;
@@ -95,7 +97,8 @@ enum Cmd {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
-    /// Put an image on a gradient backdrop with padding, corners and shadow.
+    /// Put an image on a backdrop (gradient, wallpaper, mesh or picture) with padding,
+    /// corners and shadow.
     Beautify {
         input: PathBuf,
         #[command(flatten)]
@@ -103,7 +106,7 @@ enum Cmd {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
-    /// List the built-in backdrop presets.
+    /// List the built-in backdrop presets (gradients and wallpapers).
     Presets,
     /// Place several images on one canvas.
     Compose {
@@ -194,6 +197,10 @@ enum Cmd {
         /// Hide the mouse pointer.
         #[arg(long)]
         no_cursor: bool,
+        /// editable (no cursor in the frames, track saved for a styled cursor in
+        /// video-edit), baked or hidden.
+        #[arg(long)]
+        cursor: Option<String>,
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
@@ -226,6 +233,8 @@ enum Cmd {
         /// Drop the audio track.
         #[arg(long)]
         mute: bool,
+        #[command(flatten)]
+        style: VideoStyleArgs,
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
@@ -238,6 +247,12 @@ enum Cmd {
         /// Longest side in px.
         #[arg(long)]
         max_width: Option<u32>,
+        /// Compose the frame with the styling saved by the video editor (plus any styling
+        /// flags; implied by them).
+        #[arg(long)]
+        styled: bool,
+        #[command(flatten)]
+        style: VideoStyleArgs,
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
@@ -249,12 +264,24 @@ enum Cmd {
 
 #[derive(Args)]
 struct BackdropArgs {
-    /// Gradient preset (see `presets`).
+    /// Gradient or wallpaper preset (see `presets`).
     #[arg(long)]
     preset: Option<String>,
-    /// Custom gradient colors, comma-separated (#RRGGBB); one color = solid.
+    /// Custom colors, comma-separated (#RRGGBB); one color = solid.
     #[arg(long, value_delimiter = ',')]
     colors: Option<Vec<String>>,
+    /// Blend --colors as a smooth mesh (2-6 colors) instead of a linear gradient.
+    #[arg(long)]
+    mesh: bool,
+    /// Seed that places the mesh colors.
+    #[arg(long)]
+    seed: Option<u32>,
+    /// Picture used as the background (scaled to cover).
+    #[arg(long)]
+    backdrop_image: Option<PathBuf>,
+    /// Blur of the background in px.
+    #[arg(long)]
+    backdrop_blur: Option<f32>,
     /// Gradient angle in degrees (default 135).
     #[arg(long)]
     angle: Option<f32>,
@@ -264,12 +291,33 @@ struct BackdropArgs {
     /// Corner radius of the image in px.
     #[arg(long)]
     radius: Option<f32>,
+    /// Corner shape: round or continuous.
+    #[arg(long)]
+    corners: Option<String>,
+    /// Space between the image and its rounded frame in px.
+    #[arg(long)]
+    inset: Option<f32>,
+    /// Color of the inset (default: the image edge color).
+    #[arg(long)]
+    inset_color: Option<String>,
+    /// Border around the frame: WIDTH or WIDTH,#COLOR.
+    #[arg(long, value_parser = parse_border)]
+    border: Option<BorderSpec>,
     /// Output aspect ratio, e.g. 16:9, 1:1, 4:5.
     #[arg(long)]
     aspect: Option<String>,
     /// No drop shadow.
     #[arg(long)]
     no_shadow: bool,
+    /// Shadow opacity 0-1.
+    #[arg(long)]
+    shadow_opacity: Option<f32>,
+    /// Shadow softness in px.
+    #[arg(long)]
+    shadow_blur: Option<f32>,
+    /// Shadow offset in px.
+    #[arg(long)]
+    shadow_distance: Option<f32>,
 }
 
 impl BackdropArgs {
@@ -277,13 +325,88 @@ impl BackdropArgs {
         let spec = BackdropSpec {
             preset: self.preset.clone(),
             colors: self.colors.clone(),
+            style: self.mesh.then(|| "mesh".to_owned()),
+            seed: self.seed,
+            image: self.backdrop_image.clone(),
             angle: self.angle,
+            blur: self.backdrop_blur,
             padding: self.padding,
             radius: self.radius,
+            corners: self.corners.clone(),
+            inset: self.inset,
+            inset_color: self.inset_color.clone(),
             shadow: self.no_shadow.then_some(false),
+            shadow_opacity: self.shadow_opacity,
+            shadow_blur: self.shadow_blur,
+            shadow_distance: self.shadow_distance,
+            border: self.border.clone(),
             aspect: self.aspect.clone(),
         };
         (spec != BackdropSpec::default()).then_some(spec)
+    }
+}
+
+#[derive(Args)]
+struct VideoStyleArgs {
+    /// Keep X,Y,W,H of the video (pixels).
+    #[arg(long, value_parser = parse_crop)]
+    crop: Option<[f32; 4]>,
+    /// Put the video on a backdrop with the default look (implied by any backdrop flag).
+    #[arg(long)]
+    backdrop: bool,
+    #[command(flatten)]
+    backdrop_args: BackdropArgs,
+    /// Zoom A-B[@X,Y][xSCALE] (repeatable), e.g. 3.2-6@0.4,0.3x2.5; without @X,Y the zoom
+    /// follows the cursor.
+    #[arg(long = "zoom", value_parser = parse_zoom)]
+    zooms: Vec<ZoomSpec>,
+    /// Add zooms on clicks (or pauses) from the recording's cursor track.
+    #[arg(long)]
+    auto_zoom: bool,
+    /// Cursor: styled, recorded or hidden (styled needs an editable-cursor recording).
+    #[arg(long)]
+    cursor: Option<String>,
+    /// Styled cursor size multiplier (implies --cursor styled).
+    #[arg(long)]
+    cursor_size: Option<f32>,
+    /// Cursor smoothing: off, rapid, medium or smooth.
+    #[arg(long)]
+    cursor_smoothing: Option<String>,
+    /// Click effect: none, ring or ripple.
+    #[arg(long)]
+    click_effect: Option<String>,
+    /// Motion blur 0-1 (default 0.5).
+    #[arg(long)]
+    motion_blur: Option<f32>,
+    /// Play A-B at a different rate, A-BxRATE (repeatable), e.g. 10-14x2.
+    #[arg(long = "speed", value_parser = parse_speed)]
+    speed: Vec<[f64; 3]>,
+}
+
+impl VideoStyleArgs {
+    fn spec(&self) -> VideoStyleSpec {
+        let cursor_given = self.cursor.is_some()
+            || self.cursor_size.is_some()
+            || self.cursor_smoothing.is_some()
+            || self.click_effect.is_some();
+        VideoStyleSpec {
+            crop: self.crop,
+            backdrop: self
+                .backdrop_args
+                .spec()
+                .or_else(|| self.backdrop.then(BackdropSpec::default)),
+            zooms: self.zooms.clone(),
+            auto_zoom: self.auto_zoom,
+            cursor: cursor_given.then(|| CursorSpec {
+                mode: self.cursor.clone(),
+                size: self.cursor_size,
+                smoothing: self.cursor_smoothing.clone(),
+                click: self.click_effect.clone(),
+                ..CursorSpec::default()
+            }),
+            motion_blur: self.motion_blur,
+            speed: self.speed.clone(),
+        }
     }
 }
 
@@ -414,7 +537,13 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             };
             emit_image(json, &image_ops::beautify(&params)?)
         }
-        Cmd::Presets => emit(json, &image_ops::backdrop_presets(), |p| p.join("\n")),
+        Cmd::Presets => emit(json, &image_ops::backdrop_preset_entries(), |entries| {
+            entries
+                .iter()
+                .map(|e| format!("{}\t{}", e.name, e.kind))
+                .collect::<Vec<_>>()
+                .join("\n")
+        }),
         Cmd::Compose {
             inputs,
             layout,
@@ -538,6 +667,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             mic,
             system_audio,
             no_cursor,
+            cursor,
             output,
         } => {
             let params = video_ops::RecordParams {
@@ -550,6 +680,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 microphone: mic,
                 system_audio,
                 show_cursor: no_cursor.then_some(false),
+                cursor,
                 output,
             };
             emit_video(json, &video_ops::record(&params)?)
@@ -579,6 +710,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             size,
             fps,
             mute,
+            style,
             output,
         } => {
             let overlays = match overlays {
@@ -596,6 +728,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 fps,
                 mute,
                 output,
+                style: style.spec(),
             };
             emit_video(json, &video_ops::edit(&params)?)
         }
@@ -603,6 +736,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             input,
             time,
             max_width,
+            styled,
+            style,
             output,
         } => {
             let params = video_ops::FrameParams {
@@ -610,6 +745,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 time,
                 max_width,
                 output,
+                styled,
+                style: style.spec(),
             };
             emit_image(json, &video_ops::frame(&params)?)
         }
@@ -786,6 +923,78 @@ fn parse_time(s: &str) -> Result<f64, String> {
     Ok(total)
 }
 
+fn parse_crop(s: &str) -> Result<[f32; 4], String> {
+    let parts: Vec<f32> = s
+        .split(',')
+        .map(|p| p.trim().parse::<f32>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| format!("expected X,Y,W,H, got {s:?}"))?;
+    <[f32; 4]>::try_from(parts).map_err(|_| format!("expected X,Y,W,H, got {s:?}"))
+}
+
+/// `WIDTH` or `WIDTH,#COLOR`.
+fn parse_border(s: &str) -> Result<BorderSpec, String> {
+    let (width, color) = match s.split_once(',') {
+        Some((w, c)) => (w, Some(c.trim().to_owned())),
+        None => (s, None),
+    };
+    let width: f32 = width
+        .trim()
+        .parse()
+        .map_err(|_| format!("expected WIDTH or WIDTH,#COLOR, got {s:?}"))?;
+    Ok(BorderSpec { width, color })
+}
+
+/// Splits a trailing `xNUMBER` off `s`.
+fn split_factor(s: &str) -> Result<(&str, Option<f64>), String> {
+    match s.rsplit_once(['x', 'X']) {
+        Some((head, f)) => {
+            let f: f64 = f
+                .trim()
+                .parse()
+                .map_err(|_| format!("invalid factor {f:?} in {s:?}"))?;
+            Ok((head, Some(f)))
+        }
+        None => Ok((s, None)),
+    }
+}
+
+/// `A-B[@X,Y][xSCALE]`.
+fn parse_zoom(s: &str) -> Result<ZoomSpec, String> {
+    let (rest, scale) = split_factor(s.trim())?;
+    let (range, point) = match rest.split_once('@') {
+        Some((r, p)) => {
+            let (x, y) = p
+                .split_once(',')
+                .ok_or_else(|| format!("expected @X,Y in {s:?}"))?;
+            let num = |v: &str| {
+                v.trim()
+                    .parse::<f32>()
+                    .map_err(|_| format!("invalid focus {p:?} in {s:?}"))
+            };
+            (r, Some((num(x)?, num(y)?)))
+        }
+        None => (rest, None),
+    };
+    let [start, end] = parse_cut(range)?;
+    Ok(ZoomSpec {
+        start,
+        end,
+        scale: scale.map(|v| v as f32),
+        x: point.map(|p| p.0),
+        y: point.map(|p| p.1),
+        instant: false,
+    })
+}
+
+/// `A-BxRATE`.
+fn parse_speed(s: &str) -> Result<[f64; 3], String> {
+    let (range, rate) = split_factor(s.trim())?;
+    let rate = rate.ok_or_else(|| format!("expected A-BxRATE, got {s:?}"))?;
+    let [a, b] = parse_cut(range)?;
+    Ok([a, b, rate])
+}
+
 fn parse_cut(s: &str) -> Result<[f64; 2], String> {
     let (a, b) = s
         .split_once('-')
@@ -828,6 +1037,19 @@ mod tests {
         assert_eq!(parse_cut("0:12-0:15"), Ok([12.0, 15.0]));
         assert!(parse_cut("7-4").is_err());
         assert_eq!(parse_region("10,20,300,200"), Ok([10, 20, 300, 200]));
+        let z = parse_zoom("3.2-6.0@0.4,0.3x2.5").unwrap();
+        assert_eq!(
+            (z.start, z.end, z.x, z.y, z.scale),
+            (3.2, 6.0, Some(0.4), Some(0.3), Some(2.5))
+        );
+        let z = parse_zoom("0:05-0:09").unwrap();
+        assert_eq!((z.start, z.end, z.x, z.scale), (5.0, 9.0, None, None));
+        assert!(parse_zoom("5-3").is_err() && parse_zoom("1-2@0.5").is_err());
+        assert_eq!(parse_speed("10-14x2"), Ok([10.0, 14.0, 2.0]));
+        assert!(parse_speed("10-14").is_err());
+        assert_eq!(parse_crop("0,0,640,360"), Ok([0.0, 0.0, 640.0, 360.0]));
+        let b = parse_border("2,#FFFFFF80").unwrap();
+        assert_eq!((b.width, b.color.as_deref()), (2.0, Some("#FFFFFF80")));
         assert!(parse_region("10,20").is_err());
     }
 

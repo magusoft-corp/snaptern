@@ -1,0 +1,4202 @@
+[
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List displays"
+    },
+    "description": "Connected displays with their id, position, size (logical px) and scale factor. Use an id as `display` for take_screenshot or record_screen.",
+    "inputSchema": {
+      "description": "Parameters of tools that take no arguments.",
+      "properties": {},
+      "title": "NoParams",
+      "type": "object"
+    },
+    "name": "list_displays",
+    "title": "List displays"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List windows"
+    },
+    "description": "Top-level windows with id, title, app name and bounds. Use an id as `window` for take_screenshot or record_screen. Empty on Wayland.",
+    "inputSchema": {
+      "description": "Parameters of tools that take no arguments.",
+      "properties": {},
+      "title": "NoParams",
+      "type": "object"
+    },
+    "name": "list_windows",
+    "title": "List windows"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Take screenshot"
+    },
+    "description": "Captures the screen, all displays, one window or a region and saves it as PNG/JPG/WebP. An optional `spec` (same format as annotate_image) is applied before saving. Needs a graphical session.",
+    "inputSchema": {
+      "$defs": {
+        "AnnotationSpec": {
+          "description": "One annotation. Colors are `#RRGGBB` or `#RRGGBBAA`. `width` is the stroke width in px.",
+          "oneOf": [
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "curve": {
+                  "default": 0.0,
+                  "description": "Bend: 0 = straight, ±0.1…0.5 = curved to the left/right.",
+                  "type": "number"
+                },
+                "double_headed": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "from": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "to": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "type": {
+                  "const": "arrow",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "from",
+                "to"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "from": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "to": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "type": {
+                  "const": "line",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "from",
+                "to"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "description": "Extra space around a text target.",
+                  "type": "number"
+                },
+                "radius": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "rect",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "ellipse",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Semi-transparent marker over a box (e.g. a line of text).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "highlight",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "points": {
+                  "items": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "type": "array"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "freehand",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "points"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "at": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "background": {
+                  "description": "Pill background color behind the text.",
+                  "type": "string"
+                },
+                "bold": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "size": {
+                  "type": "number"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "text",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "at",
+                "text"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Numbered step marker; numbers count up automatically when omitted.",
+              "properties": {
+                "at": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "number": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "radius": {
+                  "type": "number"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "step",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "at"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "radius": {
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "type": {
+                  "const": "blur",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "block": {
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "type": {
+                  "const": "pixelate",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Solid box hiding the content.",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "redact",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Dims everything outside the box.",
+              "properties": {
+                "dim": {
+                  "description": "0…1, default 0.55.",
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "type": {
+                  "const": "spotlight",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Circular loupe showing `source` enlarged at `at`.",
+              "properties": {
+                "at": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "radius": {
+                  "type": "number"
+                },
+                "source": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "type": {
+                  "const": "magnify",
+                  "type": "string"
+                },
+                "zoom": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "source",
+                "at"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Another image placed on the canvas (logo, second screenshot).",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "rect": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 4,
+                  "minItems": 4,
+                  "type": "array"
+                },
+                "type": {
+                  "const": "image",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "path",
+                "rect"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "BackdropSpec": {
+          "description": "Background frame around the image (gradient, wallpaper, mesh or picture; padding,\nrounded corners, inset, shadow, border).",
+          "properties": {
+            "angle": {
+              "description": "Gradient angle in degrees (default 135).",
+              "type": "number"
+            },
+            "aspect": {
+              "description": "Output aspect ratio, e.g. \"16:9\", \"1:1\", \"4:5\" (padding grows to fit).",
+              "type": "string"
+            },
+            "blur": {
+              "description": "Gaussian blur of the background in px (useful with `image`; default 0).",
+              "type": "number"
+            },
+            "border": {
+              "$ref": "#/$defs/BorderSpec",
+              "description": "Stroke around the image frame."
+            },
+            "colors": {
+              "description": "Custom colors instead of a preset: one = solid, two or more = gradient (first and\nlast) or, with `style: \"mesh\"`, a smooth mesh of 2–6 colors.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "corners": {
+              "description": "\"round\" (default) or \"continuous\" (squircle corners).",
+              "type": "string"
+            },
+            "image": {
+              "description": "Picture file used as the background (scaled to cover); overrides preset and colors.",
+              "type": "string"
+            },
+            "inset": {
+              "description": "Space in px between the image and its rounded frame (default 0).",
+              "type": "number"
+            },
+            "inset_color": {
+              "description": "Color of the inset area (default: the average color of the image edge).",
+              "type": "string"
+            },
+            "padding": {
+              "type": "number"
+            },
+            "preset": {
+              "description": "Named gradient or procedural wallpaper (see `list_backdrop_presets`).",
+              "type": "string"
+            },
+            "radius": {
+              "description": "Corner radius of the image.",
+              "type": "number"
+            },
+            "seed": {
+              "description": "Seed that places the mesh colors (default 0); change it for a different layout.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "shadow": {
+              "description": "false = no drop shadow (default true).",
+              "type": "boolean"
+            },
+            "shadow_blur": {
+              "description": "Shadow softness (Gaussian sigma) in px.",
+              "type": "number"
+            },
+            "shadow_distance": {
+              "description": "Downward shadow offset in px.",
+              "type": "number"
+            },
+            "shadow_opacity": {
+              "description": "Shadow opacity 0–1; setting any shadow_* field switches to an explicit shadow.",
+              "type": "number"
+            },
+            "style": {
+              "description": "How `colors` are blended: \"linear\" (default) or \"mesh\".",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "BorderSpec": {
+          "description": "A stroke drawn on the edge of the backdrop frame.",
+          "properties": {
+            "color": {
+              "description": "`#RRGGBB` or `#RRGGBBAA` (default translucent white `#FFFFFF66`).",
+              "type": "string"
+            },
+            "width": {
+              "description": "Width in px.",
+              "type": "number"
+            }
+          },
+          "required": [
+            "width"
+          ],
+          "type": "object"
+        },
+        "ImageSpec": {
+          "description": "Everything applied to one image.",
+          "properties": {
+            "annotations": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/AnnotationSpec"
+              },
+              "type": "array"
+            },
+            "backdrop": {
+              "$ref": "#/$defs/BackdropSpec"
+            },
+            "crop": {
+              "description": "`[x, y, width, height]` crop applied before the backdrop.",
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": "array"
+            },
+            "scale": {
+              "description": "Final scale factor (e.g. 0.5 for a smaller export).",
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "PointSpec": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/Target"
+            }
+          ],
+          "description": "A point given as `[x, y]` pixels, or a text target resolved by OCR (the target box's\ncenter; for arrows the nearest edge)."
+        },
+        "RectSpec": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/Target"
+            }
+          ],
+          "description": "A rectangle given as `[x, y, width, height]` pixels, or a text target resolved by OCR.\nAnnotation fields holding one are named `rect` and also accept `target`."
+        },
+        "Target": {
+          "description": "Something found in the image instead of fixed coordinates.",
+          "properties": {
+            "index": {
+              "default": 0,
+              "description": "Which match to use when the text occurs several times (0 = first in reading order).",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "description": "Text to look for (case-insensitive substring of an OCR line; the matching words'\nbox is used when the line is longer).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        }
+      },
+      "properties": {
+        "delay": {
+          "description": "Seconds to wait first.",
+          "type": "number"
+        },
+        "display": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output": {
+          "description": ".png, .jpg or .webp; default a PNG in the output folder.",
+          "type": "string"
+        },
+        "region": {
+          "items": {
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "shadow": {
+          "description": "Window shadow for window captures (default true).",
+          "type": "boolean"
+        },
+        "spec": {
+          "$ref": "#/$defs/ImageSpec",
+          "description": "Applied to the capture before saving."
+        },
+        "target": {
+          "description": "\"screen\" (primary or `display`), \"all\" (every display side by side), \"window\"\n(`window` id; not on Wayland) or \"region\" (`region`, logical desktop pixels).",
+          "type": "string"
+        },
+        "window": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "title": "ScreenshotParams",
+      "type": "object"
+    },
+    "name": "take_screenshot",
+    "title": "Take screenshot"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false,
+      "title": "Capture web page"
+    },
+    "description": "Screenshot of a URL (or file:// page) with a local headless Chrome/Chromium/Edge: set viewport, full_page and scale (default 2x for crisp marketing images). The cleanest source for product graphics. An optional `spec` is applied to the capture.",
+    "inputSchema": {
+      "$defs": {
+        "AnnotationSpec": {
+          "description": "One annotation. Colors are `#RRGGBB` or `#RRGGBBAA`. `width` is the stroke width in px.",
+          "oneOf": [
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "curve": {
+                  "default": 0.0,
+                  "description": "Bend: 0 = straight, ±0.1…0.5 = curved to the left/right.",
+                  "type": "number"
+                },
+                "double_headed": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "from": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "to": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "type": {
+                  "const": "arrow",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "from",
+                "to"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "from": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "to": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "type": {
+                  "const": "line",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "from",
+                "to"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "description": "Extra space around a text target.",
+                  "type": "number"
+                },
+                "radius": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "rect",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "ellipse",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Semi-transparent marker over a box (e.g. a line of text).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "highlight",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "points": {
+                  "items": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "type": "array"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "freehand",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "points"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "at": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "background": {
+                  "description": "Pill background color behind the text.",
+                  "type": "string"
+                },
+                "bold": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "size": {
+                  "type": "number"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "text",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "at",
+                "text"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Numbered step marker; numbers count up automatically when omitted.",
+              "properties": {
+                "at": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "number": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "radius": {
+                  "type": "number"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "step",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "at"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "radius": {
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "type": {
+                  "const": "blur",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "block": {
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "type": {
+                  "const": "pixelate",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Solid box hiding the content.",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "redact",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Dims everything outside the box.",
+              "properties": {
+                "dim": {
+                  "description": "0…1, default 0.55.",
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "type": {
+                  "const": "spotlight",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Circular loupe showing `source` enlarged at `at`.",
+              "properties": {
+                "at": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "radius": {
+                  "type": "number"
+                },
+                "source": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "type": {
+                  "const": "magnify",
+                  "type": "string"
+                },
+                "zoom": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "source",
+                "at"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Another image placed on the canvas (logo, second screenshot).",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "rect": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 4,
+                  "minItems": 4,
+                  "type": "array"
+                },
+                "type": {
+                  "const": "image",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "path",
+                "rect"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "BackdropSpec": {
+          "description": "Background frame around the image (gradient, wallpaper, mesh or picture; padding,\nrounded corners, inset, shadow, border).",
+          "properties": {
+            "angle": {
+              "description": "Gradient angle in degrees (default 135).",
+              "type": "number"
+            },
+            "aspect": {
+              "description": "Output aspect ratio, e.g. \"16:9\", \"1:1\", \"4:5\" (padding grows to fit).",
+              "type": "string"
+            },
+            "blur": {
+              "description": "Gaussian blur of the background in px (useful with `image`; default 0).",
+              "type": "number"
+            },
+            "border": {
+              "$ref": "#/$defs/BorderSpec",
+              "description": "Stroke around the image frame."
+            },
+            "colors": {
+              "description": "Custom colors instead of a preset: one = solid, two or more = gradient (first and\nlast) or, with `style: \"mesh\"`, a smooth mesh of 2–6 colors.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "corners": {
+              "description": "\"round\" (default) or \"continuous\" (squircle corners).",
+              "type": "string"
+            },
+            "image": {
+              "description": "Picture file used as the background (scaled to cover); overrides preset and colors.",
+              "type": "string"
+            },
+            "inset": {
+              "description": "Space in px between the image and its rounded frame (default 0).",
+              "type": "number"
+            },
+            "inset_color": {
+              "description": "Color of the inset area (default: the average color of the image edge).",
+              "type": "string"
+            },
+            "padding": {
+              "type": "number"
+            },
+            "preset": {
+              "description": "Named gradient or procedural wallpaper (see `list_backdrop_presets`).",
+              "type": "string"
+            },
+            "radius": {
+              "description": "Corner radius of the image.",
+              "type": "number"
+            },
+            "seed": {
+              "description": "Seed that places the mesh colors (default 0); change it for a different layout.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "shadow": {
+              "description": "false = no drop shadow (default true).",
+              "type": "boolean"
+            },
+            "shadow_blur": {
+              "description": "Shadow softness (Gaussian sigma) in px.",
+              "type": "number"
+            },
+            "shadow_distance": {
+              "description": "Downward shadow offset in px.",
+              "type": "number"
+            },
+            "shadow_opacity": {
+              "description": "Shadow opacity 0–1; setting any shadow_* field switches to an explicit shadow.",
+              "type": "number"
+            },
+            "style": {
+              "description": "How `colors` are blended: \"linear\" (default) or \"mesh\".",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "BorderSpec": {
+          "description": "A stroke drawn on the edge of the backdrop frame.",
+          "properties": {
+            "color": {
+              "description": "`#RRGGBB` or `#RRGGBBAA` (default translucent white `#FFFFFF66`).",
+              "type": "string"
+            },
+            "width": {
+              "description": "Width in px.",
+              "type": "number"
+            }
+          },
+          "required": [
+            "width"
+          ],
+          "type": "object"
+        },
+        "ImageSpec": {
+          "description": "Everything applied to one image.",
+          "properties": {
+            "annotations": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/AnnotationSpec"
+              },
+              "type": "array"
+            },
+            "backdrop": {
+              "$ref": "#/$defs/BackdropSpec"
+            },
+            "crop": {
+              "description": "`[x, y, width, height]` crop applied before the backdrop.",
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": "array"
+            },
+            "scale": {
+              "description": "Final scale factor (e.g. 0.5 for a smaller export).",
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "PointSpec": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/Target"
+            }
+          ],
+          "description": "A point given as `[x, y]` pixels, or a text target resolved by OCR (the target box's\ncenter; for arrows the nearest edge)."
+        },
+        "RectSpec": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/Target"
+            }
+          ],
+          "description": "A rectangle given as `[x, y, width, height]` pixels, or a text target resolved by OCR.\nAnnotation fields holding one are named `rect` and also accept `target`."
+        },
+        "Target": {
+          "description": "Something found in the image instead of fixed coordinates.",
+          "properties": {
+            "index": {
+              "default": 0,
+              "description": "Which match to use when the text occurs several times (0 = first in reading order).",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "description": "Text to look for (case-insensitive substring of an OCR line; the matching words'\nbox is used when the line is longer).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        }
+      },
+      "properties": {
+        "full_page": {
+          "default": false,
+          "description": "Capture the whole scrollable page.",
+          "type": "boolean"
+        },
+        "height": {
+          "description": "Viewport height (default 900).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output": {
+          "type": "string"
+        },
+        "scale": {
+          "description": "Device scale factor (default 2 for crisp marketing images).",
+          "type": "number"
+        },
+        "spec": {
+          "$ref": "#/$defs/ImageSpec"
+        },
+        "url": {
+          "type": "string"
+        },
+        "wait": {
+          "description": "Extra wait after load, in seconds.",
+          "type": "number"
+        },
+        "width": {
+          "description": "Viewport width in CSS px (default 1440).",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "WebpageParams",
+      "type": "object"
+    },
+    "name": "capture_webpage",
+    "title": "Capture web page"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Annotate image"
+    },
+    "description": "Applies a spec to an image: annotations (arrow, line, rect, ellipse, highlight, freehand, text, step, blur, pixelate, redact, spotlight, magnify, image), then crop, backdrop and scale. Points/rects are pixel coordinates or text targets like {\"text\": \"Pricing\"} found by OCR. Returns the output path and a preview.",
+    "inputSchema": {
+      "$defs": {
+        "AnnotationSpec": {
+          "description": "One annotation. Colors are `#RRGGBB` or `#RRGGBBAA`. `width` is the stroke width in px.",
+          "oneOf": [
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "curve": {
+                  "default": 0.0,
+                  "description": "Bend: 0 = straight, ±0.1…0.5 = curved to the left/right.",
+                  "type": "number"
+                },
+                "double_headed": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "from": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "to": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "type": {
+                  "const": "arrow",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "from",
+                "to"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "from": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "to": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "type": {
+                  "const": "line",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "from",
+                "to"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "description": "Extra space around a text target.",
+                  "type": "number"
+                },
+                "radius": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "rect",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "ellipse",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Semi-transparent marker over a box (e.g. a line of text).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "highlight",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "points": {
+                  "items": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "type": "array"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "freehand",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "points"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "at": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "background": {
+                  "description": "Pill background color behind the text.",
+                  "type": "string"
+                },
+                "bold": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "size": {
+                  "type": "number"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "text",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "at",
+                "text"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Numbered step marker; numbers count up automatically when omitted.",
+              "properties": {
+                "at": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "number": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "radius": {
+                  "type": "number"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "step",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "at"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "radius": {
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "type": {
+                  "const": "blur",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "block": {
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "type": {
+                  "const": "pixelate",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Solid box hiding the content.",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "redact",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Dims everything outside the box.",
+              "properties": {
+                "dim": {
+                  "description": "0…1, default 0.55.",
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "type": {
+                  "const": "spotlight",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Circular loupe showing `source` enlarged at `at`.",
+              "properties": {
+                "at": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "radius": {
+                  "type": "number"
+                },
+                "source": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "type": {
+                  "const": "magnify",
+                  "type": "string"
+                },
+                "zoom": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "source",
+                "at"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Another image placed on the canvas (logo, second screenshot).",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "rect": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 4,
+                  "minItems": 4,
+                  "type": "array"
+                },
+                "type": {
+                  "const": "image",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "path",
+                "rect"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "BackdropSpec": {
+          "description": "Background frame around the image (gradient, wallpaper, mesh or picture; padding,\nrounded corners, inset, shadow, border).",
+          "properties": {
+            "angle": {
+              "description": "Gradient angle in degrees (default 135).",
+              "type": "number"
+            },
+            "aspect": {
+              "description": "Output aspect ratio, e.g. \"16:9\", \"1:1\", \"4:5\" (padding grows to fit).",
+              "type": "string"
+            },
+            "blur": {
+              "description": "Gaussian blur of the background in px (useful with `image`; default 0).",
+              "type": "number"
+            },
+            "border": {
+              "$ref": "#/$defs/BorderSpec",
+              "description": "Stroke around the image frame."
+            },
+            "colors": {
+              "description": "Custom colors instead of a preset: one = solid, two or more = gradient (first and\nlast) or, with `style: \"mesh\"`, a smooth mesh of 2–6 colors.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "corners": {
+              "description": "\"round\" (default) or \"continuous\" (squircle corners).",
+              "type": "string"
+            },
+            "image": {
+              "description": "Picture file used as the background (scaled to cover); overrides preset and colors.",
+              "type": "string"
+            },
+            "inset": {
+              "description": "Space in px between the image and its rounded frame (default 0).",
+              "type": "number"
+            },
+            "inset_color": {
+              "description": "Color of the inset area (default: the average color of the image edge).",
+              "type": "string"
+            },
+            "padding": {
+              "type": "number"
+            },
+            "preset": {
+              "description": "Named gradient or procedural wallpaper (see `list_backdrop_presets`).",
+              "type": "string"
+            },
+            "radius": {
+              "description": "Corner radius of the image.",
+              "type": "number"
+            },
+            "seed": {
+              "description": "Seed that places the mesh colors (default 0); change it for a different layout.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "shadow": {
+              "description": "false = no drop shadow (default true).",
+              "type": "boolean"
+            },
+            "shadow_blur": {
+              "description": "Shadow softness (Gaussian sigma) in px.",
+              "type": "number"
+            },
+            "shadow_distance": {
+              "description": "Downward shadow offset in px.",
+              "type": "number"
+            },
+            "shadow_opacity": {
+              "description": "Shadow opacity 0–1; setting any shadow_* field switches to an explicit shadow.",
+              "type": "number"
+            },
+            "style": {
+              "description": "How `colors` are blended: \"linear\" (default) or \"mesh\".",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "BorderSpec": {
+          "description": "A stroke drawn on the edge of the backdrop frame.",
+          "properties": {
+            "color": {
+              "description": "`#RRGGBB` or `#RRGGBBAA` (default translucent white `#FFFFFF66`).",
+              "type": "string"
+            },
+            "width": {
+              "description": "Width in px.",
+              "type": "number"
+            }
+          },
+          "required": [
+            "width"
+          ],
+          "type": "object"
+        },
+        "ImageSpec": {
+          "description": "Everything applied to one image.",
+          "properties": {
+            "annotations": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/AnnotationSpec"
+              },
+              "type": "array"
+            },
+            "backdrop": {
+              "$ref": "#/$defs/BackdropSpec"
+            },
+            "crop": {
+              "description": "`[x, y, width, height]` crop applied before the backdrop.",
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": "array"
+            },
+            "scale": {
+              "description": "Final scale factor (e.g. 0.5 for a smaller export).",
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "PointSpec": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/Target"
+            }
+          ],
+          "description": "A point given as `[x, y]` pixels, or a text target resolved by OCR (the target box's\ncenter; for arrows the nearest edge)."
+        },
+        "RectSpec": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/Target"
+            }
+          ],
+          "description": "A rectangle given as `[x, y, width, height]` pixels, or a text target resolved by OCR.\nAnnotation fields holding one are named `rect` and also accept `target`."
+        },
+        "Target": {
+          "description": "Something found in the image instead of fixed coordinates.",
+          "properties": {
+            "index": {
+              "default": 0,
+              "description": "Which match to use when the text occurs several times (0 = first in reading order).",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "description": "Text to look for (case-insensitive substring of an OCR line; the matching words'\nbox is used when the line is longer).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        }
+      },
+      "properties": {
+        "input": {
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        },
+        "spec": {
+          "$ref": "#/$defs/ImageSpec"
+        }
+      },
+      "required": [
+        "input",
+        "spec"
+      ],
+      "title": "AnnotateParams",
+      "type": "object"
+    },
+    "name": "annotate_image",
+    "title": "Annotate image"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Beautify image"
+    },
+    "description": "Places an image on a backdrop with padding, rounded corners and shadow, optionally at a fixed aspect ratio (\"16:9\", \"1:1\", \"4:5\"). The background is a preset gradient or procedural wallpaper (list_backdrop_presets), custom `colors` (linear or `style: \"mesh\"`), or a picture (`image`, optionally `blur`red). Also: `inset`, `border`, `corners`, and shadow_opacity/blur/distance.",
+    "inputSchema": {
+      "$defs": {
+        "BackdropSpec": {
+          "description": "Background frame around the image (gradient, wallpaper, mesh or picture; padding,\nrounded corners, inset, shadow, border).",
+          "properties": {
+            "angle": {
+              "description": "Gradient angle in degrees (default 135).",
+              "type": "number"
+            },
+            "aspect": {
+              "description": "Output aspect ratio, e.g. \"16:9\", \"1:1\", \"4:5\" (padding grows to fit).",
+              "type": "string"
+            },
+            "blur": {
+              "description": "Gaussian blur of the background in px (useful with `image`; default 0).",
+              "type": "number"
+            },
+            "border": {
+              "$ref": "#/$defs/BorderSpec",
+              "description": "Stroke around the image frame."
+            },
+            "colors": {
+              "description": "Custom colors instead of a preset: one = solid, two or more = gradient (first and\nlast) or, with `style: \"mesh\"`, a smooth mesh of 2–6 colors.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "corners": {
+              "description": "\"round\" (default) or \"continuous\" (squircle corners).",
+              "type": "string"
+            },
+            "image": {
+              "description": "Picture file used as the background (scaled to cover); overrides preset and colors.",
+              "type": "string"
+            },
+            "inset": {
+              "description": "Space in px between the image and its rounded frame (default 0).",
+              "type": "number"
+            },
+            "inset_color": {
+              "description": "Color of the inset area (default: the average color of the image edge).",
+              "type": "string"
+            },
+            "padding": {
+              "type": "number"
+            },
+            "preset": {
+              "description": "Named gradient or procedural wallpaper (see `list_backdrop_presets`).",
+              "type": "string"
+            },
+            "radius": {
+              "description": "Corner radius of the image.",
+              "type": "number"
+            },
+            "seed": {
+              "description": "Seed that places the mesh colors (default 0); change it for a different layout.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "shadow": {
+              "description": "false = no drop shadow (default true).",
+              "type": "boolean"
+            },
+            "shadow_blur": {
+              "description": "Shadow softness (Gaussian sigma) in px.",
+              "type": "number"
+            },
+            "shadow_distance": {
+              "description": "Downward shadow offset in px.",
+              "type": "number"
+            },
+            "shadow_opacity": {
+              "description": "Shadow opacity 0–1; setting any shadow_* field switches to an explicit shadow.",
+              "type": "number"
+            },
+            "style": {
+              "description": "How `colors` are blended: \"linear\" (default) or \"mesh\".",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "BorderSpec": {
+          "description": "A stroke drawn on the edge of the backdrop frame.",
+          "properties": {
+            "color": {
+              "description": "`#RRGGBB` or `#RRGGBBAA` (default translucent white `#FFFFFF66`).",
+              "type": "string"
+            },
+            "width": {
+              "description": "Width in px.",
+              "type": "number"
+            }
+          },
+          "required": [
+            "width"
+          ],
+          "type": "object"
+        }
+      },
+      "properties": {
+        "backdrop": {
+          "$ref": "#/$defs/BackdropSpec",
+          "default": {
+            "angle": null,
+            "aspect": null,
+            "blur": null,
+            "border": null,
+            "colors": null,
+            "corners": null,
+            "image": null,
+            "inset": null,
+            "inset_color": null,
+            "padding": null,
+            "preset": null,
+            "radius": null,
+            "seed": null,
+            "shadow": null,
+            "shadow_blur": null,
+            "shadow_distance": null,
+            "shadow_opacity": null,
+            "style": null
+          }
+        },
+        "input": {
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "title": "BeautifyParams",
+      "type": "object"
+    },
+    "name": "beautify_image",
+    "title": "Beautify image"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List backdrop presets"
+    },
+    "description": "Names of the built-in backdrop presets for `backdrop.preset`: `presets` lists all, `gradients` and `wallpapers` split them by kind.",
+    "inputSchema": {
+      "description": "Parameters of tools that take no arguments.",
+      "properties": {},
+      "title": "NoParams",
+      "type": "object"
+    },
+    "name": "list_backdrop_presets",
+    "title": "List backdrop presets"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Compose images"
+    },
+    "description": "Places several images on one canvas in a row, column or grid with a gap and an optional backdrop (before/after, feature grids, multi-screen shots).",
+    "inputSchema": {
+      "$defs": {
+        "BackdropSpec": {
+          "description": "Background frame around the image (gradient, wallpaper, mesh or picture; padding,\nrounded corners, inset, shadow, border).",
+          "properties": {
+            "angle": {
+              "description": "Gradient angle in degrees (default 135).",
+              "type": "number"
+            },
+            "aspect": {
+              "description": "Output aspect ratio, e.g. \"16:9\", \"1:1\", \"4:5\" (padding grows to fit).",
+              "type": "string"
+            },
+            "blur": {
+              "description": "Gaussian blur of the background in px (useful with `image`; default 0).",
+              "type": "number"
+            },
+            "border": {
+              "$ref": "#/$defs/BorderSpec",
+              "description": "Stroke around the image frame."
+            },
+            "colors": {
+              "description": "Custom colors instead of a preset: one = solid, two or more = gradient (first and\nlast) or, with `style: \"mesh\"`, a smooth mesh of 2–6 colors.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "corners": {
+              "description": "\"round\" (default) or \"continuous\" (squircle corners).",
+              "type": "string"
+            },
+            "image": {
+              "description": "Picture file used as the background (scaled to cover); overrides preset and colors.",
+              "type": "string"
+            },
+            "inset": {
+              "description": "Space in px between the image and its rounded frame (default 0).",
+              "type": "number"
+            },
+            "inset_color": {
+              "description": "Color of the inset area (default: the average color of the image edge).",
+              "type": "string"
+            },
+            "padding": {
+              "type": "number"
+            },
+            "preset": {
+              "description": "Named gradient or procedural wallpaper (see `list_backdrop_presets`).",
+              "type": "string"
+            },
+            "radius": {
+              "description": "Corner radius of the image.",
+              "type": "number"
+            },
+            "seed": {
+              "description": "Seed that places the mesh colors (default 0); change it for a different layout.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "shadow": {
+              "description": "false = no drop shadow (default true).",
+              "type": "boolean"
+            },
+            "shadow_blur": {
+              "description": "Shadow softness (Gaussian sigma) in px.",
+              "type": "number"
+            },
+            "shadow_distance": {
+              "description": "Downward shadow offset in px.",
+              "type": "number"
+            },
+            "shadow_opacity": {
+              "description": "Shadow opacity 0–1; setting any shadow_* field switches to an explicit shadow.",
+              "type": "number"
+            },
+            "style": {
+              "description": "How `colors` are blended: \"linear\" (default) or \"mesh\".",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "BorderSpec": {
+          "description": "A stroke drawn on the edge of the backdrop frame.",
+          "properties": {
+            "color": {
+              "description": "`#RRGGBB` or `#RRGGBBAA` (default translucent white `#FFFFFF66`).",
+              "type": "string"
+            },
+            "width": {
+              "description": "Width in px.",
+              "type": "number"
+            }
+          },
+          "required": [
+            "width"
+          ],
+          "type": "object"
+        }
+      },
+      "properties": {
+        "backdrop": {
+          "$ref": "#/$defs/BackdropSpec"
+        },
+        "gap": {
+          "description": "Gap between images in px (default 32, scaled up for large images).",
+          "type": "number"
+        },
+        "inputs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "layout": {
+          "description": "\"row\", \"column\" or \"grid\" (default \"row\").",
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "inputs"
+      ],
+      "title": "ComposeParams",
+      "type": "object"
+    },
+    "name": "compose_images",
+    "title": "Compose images"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Read text (OCR)"
+    },
+    "description": "Recognizes text with line boxes ([x, y, width, height] in image pixels). Use `find` to return only lines containing a text, e.g. to check that a text target exists or to get exact coordinates.",
+    "inputSchema": {
+      "properties": {
+        "find": {
+          "description": "Only lines containing this text (case-insensitive).",
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "title": "OcrParams",
+      "type": "object"
+    },
+    "name": "ocr_image",
+    "title": "Read text (OCR)"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Redact sensitive text"
+    },
+    "description": "Finds and hides emails, phone, card and IBAN numbers, IP addresses (and URLs on request) plus any extra `texts`, with a solid box, blur or pixelation. Returns the boxes it hid.",
+    "inputSchema": {
+      "properties": {
+        "input": {
+          "type": "string"
+        },
+        "kinds": {
+          "description": "Any of \"email\", \"phone\", \"card\", \"iban\", \"ip\", \"url\" (default: all but url).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "output": {
+          "type": "string"
+        },
+        "style": {
+          "description": "\"blur\", \"pixelate\" or \"redact\" (solid box, default).",
+          "type": "string"
+        },
+        "texts": {
+          "default": [],
+          "description": "Extra texts to hide (case-insensitive).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "title": "RedactParams",
+      "type": "object"
+    },
+    "name": "redact_sensitive",
+    "title": "Redact sensitive text"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Remove background"
+    },
+    "description": "Cuts out the main subject and saves a PNG with a transparent background.",
+    "inputSchema": {
+      "properties": {
+        "input": {
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        },
+        "quality": {
+          "description": "\"fast\" (U²-Netp) or \"quality\" (BiRefNet when installed).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "title": "RemoveBackgroundParams",
+      "type": "object"
+    },
+    "name": "remove_background",
+    "title": "Remove background"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Decode QR codes"
+    },
+    "description": "Decodes every QR code in an image with its text and box.",
+    "inputSchema": {
+      "description": "A single input file.",
+      "properties": {
+        "input": {
+          "description": "Absolute path of the input file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "title": "InputParams",
+      "type": "object"
+    },
+    "name": "decode_qr",
+    "title": "Decode QR codes"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Color contrast"
+    },
+    "description": "WCAG 2 contrast ratio (with AA/AAA pass) and APCA Lc of a text color on a background color. Check headline and callout colors with it.",
+    "inputSchema": {
+      "properties": {
+        "background": {
+          "description": "Background color, `#RRGGBB`.",
+          "type": "string"
+        },
+        "foreground": {
+          "description": "Text color, `#RRGGBB`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "foreground",
+        "background"
+      ],
+      "title": "ContrastParams",
+      "type": "object"
+    },
+    "name": "color_contrast",
+    "title": "Color contrast"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Convert image"
+    },
+    "description": "Converts between PNG, JPG and WebP (optional quality and max size), renders a .snaptern project to an image, or saves an image as an editable .snaptern project; the output extension picks the format.",
+    "inputSchema": {
+      "properties": {
+        "input": {
+          "type": "string"
+        },
+        "max_size": {
+          "description": "Longest side in px.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output": {
+          "description": ".png, .jpg, .webp or .snaptern (editable project); the extension picks the format.",
+          "type": "string"
+        },
+        "quality": {
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "title": "ConvertParams",
+      "type": "object"
+    },
+    "name": "convert_image",
+    "title": "Convert image"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Record screen"
+    },
+    "description": "Records the screen, a window or a region to MP4 for `duration` seconds (blocks until done), optionally with microphone and system audio. With `cursor: \"editable\"` the frames have no cursor and a cursor track is saved next to the video, so edit_video can draw a smooth styled cursor and auto-zoom on clicks. Edit or convert the result with edit_video.",
+    "inputSchema": {
+      "properties": {
+        "cursor": {
+          "description": "\"editable\" (no cursor in the frames; a cursor track next to the video lets\nedit_video draw a smooth styled cursor), \"baked\" (system cursor in the frames) or\n\"hidden\". Default: from `show_cursor`.",
+          "type": "string"
+        },
+        "display": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "duration": {
+          "description": "Seconds to record (required for agents; recording stops by itself).",
+          "type": "number"
+        },
+        "fps": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "microphone": {
+          "default": false,
+          "type": "boolean"
+        },
+        "output": {
+          "description": ".mp4 (default) — convert with `export` for WebM/GIF.",
+          "type": "string"
+        },
+        "region": {
+          "items": {
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "show_cursor": {
+          "description": "Draw the system cursor into the frames (default true). Ignored when `cursor` is set.",
+          "type": "boolean"
+        },
+        "system_audio": {
+          "default": false,
+          "type": "boolean"
+        },
+        "target": {
+          "description": "\"screen\" (primary or `display`), \"window\" (`window` id) or \"region\".",
+          "type": "string"
+        },
+        "window": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "target",
+        "duration"
+      ],
+      "title": "RecordParams",
+      "type": "object"
+    },
+    "name": "record_screen",
+    "title": "Record screen"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Video info"
+    },
+    "description": "Duration, size, frame rate, codec and audio presence of a video file.",
+    "inputSchema": {
+      "description": "A single input file.",
+      "properties": {
+        "input": {
+          "description": "Absolute path of the input file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "title": "InputParams",
+      "type": "object"
+    },
+    "name": "video_info",
+    "title": "Video info"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Edit video"
+    },
+    "description": "In one pass: trims (`start`/`end`), removes `cuts`, burns in timed `overlays` (any annotation plus `start`/`end` seconds of the source, e.g. a text callout or an arrow), scales (`size`) and exports MP4, WebM or GIF. Screen Studio-style styling: `crop`, `backdrop` (as for images), `zooms` ({start, end, scale, x, y}; omit x/y to follow the cursor), `auto_zoom` (zooms on clicks from the recording's cursor track), `cursor` (styled cursor size, smoothing, click effect), `motion_blur` and `speed` ([start, end, rate]). Returns the output and a preview frame.",
+    "inputSchema": {
+      "$defs": {
+        "BackdropSpec": {
+          "description": "Background frame around the image (gradient, wallpaper, mesh or picture; padding,\nrounded corners, inset, shadow, border).",
+          "properties": {
+            "angle": {
+              "description": "Gradient angle in degrees (default 135).",
+              "type": "number"
+            },
+            "aspect": {
+              "description": "Output aspect ratio, e.g. \"16:9\", \"1:1\", \"4:5\" (padding grows to fit).",
+              "type": "string"
+            },
+            "blur": {
+              "description": "Gaussian blur of the background in px (useful with `image`; default 0).",
+              "type": "number"
+            },
+            "border": {
+              "$ref": "#/$defs/BorderSpec",
+              "description": "Stroke around the image frame."
+            },
+            "colors": {
+              "description": "Custom colors instead of a preset: one = solid, two or more = gradient (first and\nlast) or, with `style: \"mesh\"`, a smooth mesh of 2–6 colors.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "corners": {
+              "description": "\"round\" (default) or \"continuous\" (squircle corners).",
+              "type": "string"
+            },
+            "image": {
+              "description": "Picture file used as the background (scaled to cover); overrides preset and colors.",
+              "type": "string"
+            },
+            "inset": {
+              "description": "Space in px between the image and its rounded frame (default 0).",
+              "type": "number"
+            },
+            "inset_color": {
+              "description": "Color of the inset area (default: the average color of the image edge).",
+              "type": "string"
+            },
+            "padding": {
+              "type": "number"
+            },
+            "preset": {
+              "description": "Named gradient or procedural wallpaper (see `list_backdrop_presets`).",
+              "type": "string"
+            },
+            "radius": {
+              "description": "Corner radius of the image.",
+              "type": "number"
+            },
+            "seed": {
+              "description": "Seed that places the mesh colors (default 0); change it for a different layout.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "shadow": {
+              "description": "false = no drop shadow (default true).",
+              "type": "boolean"
+            },
+            "shadow_blur": {
+              "description": "Shadow softness (Gaussian sigma) in px.",
+              "type": "number"
+            },
+            "shadow_distance": {
+              "description": "Downward shadow offset in px.",
+              "type": "number"
+            },
+            "shadow_opacity": {
+              "description": "Shadow opacity 0–1; setting any shadow_* field switches to an explicit shadow.",
+              "type": "number"
+            },
+            "style": {
+              "description": "How `colors` are blended: \"linear\" (default) or \"mesh\".",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "BorderSpec": {
+          "description": "A stroke drawn on the edge of the backdrop frame.",
+          "properties": {
+            "color": {
+              "description": "`#RRGGBB` or `#RRGGBBAA` (default translucent white `#FFFFFF66`).",
+              "type": "string"
+            },
+            "width": {
+              "description": "Width in px.",
+              "type": "number"
+            }
+          },
+          "required": [
+            "width"
+          ],
+          "type": "object"
+        },
+        "CursorSpec": {
+          "description": "How the cursor of a recording is drawn (needs the `<name>.cursor.json` track that\nSnaptern records next to the video).",
+          "properties": {
+            "always_arrow": {
+              "default": false,
+              "description": "Draw every cursor shape as the arrow.",
+              "type": "boolean"
+            },
+            "click": {
+              "description": "Click effect: \"none\" (default), \"ring\" or \"ripple\".",
+              "type": "string"
+            },
+            "click_color": {
+              "description": "Color of the click effect (`#RRGGBBAA`).",
+              "type": "string"
+            },
+            "hide_when_idle": {
+              "default": false,
+              "description": "Fade the cursor out after 2 s without movement.",
+              "type": "boolean"
+            },
+            "mode": {
+              "description": "\"styled\" (default: smooth vector cursor drawn from the track; needs a recording made\nwith the editable cursor), \"recorded\" (keep the pixels) or \"hidden\".",
+              "type": "string"
+            },
+            "size": {
+              "description": "Size multiplier (default 1 = 24 px at the source size).",
+              "type": "number"
+            },
+            "smoothing": {
+              "description": "\"off\", \"rapid\", \"medium\" (default) or \"smooth\".",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "OverlaySpec": {
+          "description": "An annotation shown during part of a video (seconds in the source video).",
+          "oneOf": [
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "curve": {
+                  "default": 0.0,
+                  "description": "Bend: 0 = straight, ±0.1…0.5 = curved to the left/right.",
+                  "type": "number"
+                },
+                "double_headed": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "from": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "to": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "type": {
+                  "const": "arrow",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "from",
+                "to"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "from": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "to": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "type": {
+                  "const": "line",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "from",
+                "to"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "description": "Extra space around a text target.",
+                  "type": "number"
+                },
+                "radius": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "rect",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "ellipse",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Semi-transparent marker over a box (e.g. a line of text).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "highlight",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "points": {
+                  "items": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "type": "array"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "freehand",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "points"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Shared stroke/fill style; every field optional (Snaptern defaults: red, 5 px).",
+              "properties": {
+                "at": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "background": {
+                  "description": "Pill background color behind the text.",
+                  "type": "string"
+                },
+                "bold": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "size": {
+                  "type": "number"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "text",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "at",
+                "text"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Numbered step marker; numbers count up automatically when omitted.",
+              "properties": {
+                "at": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "number": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "radius": {
+                  "type": "number"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "step",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "at"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "radius": {
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "type": {
+                  "const": "blur",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "block": {
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "type": {
+                  "const": "pixelate",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Solid box hiding the content.",
+              "properties": {
+                "color": {
+                  "type": "string"
+                },
+                "fill": {
+                  "type": "string"
+                },
+                "line": {
+                  "description": "\"solid\" | \"dashed\" | \"dotted\".",
+                  "type": "string"
+                },
+                "opacity": {
+                  "description": "0…1.",
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "shadow": {
+                  "type": "boolean"
+                },
+                "sketch": {
+                  "default": false,
+                  "description": "Hand-drawn look.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "redact",
+                  "type": "string"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Dims everything outside the box.",
+              "properties": {
+                "dim": {
+                  "description": "0…1, default 0.55.",
+                  "type": "number"
+                },
+                "padding": {
+                  "default": 0.0,
+                  "type": "number"
+                },
+                "rect": {
+                  "$ref": "#/$defs/RectSpec"
+                },
+                "type": {
+                  "const": "spotlight",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "rect"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Circular loupe showing `source` enlarged at `at`.",
+              "properties": {
+                "at": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "radius": {
+                  "type": "number"
+                },
+                "source": {
+                  "$ref": "#/$defs/PointSpec"
+                },
+                "type": {
+                  "const": "magnify",
+                  "type": "string"
+                },
+                "zoom": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "type",
+                "source",
+                "at"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Another image placed on the canvas (logo, second screenshot).",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "rect": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 4,
+                  "minItems": 4,
+                  "type": "array"
+                },
+                "type": {
+                  "const": "image",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "path",
+                "rect"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "end": {
+              "type": "number"
+            },
+            "start": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ],
+          "type": "object"
+        },
+        "PointSpec": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/Target"
+            }
+          ],
+          "description": "A point given as `[x, y]` pixels, or a text target resolved by OCR (the target box's\ncenter; for arrows the nearest edge)."
+        },
+        "RectSpec": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/Target"
+            }
+          ],
+          "description": "A rectangle given as `[x, y, width, height]` pixels, or a text target resolved by OCR.\nAnnotation fields holding one are named `rect` and also accept `target`."
+        },
+        "Target": {
+          "description": "Something found in the image instead of fixed coordinates.",
+          "properties": {
+            "index": {
+              "default": 0,
+              "description": "Which match to use when the text occurs several times (0 = first in reading order).",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "description": "Text to look for (case-insensitive substring of an OCR line; the matching words'\nbox is used when the line is longer).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        },
+        "ZoomSpec": {
+          "description": "A zoomed stretch of a video (source seconds).",
+          "properties": {
+            "end": {
+              "type": "number"
+            },
+            "instant": {
+              "default": false,
+              "description": "Jump to the zoom instead of animating.",
+              "type": "boolean"
+            },
+            "scale": {
+              "description": "Magnification 1.2–5 (default 2).",
+              "type": "number"
+            },
+            "start": {
+              "type": "number"
+            },
+            "x": {
+              "description": "Fixed focus, 0–1 across the (cropped) video; omit `x` and `y` to follow the cursor.",
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ],
+          "type": "object"
+        }
+      },
+      "description": "Screen Studio-style styling of a video: crop, backdrop, zooms, cursor, motion blur and\nspeed. Any of these makes the export compose every frame.",
+      "properties": {
+        "auto_zoom": {
+          "default": false,
+          "description": "Add zooms around clicks (or, without clicks, where the cursor rests) from the\nrecording's cursor track.",
+          "type": "boolean"
+        },
+        "backdrop": {
+          "$ref": "#/$defs/BackdropSpec",
+          "description": "Frame around the video (same fields as for images; lengths in video pixels)."
+        },
+        "crop": {
+          "description": "`[x, y, width, height]` of the source to keep, in video pixels.",
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "cursor": {
+          "$ref": "#/$defs/CursorSpec",
+          "description": "Styled cursor drawn from the recording's cursor track (size, smoothing, clicks)."
+        },
+        "cuts": {
+          "default": [],
+          "description": "`[start, end]` ranges (source seconds) to remove.",
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "end": {
+          "description": "Keep until this second (default: end).",
+          "type": "number"
+        },
+        "format": {
+          "description": "\"mp4\" (default), \"webm\" or \"gif\"; or taken from `output`'s extension.",
+          "type": "string"
+        },
+        "fps": {
+          "description": "Frames per second for GIF (default 15) or to resample video.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "input": {
+          "type": "string"
+        },
+        "motion_blur": {
+          "description": "Motion blur of zooms, pans and the cursor, 0–1 (default 0.5).",
+          "type": "number"
+        },
+        "mute": {
+          "default": false,
+          "description": "Drop the audio track.",
+          "type": "boolean"
+        },
+        "output": {
+          "type": "string"
+        },
+        "overlays": {
+          "default": [],
+          "description": "Annotations shown during time ranges (arrows, boxes, text, blur…).",
+          "items": {
+            "$ref": "#/$defs/OverlaySpec"
+          },
+          "type": "array"
+        },
+        "size": {
+          "description": "Output height: \"source\" (default), \"2160\", \"1080\", \"720\", \"480\".",
+          "type": "string"
+        },
+        "speed": {
+          "default": [],
+          "description": "`[start, end, rate]` playback-rate changes (rate 0.25–16).",
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "start": {
+          "description": "Keep from this second (default 0).",
+          "type": "number"
+        },
+        "zooms": {
+          "default": [],
+          "description": "Zoom segments.",
+          "items": {
+            "$ref": "#/$defs/ZoomSpec"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "title": "EditParams",
+      "type": "object"
+    },
+    "name": "edit_video",
+    "title": "Edit video"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Extract frame"
+    },
+    "description": "Saves the frame at `time` seconds of a video as an image (poster image, thumbnail, or a still to annotate). `styled: true` (or any styling field as in edit_video) returns the composed frame with backdrop, zoom and cursor.",
+    "inputSchema": {
+      "$defs": {
+        "BackdropSpec": {
+          "description": "Background frame around the image (gradient, wallpaper, mesh or picture; padding,\nrounded corners, inset, shadow, border).",
+          "properties": {
+            "angle": {
+              "description": "Gradient angle in degrees (default 135).",
+              "type": "number"
+            },
+            "aspect": {
+              "description": "Output aspect ratio, e.g. \"16:9\", \"1:1\", \"4:5\" (padding grows to fit).",
+              "type": "string"
+            },
+            "blur": {
+              "description": "Gaussian blur of the background in px (useful with `image`; default 0).",
+              "type": "number"
+            },
+            "border": {
+              "$ref": "#/$defs/BorderSpec",
+              "description": "Stroke around the image frame."
+            },
+            "colors": {
+              "description": "Custom colors instead of a preset: one = solid, two or more = gradient (first and\nlast) or, with `style: \"mesh\"`, a smooth mesh of 2–6 colors.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "corners": {
+              "description": "\"round\" (default) or \"continuous\" (squircle corners).",
+              "type": "string"
+            },
+            "image": {
+              "description": "Picture file used as the background (scaled to cover); overrides preset and colors.",
+              "type": "string"
+            },
+            "inset": {
+              "description": "Space in px between the image and its rounded frame (default 0).",
+              "type": "number"
+            },
+            "inset_color": {
+              "description": "Color of the inset area (default: the average color of the image edge).",
+              "type": "string"
+            },
+            "padding": {
+              "type": "number"
+            },
+            "preset": {
+              "description": "Named gradient or procedural wallpaper (see `list_backdrop_presets`).",
+              "type": "string"
+            },
+            "radius": {
+              "description": "Corner radius of the image.",
+              "type": "number"
+            },
+            "seed": {
+              "description": "Seed that places the mesh colors (default 0); change it for a different layout.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "shadow": {
+              "description": "false = no drop shadow (default true).",
+              "type": "boolean"
+            },
+            "shadow_blur": {
+              "description": "Shadow softness (Gaussian sigma) in px.",
+              "type": "number"
+            },
+            "shadow_distance": {
+              "description": "Downward shadow offset in px.",
+              "type": "number"
+            },
+            "shadow_opacity": {
+              "description": "Shadow opacity 0–1; setting any shadow_* field switches to an explicit shadow.",
+              "type": "number"
+            },
+            "style": {
+              "description": "How `colors` are blended: \"linear\" (default) or \"mesh\".",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "BorderSpec": {
+          "description": "A stroke drawn on the edge of the backdrop frame.",
+          "properties": {
+            "color": {
+              "description": "`#RRGGBB` or `#RRGGBBAA` (default translucent white `#FFFFFF66`).",
+              "type": "string"
+            },
+            "width": {
+              "description": "Width in px.",
+              "type": "number"
+            }
+          },
+          "required": [
+            "width"
+          ],
+          "type": "object"
+        },
+        "CursorSpec": {
+          "description": "How the cursor of a recording is drawn (needs the `<name>.cursor.json` track that\nSnaptern records next to the video).",
+          "properties": {
+            "always_arrow": {
+              "default": false,
+              "description": "Draw every cursor shape as the arrow.",
+              "type": "boolean"
+            },
+            "click": {
+              "description": "Click effect: \"none\" (default), \"ring\" or \"ripple\".",
+              "type": "string"
+            },
+            "click_color": {
+              "description": "Color of the click effect (`#RRGGBBAA`).",
+              "type": "string"
+            },
+            "hide_when_idle": {
+              "default": false,
+              "description": "Fade the cursor out after 2 s without movement.",
+              "type": "boolean"
+            },
+            "mode": {
+              "description": "\"styled\" (default: smooth vector cursor drawn from the track; needs a recording made\nwith the editable cursor), \"recorded\" (keep the pixels) or \"hidden\".",
+              "type": "string"
+            },
+            "size": {
+              "description": "Size multiplier (default 1 = 24 px at the source size).",
+              "type": "number"
+            },
+            "smoothing": {
+              "description": "\"off\", \"rapid\", \"medium\" (default) or \"smooth\".",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "ZoomSpec": {
+          "description": "A zoomed stretch of a video (source seconds).",
+          "properties": {
+            "end": {
+              "type": "number"
+            },
+            "instant": {
+              "default": false,
+              "description": "Jump to the zoom instead of animating.",
+              "type": "boolean"
+            },
+            "scale": {
+              "description": "Magnification 1.2–5 (default 2).",
+              "type": "number"
+            },
+            "start": {
+              "type": "number"
+            },
+            "x": {
+              "description": "Fixed focus, 0–1 across the (cropped) video; omit `x` and `y` to follow the cursor.",
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ],
+          "type": "object"
+        }
+      },
+      "description": "Screen Studio-style styling of a video: crop, backdrop, zooms, cursor, motion blur and\nspeed. Any of these makes the export compose every frame.",
+      "properties": {
+        "auto_zoom": {
+          "default": false,
+          "description": "Add zooms around clicks (or, without clicks, where the cursor rests) from the\nrecording's cursor track.",
+          "type": "boolean"
+        },
+        "backdrop": {
+          "$ref": "#/$defs/BackdropSpec",
+          "description": "Frame around the video (same fields as for images; lengths in video pixels)."
+        },
+        "crop": {
+          "description": "`[x, y, width, height]` of the source to keep, in video pixels.",
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "cursor": {
+          "$ref": "#/$defs/CursorSpec",
+          "description": "Styled cursor drawn from the recording's cursor track (size, smoothing, clicks)."
+        },
+        "input": {
+          "type": "string"
+        },
+        "max_width": {
+          "description": "Longest side in px (default: source size).",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "motion_blur": {
+          "description": "Motion blur of zooms, pans and the cursor, 0–1 (default 0.5).",
+          "type": "number"
+        },
+        "output": {
+          "type": "string"
+        },
+        "speed": {
+          "default": [],
+          "description": "`[start, end, rate]` playback-rate changes (rate 0.25–16).",
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "styled": {
+          "default": false,
+          "description": "Return the composed frame: the styling saved by the video editor\n(`<name>.snaptern-video.json`) plus any styling fields given here. Implied when a\nstyling field is given.",
+          "type": "boolean"
+        },
+        "time": {
+          "description": "Seconds.",
+          "type": "number"
+        },
+        "zooms": {
+          "default": [],
+          "description": "Zoom segments.",
+          "items": {
+            "$ref": "#/$defs/ZoomSpec"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "input",
+        "time"
+      ],
+      "title": "FrameParams",
+      "type": "object"
+    },
+    "name": "extract_frame",
+    "title": "Extract frame"
+  }
+]

@@ -250,9 +250,11 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "beautify_image",
         title: "Beautify image",
-        description: "Places an image on a gradient backdrop with padding, rounded corners and \
-            shadow, optionally at a fixed aspect ratio (\"16:9\", \"1:1\", \"4:5\"). See \
-            list_backdrop_presets for preset names, or pass custom `colors`.",
+        description: "Places an image on a backdrop with padding, rounded corners and shadow, \
+            optionally at a fixed aspect ratio (\"16:9\", \"1:1\", \"4:5\"). The background \
+            is a preset gradient or procedural wallpaper (list_backdrop_presets), custom \
+            `colors` (linear or `style: \"mesh\"`), or a picture (`image`, optionally \
+            `blur`red). Also: `inset`, `border`, `corners`, and shadow_opacity/blur/distance.",
         read_only: false,
         open_world: false,
         schema: schema::<image_ops::BeautifyParams>,
@@ -261,13 +263,26 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "list_backdrop_presets",
         title: "List backdrop presets",
-        description: "Names of the built-in backdrop gradients for `backdrop.preset`.",
+        description: "Names of the built-in backdrop presets for `backdrop.preset`: `presets` \
+            lists all, `gradients` and `wallpapers` split them by kind.",
         read_only: true,
         open_world: false,
         schema: schema::<NoParams>,
         run: |a| {
             parse::<NoParams>(a)?;
-            plain(json!({ "presets": image_ops::backdrop_presets() }))
+            let entries = image_ops::backdrop_preset_entries();
+            let of = |kind: &str| -> Vec<&str> {
+                entries
+                    .iter()
+                    .filter(|e| e.kind == kind)
+                    .map(|e| e.name.as_str())
+                    .collect()
+            };
+            plain(json!({
+                "presets": image_ops::backdrop_presets(),
+                "gradients": of("gradient"),
+                "wallpapers": of("wallpaper"),
+            }))
         },
     },
     Tool {
@@ -358,8 +373,10 @@ pub static TOOLS: &[Tool] = &[
         name: "record_screen",
         title: "Record screen",
         description: "Records the screen, a window or a region to MP4 for `duration` seconds \
-            (blocks until done), optionally with microphone and system audio. Edit or convert \
-            the result with edit_video.",
+            (blocks until done), optionally with microphone and system audio. With `cursor: \
+            \"editable\"` the frames have no cursor and a cursor track is saved next to the \
+            video, so edit_video can draw a smooth styled cursor and auto-zoom on clicks. Edit \
+            or convert the result with edit_video.",
         read_only: false,
         open_world: false,
         schema: schema::<video_ops::RecordParams>,
@@ -382,8 +399,12 @@ pub static TOOLS: &[Tool] = &[
         title: "Edit video",
         description: "In one pass: trims (`start`/`end`), removes `cuts`, burns in timed \
             `overlays` (any annotation plus `start`/`end` seconds of the source, e.g. a text \
-            callout or an arrow), scales (`size`) and exports MP4, WebM or GIF. Returns the \
-            output and a preview frame.",
+            callout or an arrow), scales (`size`) and exports MP4, WebM or GIF. Screen \
+            Studio-style styling: `crop`, `backdrop` (as for images), `zooms` ({start, end, \
+            scale, x, y}; omit x/y to follow the cursor), `auto_zoom` (zooms on clicks from the \
+            recording's cursor track), `cursor` (styled cursor size, smoothing, click effect), \
+            `motion_blur` and `speed` ([start, end, rate]). Returns the output and a preview \
+            frame.",
         read_only: false,
         open_world: false,
         schema: schema::<video_ops::EditParams>,
@@ -393,7 +414,8 @@ pub static TOOLS: &[Tool] = &[
         name: "extract_frame",
         title: "Extract frame",
         description: "Saves the frame at `time` seconds of a video as an image (poster image, \
-            thumbnail, or a still to annotate).",
+            thumbnail, or a still to annotate). `styled: true` (or any styling field as in \
+            edit_video) returns the composed frame with backdrop, zoom and cursor.",
         read_only: false,
         open_world: false,
         schema: schema::<video_ops::FrameParams>,
@@ -488,6 +510,8 @@ fn video_preview(path: &Path, duration: f64) -> anyhow::Result<Vec<u8>> {
         time: (duration / 2.0).max(0.0),
         max_width: Some(PREVIEW_SIZE),
         output: Some(still.clone()),
+        styled: false,
+        style: Default::default(),
     });
     let png = frame.and_then(|f| crate::preview_png(&f.path, PREVIEW_SIZE));
     let _ = std::fs::remove_file(&still);

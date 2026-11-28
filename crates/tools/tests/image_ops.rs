@@ -262,11 +262,20 @@ fn invalid_input_is_an_error() {
 #[test]
 fn backdrop_presets_and_aspect_math() {
     let names = backdrop_presets();
-    assert_eq!(names.len(), snaptern_core::Background::presets().len());
-    for name in &names {
+    let entries = image_ops::backdrop_preset_entries();
+    let gradients = entries.iter().filter(|e| e.kind == "gradient").count();
+    let wallpapers = entries.iter().filter(|e| e.kind == "wallpaper").count();
+    assert_eq!(gradients, snaptern_core::Background::presets().len());
+    assert_eq!(wallpapers, snaptern_render::wallpaper_names().len());
+    assert_eq!(names.len(), entries.len());
+    for (name, entry) in names.iter().zip(&entries) {
         assert_eq!(name, &name.to_lowercase());
-        spec::backdrop_preset(name).unwrap();
+        assert_eq!(name, &entry.name);
+        let bg = spec::backdrop_preset(&name.to_uppercase()).unwrap();
+        let is_wallpaper = matches!(bg, snaptern_core::Background::Wallpaper { .. });
+        assert_eq!(is_wallpaper, entry.kind == "wallpaper", "{name}");
     }
+    assert!(spec::backdrop_preset("nope").is_err());
     assert_eq!(spec::parse_aspect("16:9").unwrap(), 16.0 / 9.0);
     assert_eq!(spec::parse_aspect("4/5").unwrap(), 0.8);
     assert_eq!(spec::parse_aspect("1.5").unwrap(), 1.5);
@@ -760,4 +769,104 @@ fn screen_capture() {
         })
         .is_err()
     );
+}
+
+#[test]
+fn old_backdrop_specs_resolve_unchanged() {
+    use snaptern_core::{Backdrop, Background};
+    // A spec written before backdrop v2 gives exactly the backdrop it always did, so the
+    // rendered image is unchanged.
+    let old: BackdropSpec = serde_json::from_str(
+        r#"{"preset": "sunset", "padding": 64, "radius": 14, "shadow": true, "aspect": "16:9"}"#,
+    )
+    .unwrap();
+    let expected = Backdrop {
+        enabled: true,
+        background: Background::presets().remove(0),
+        padding: 64.0,
+        corner_radius: 14.0,
+        shadow: 0.6,
+        aspect: Some(16.0 / 9.0),
+        ..Backdrop::default()
+    };
+    assert_eq!(spec::backdrop(&old, 800, 600).unwrap(), expected);
+    let colors: BackdropSpec =
+        serde_json::from_str(r##"{"colors": ["#112233", "#000000", "#445566"], "angle": 90}"##)
+            .unwrap();
+    let b = spec::backdrop(&colors, 800, 600).unwrap();
+    assert_eq!(
+        b.background,
+        Background::Gradient {
+            from: parse_color("#112233").unwrap(),
+            to: parse_color("#445566").unwrap(),
+            angle: 90.0,
+        }
+    );
+    assert!(b.shadow_style.is_none() && b.border.is_none() && b.inset == 0.0);
+}
+
+#[test]
+fn backdrop_v2_fields() {
+    use snaptern_core::{Background, CornerStyle};
+    let spec: BackdropSpec = serde_json::from_str(
+        r##"{"colors": ["#FF0000", "#00FF00", "#0000FF"], "style": "mesh", "seed": 7,
+            "blur": 12, "inset": 6, "inset_color": "#FFFFFF", "corners": "continuous",
+            "shadow_opacity": 0.5, "shadow_blur": 30, "border": {"width": 2}}"##,
+    )
+    .unwrap();
+    let b = spec::backdrop(&spec, 400, 300).unwrap();
+    assert!(matches!(&b.background, Background::Mesh { colors, seed: 7 } if colors.len() == 3));
+    assert_eq!((b.background_blur, b.inset), (12.0, 6.0));
+    assert_eq!(b.inset_color, Some(parse_color("#FFFFFF").unwrap()));
+    assert_eq!(b.corner_style, CornerStyle::Continuous);
+    let shadow = b.shadow_style.unwrap();
+    assert_eq!(
+        (shadow.opacity, shadow.blur, shadow.distance),
+        (0.5, 30.0, 16.0)
+    );
+    assert_eq!(b.border.unwrap().width, 2.0);
+    assert_eq!(spec::backdrop_size(400, 300, &b), (460, 360));
+    let no_shadow = BackdropSpec {
+        shadow: Some(false),
+        shadow_blur: Some(10.0),
+        ..BackdropSpec::default()
+    };
+    let b = spec::backdrop(&no_shadow, 400, 300).unwrap();
+    assert!(b.shadow == 0.0 && b.shadow_style.is_none());
+
+    for bad in [
+        r#"{"style": "radial"}"#,
+        r#"{"corners": "sharp"}"#,
+        r##"{"colors": ["#000","#111","#222","#333","#444","#555","#666"], "style": "mesh"}"##,
+        r#"{"inset_color": "blue"}"#,
+    ] {
+        let spec: BackdropSpec = serde_json::from_str(bad).unwrap();
+        assert!(spec::backdrop(&spec, 100, 100).is_err(), "{bad}");
+    }
+    // Image backdrops need somewhere to keep the picture.
+    let dir = temp();
+    let picture = dir.path().join("bg.png");
+    pattern(64, 48).save(&picture).unwrap();
+    let with_image = BackdropSpec {
+        image: Some(picture.clone()),
+        ..BackdropSpec::default()
+    };
+    assert!(spec::backdrop(&with_image, 100, 100).is_err());
+    let image_spec = ImageSpec {
+        backdrop: Some(with_image),
+        ..ImageSpec::default()
+    };
+    let (doc, _) = spec::to_document(&image_spec, pattern(200, 100), None).unwrap();
+    let Background::Image { image } = doc.state.backdrop.background else {
+        panic!("expected an image background");
+    };
+    assert_eq!(doc.images[&image].dimensions(), (64, 48));
+    let missing = ImageSpec {
+        backdrop: Some(BackdropSpec {
+            image: Some(dir.path().join("missing.png")),
+            ..BackdropSpec::default()
+        }),
+        ..ImageSpec::default()
+    };
+    assert!(spec::to_document(&missing, pattern(10, 10), None).is_err());
 }

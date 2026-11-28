@@ -310,6 +310,46 @@ impl VideoProject {
         self.cuts.is_empty() && self.markups.iter().all(|m| m.hidden) && !self.is_styled()
     }
 
+    /// Visible part of the source in whole pixels: the crop clamped to the frame (at least
+    /// 2×2), or the whole frame.
+    pub fn crop_rect(&self) -> Rect {
+        let full = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
+        let Some(c) = self.crop else { return full };
+        let x =
+            c.x.max(0.0)
+                .floor()
+                .min(self.width.saturating_sub(2) as f32);
+        let y =
+            c.y.max(0.0)
+                .floor()
+                .min(self.height.saturating_sub(2) as f32);
+        let w = c.width.round().clamp(2.0, (self.width as f32 - x).max(2.0));
+        let h = c
+            .height
+            .round()
+            .clamp(2.0, (self.height as f32 - y).max(2.0));
+        if c.width.is_finite() && c.height.is_finite() {
+            Rect::new(x, y, w, h)
+        } else {
+            full
+        }
+    }
+
+    /// Size of the composed output: the backdrop layout of the cropped source, scaled
+    /// uniformly to `height` (`None` keeps the source scale), rounded to even numbers for
+    /// H.264.
+    pub fn composed_size(&self, height: Option<u32>) -> (u32, u32) {
+        let crop = self.crop_rect();
+        let canvas = self
+            .backdrop
+            .layout(crop.width as u32, crop.height as u32)
+            .canvas;
+        let (cw, ch) = (canvas.width.max(1) as f64, canvas.height.max(1) as f64);
+        let scale = height.filter(|h| *h > 0).map_or(1.0, |h| f64::from(h) / ch);
+        let even = |v: f64| (((v / 2.0).round() as u32) * 2).max(2);
+        (even(cw * scale), even(ch * scale))
+    }
+
     /// True when export must compose frames: a crop, an enabled backdrop, an enabled zoom,
     /// a non-recorded cursor mode or a speed change.
     pub fn is_styled(&self) -> bool {
@@ -367,6 +407,24 @@ mod tests {
         assert!(p.is_styled() && !p.is_plain_trim());
         let back: VideoProject = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(back, p);
+    }
+
+    #[test]
+    fn composed_size_follows_crop_backdrop_and_height() {
+        let mut p = VideoProject::new("a.mp4".into(), 10.0, 1920, 1080);
+        assert_eq!(p.composed_size(None), (1920, 1080));
+        assert_eq!(p.composed_size(Some(720)), (1280, 720));
+        p.crop = Some(Rect::new(100.0, 50.0, 1001.0, 601.0));
+        assert_eq!(p.crop_rect(), Rect::new(100.0, 50.0, 1001.0, 601.0));
+        assert_eq!(p.composed_size(None), (1002, 602));
+        p.crop = Some(Rect::new(1900.0, 0.0, 500.0, 500.0));
+        assert_eq!(p.crop_rect(), Rect::new(1900.0, 0.0, 20.0, 500.0));
+        p.crop = None;
+        p.backdrop.enabled = true;
+        p.backdrop.padding = 60.0;
+        p.backdrop.aspect = Some(1.0);
+        assert_eq!(p.composed_size(None), (2040, 2040));
+        assert_eq!(p.composed_size(Some(1080)), (1080, 1080));
     }
 
     #[test]

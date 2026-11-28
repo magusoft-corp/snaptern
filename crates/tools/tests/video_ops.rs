@@ -69,6 +69,18 @@ fn edit(input: &Path) -> EditParams {
         fps: None,
         mute: false,
         output: None,
+        style: Default::default(),
+    }
+}
+
+fn frame_params() -> FrameParams {
+    FrameParams {
+        input: clip().to_path_buf(),
+        time: 0.0,
+        max_width: None,
+        output: None,
+        styled: false,
+        style: Default::default(),
     }
 }
 
@@ -337,6 +349,7 @@ fn frame_extraction() {
         time: 1.0,
         max_width: None,
         output: out("frame.png"),
+        ..frame_params()
     })
     .unwrap();
     assert_eq!((r.width, r.height), (640, 360));
@@ -348,6 +361,7 @@ fn frame_extraction() {
         time: 2.0,
         max_width: Some(320),
         output: out("thumb.jpg"),
+        ..frame_params()
     })
     .unwrap();
     assert_eq!((r.width, r.height), (320, 180));
@@ -440,8 +454,215 @@ fn demo() {
                 time: t,
                 max_width: Some(960),
                 output: Some(dir.join(format!("{name}-{t}.png"))),
+                ..frame_params()
             })
             .unwrap();
         }
     }
+}
+
+// ----- styling (crop, backdrop, zoom, cursor) ---------------------------------------------
+
+use snaptern_core::cursor::{CURSOR_TRACK_VERSION, CursorSample, CursorTrack, cursor_track_path};
+use snaptern_core::video::{CursorMode, VideoProject, ZoomTarget};
+use snaptern_tools::spec::{BackdropSpec, CursorSpec, VideoStyleSpec, ZoomSpec};
+
+/// A 640×360 cursor track (editable cursor) moving across the frame with a click at 1 s.
+fn track(cursor_in_video: bool) -> CursorTrack {
+    let samples = (0..240)
+        .map(|i| {
+            let t = i as f64 / 60.0;
+            CursorSample {
+                t,
+                x: 100.0 + 100.0 * t as f32,
+                y: 80.0 + 40.0 * t as f32,
+                buttons: u8::from((1.0..1.1).contains(&t)),
+                shape: 0,
+            }
+        })
+        .collect();
+    CursorTrack {
+        version: CURSOR_TRACK_VERSION,
+        width: 640,
+        height: 360,
+        samples,
+        cursor_in_video,
+    }
+}
+
+/// A 4 s clip with an editable-cursor track next to it (`recording.cursor.json`).
+fn recording() -> &'static Path {
+    static REC: OnceLock<PathBuf> = OnceLock::new();
+    REC.get_or_init(|| {
+        let path = generate("recording.mp4", "640x360", 4);
+        track(false).save(&cursor_track_path(&path)).unwrap();
+        path
+    })
+}
+
+fn project() -> VideoProject {
+    VideoProject::new("rec.mp4".into(), 4.0, 640, 360)
+}
+
+#[test]
+fn style_spec_resolves_into_the_project() {
+    let style = VideoStyleSpec {
+        crop: Some([0.0, 0.0, 600.0, 340.0]),
+        backdrop: Some(BackdropSpec {
+            preset: Some("ocean".into()),
+            padding: Some(20.0),
+            inset: Some(4.0),
+            ..BackdropSpec::default()
+        }),
+        zooms: vec![ZoomSpec {
+            start: 3.3,
+            end: 3.9,
+            scale: Some(3.0),
+            x: Some(0.25),
+            y: Some(0.75),
+            instant: false,
+        }],
+        auto_zoom: true,
+        cursor: Some(CursorSpec {
+            size: Some(1.5),
+            click: Some("ripple".into()),
+            ..CursorSpec::default()
+        }),
+        motion_blur: Some(0.8),
+        speed: vec![[3.0, 4.0, 2.0]],
+    };
+    let mut p = project();
+    let mut warnings = Vec::new();
+    video_ops::apply_style(&mut p, &style, Some(&track(false)), &mut warnings).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(p.is_styled());
+    assert!(p.backdrop.enabled && p.backdrop.inset == 4.0);
+    assert_eq!(p.composed_size(None), (648, 388));
+    assert_eq!(p.cursor.mode, CursorMode::Styled);
+    assert_eq!(p.cursor.size, 1.5);
+    assert_eq!(p.motion.blur, 0.8);
+    assert_eq!(p.speeds.len(), 1);
+    // The manual zoom plus one auto zoom around the click at 1 s; ids are unique.
+    assert_eq!(p.zooms.len(), 2, "{:?}", p.zooms);
+    assert_eq!(p.zooms[0].target, ZoomTarget::Cursor);
+    assert!((p.zooms[0].start - 0.7).abs() < 1e-9);
+    assert_eq!(p.zooms[1].target, ZoomTarget::Point { x: 0.25, y: 0.75 });
+    assert_ne!(p.zooms[0].id, p.zooms[1].id);
+
+    // Baked-in cursors cannot be restyled; a missing track disables auto zoom.
+    let mut p = project();
+    let mut warnings = Vec::new();
+    let cursor = VideoStyleSpec {
+        cursor: Some(CursorSpec::default()),
+        auto_zoom: true,
+        ..VideoStyleSpec::default()
+    };
+    video_ops::apply_style(&mut p, &cursor, Some(&track(true)), &mut warnings).unwrap();
+    assert_eq!(p.cursor.mode, CursorMode::Recorded);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let mut warnings = Vec::new();
+    video_ops::apply_style(&mut project(), &cursor, None, &mut warnings).unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+
+    let bad = |style: VideoStyleSpec| {
+        video_ops::apply_style(&mut project(), &style, None, &mut Vec::new()).is_err()
+    };
+    let zoom = |start, end, x| ZoomSpec {
+        start,
+        end,
+        scale: None,
+        x,
+        y: None,
+        instant: false,
+    };
+    assert!(bad(VideoStyleSpec {
+        zooms: vec![zoom(1.0, 2.0, Some(0.5))],
+        ..Default::default()
+    }));
+    assert!(bad(VideoStyleSpec {
+        zooms: vec![zoom(1.0, 2.0, None), zoom(1.5, 3.0, None)],
+        ..Default::default()
+    }));
+    assert!(bad(VideoStyleSpec {
+        crop: Some([700.0, 0.0, 10.0, 10.0]),
+        ..Default::default()
+    }));
+    assert!(bad(VideoStyleSpec {
+        speed: vec![[1.0, 2.0, 40.0]],
+        ..Default::default()
+    }));
+}
+
+/// Exports through the compositor. Ignored until the WP3 compositor replaces its `todo!()`
+/// stub; un-ignore after merging.
+#[test]
+#[ignore = "needs the WP3 compositor (stub panics)"]
+fn edit_with_backdrop_and_auto_zoom() {
+    let r = video_ops::edit(&EditParams {
+        end: Some(3.0),
+        output: out("styled.mp4"),
+        style: VideoStyleSpec {
+            backdrop: Some(BackdropSpec {
+                colors: Some(vec!["#FF0000".into()]),
+                padding: Some(40.0),
+                shadow: Some(false),
+                ..BackdropSpec::default()
+            }),
+            auto_zoom: true,
+            cursor: Some(CursorSpec::default()),
+            ..VideoStyleSpec::default()
+        },
+        ..edit(recording())
+    })
+    .unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!((r.width, r.height), (720, 440));
+    assert!((r.duration - 3.0).abs() < 0.1, "{}", r.duration);
+    // At rest the padding shows the solid red background.
+    let first = frame_at(&r.path, 0.1);
+    let p = first.get_pixel(10, 10).0;
+    assert!(p[0] > 200 && p[1] < 60 && p[2] < 60, "{p:?}");
+    // Zoomed in around the click the card covers the background.
+    let zoomed = frame_at(&r.path, 1.8);
+    assert_ne!(zoomed.get_pixel(10, 10).0, p);
+
+    let gif = video_ops::edit(&EditParams {
+        end: Some(1.0),
+        format: Some("gif".into()),
+        output: out("styled.gif"),
+        style: VideoStyleSpec {
+            zooms: vec![ZoomSpec {
+                start: 0.0,
+                end: 1.0,
+                scale: Some(2.0),
+                x: Some(0.5),
+                y: Some(0.5),
+                instant: true,
+            }],
+            ..VideoStyleSpec::default()
+        },
+        ..edit(recording())
+    })
+    .unwrap();
+    assert_eq!((gif.width, gif.height), (640, 360));
+}
+
+#[test]
+#[ignore = "needs the WP3 compositor (stub panics)"]
+fn styled_frame_uses_the_style() {
+    let r = video_ops::frame(&FrameParams {
+        input: recording().to_path_buf(),
+        time: 0.5,
+        output: out("styled-frame.png"),
+        style: VideoStyleSpec {
+            backdrop: Some(BackdropSpec {
+                padding: Some(30.0),
+                ..BackdropSpec::default()
+            }),
+            ..VideoStyleSpec::default()
+        },
+        ..frame_params()
+    })
+    .unwrap();
+    assert_eq!((r.width, r.height), (700, 420));
 }
