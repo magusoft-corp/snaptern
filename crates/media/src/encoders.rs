@@ -94,6 +94,11 @@ impl H264Encoder {
         if self.name == "h264_videotoolbox" {
             v.extend(["-b:v".into(), bitrate.to_string()]);
         }
+        if !self.is_hardware() {
+            // libx264's automatic thread count scales memory with the core count
+            // (about 1 GB at 1080p on 16 cores); 8 threads keep the speed at about 2/3.
+            v.extend(["-threads".into(), encoder_threads().to_string()]);
+        }
         v
     }
 }
@@ -195,6 +200,14 @@ pub fn h264_encoder() -> H264Encoder {
 }
 
 /// WebM video encoder: VP9 when the bundled ffmpeg has libvpx, else AV1 (SVT-AV1 / libaom).
+/// Encoder threads for software encoders: the core count, at most 8.
+pub(crate) fn encoder_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8)
+}
+
 pub fn webm_encoder() -> &'static str {
     ["libvpx-vp9", "libsvtav1", "libaom-av1"]
         .into_iter()
