@@ -100,8 +100,8 @@ Everything else (web pages, annotation, OCR, video editing) works headless, also
 | `take_screenshot` | Screen, all displays, a window or a region; optional spec applied |
 | `capture_webpage` | URL in headless Chrome at a viewport and scale (default 2x); optional spec |
 | `annotate_image` | Applies a [spec](#the-spec-format): annotations, crop, backdrop, scale |
-| `beautify_image` | Gradient backdrop, padding, corners, shadow, aspect ratio |
-| `list_backdrop_presets` | Preset gradient names |
+| `beautify_image` | Backdrop (gradient, wallpaper, mesh or picture), padding, corners, inset, shadow, border, aspect ratio |
+| `list_backdrop_presets` | Preset names: `presets` (all), `gradients`, `wallpapers` |
 | `compose_images` | Several images in a row, column or grid |
 | `ocr_image` | Text with line boxes; `find` looks for one text |
 | `redact_sensitive` | Hides emails, phone, card, IBAN numbers, IPs and given texts |
@@ -109,10 +109,10 @@ Everything else (web pages, annotation, OCR, video editing) works headless, also
 | `decode_qr` | QR code contents |
 | `color_contrast` | WCAG ratio (AA/AAA) and APCA Lc of two colors |
 | `convert_image` | PNG/JPG/WebP conversion, `.snaptern` projects |
-| `record_screen` | MP4 of the screen, a window or a region for a fixed duration |
+| `record_screen` | MP4 of the screen, a window or a region for a fixed duration; `cursor: "editable"` saves a cursor track for styling |
 | `video_info` | Duration, size, fps, codec, audio |
-| `edit_video` | Trim, cut, timed overlays, resize, export MP4/WebM/GIF |
-| `extract_frame` | One frame as an image |
+| `edit_video` | Trim, cut, timed overlays, resize, export MP4/WebM/GIF; [styling](#styled-video-backdrop-zoom-cursor): crop, backdrop, zooms, auto zoom, styled cursor, motion blur, speed |
+| `extract_frame` | One frame as an image; `styled: true` returns the composed frame |
 
 Every result is JSON (in `structuredContent` and as text).
 Results that are images, and videos, also include a PNG preview of at most 1024 px so the agent can see what it made.
@@ -138,6 +138,7 @@ Times accept seconds (`12.5`) or `[HH:]MM:SS` (`1:05.5`).
 | `webpage URL` | `snaptern-cli webpage https://example.com --width 1440 --height 900 --scale 2 -o page.png` |
 | `annotate IN --spec SPEC` | `snaptern-cli annotate page.png --spec hero.json -o hero.png` |
 | `beautify IN` | `snaptern-cli beautify shot.png --preset sunset --padding 80 --radius 14 --aspect 16:9` |
+| `beautify IN` (picture) | `snaptern-cli beautify shot.png --backdrop-image photo.jpg --backdrop-blur 24 --inset 8` |
 | `presets` | `snaptern-cli presets` |
 | `compose IN…` | `snaptern-cli compose before.png after.png --layout row --gap 48 --colors '#0F172A,#334155'` |
 | `ocr IN` | `snaptern-cli ocr page.png --find "Start free trial"` |
@@ -146,15 +147,18 @@ Times accept seconds (`12.5`) or `[HH:]MM:SS` (`1:05.5`).
 | `qr IN` | `snaptern-cli qr poster.png` |
 | `contrast FG BG` | `snaptern-cli contrast '#FFFFFF' '#7C3AED'` |
 | `convert IN OUT` | `snaptern-cli convert hero.png hero.webp --quality 85 --max-size 1600` |
-| `record` | `snaptern-cli record --duration 20 --fps 30 -o demo-raw.mp4` |
+| `record` | `snaptern-cli record --duration 20 --fps 30 --cursor editable -o demo-raw.mp4` |
 | `video-info IN` | `snaptern-cli video-info demo-raw.mp4` |
 | `video-edit IN` | `snaptern-cli video-edit demo-raw.mp4 --start 2 --end 17 --cut 6-8 --overlays callouts.json -o demo.mp4` |
-| `frame IN --time T` | `snaptern-cli frame demo.mp4 --time 3.2 -o poster.png` |
+| `video-edit IN` (styled) | `snaptern-cli video-edit demo-raw.mp4 --preset sunset --padding 80 --auto-zoom --cursor-size 1.4 -o demo.mp4` |
+| `frame IN --time T` | `snaptern-cli frame demo.mp4 --time 3.2 -o poster.png` (`--styled` for the composed frame) |
 | `schema [NAME]` | `snaptern-cli schema spec` |
 | `mcp` | `snaptern-cli mcp` (same as `snaptern-mcp`) |
 
-Backdrop options for `beautify` and `compose`: `--preset`, `--colors c1,c2`, `--angle`, `--padding`, `--radius`, `--aspect`, `--no-shadow`.
+Backdrop options for `beautify`, `compose`, `video-edit` and `frame`: `--preset`, `--colors c1,c2` (add `--mesh` and `--seed N` for a mesh), `--backdrop-image FILE`, `--backdrop-blur`, `--angle`, `--padding`, `--radius`, `--corners round|continuous`, `--inset`, `--inset-color`, `--border WIDTH[,#COLOR]`, `--aspect`, `--no-shadow`, `--shadow-opacity`, `--shadow-blur`, `--shadow-distance`.
 `video-edit` also takes `--format mp4|webm|gif`, `--size source|2160|1080|720|480` (output height), `--fps` and `--mute`.
+Styling options for `video-edit` and `frame`: `--crop X,Y,W,H`, `--backdrop` (default look), `--zoom A-B[@X,Y][xSCALE]` (repeatable, e.g. `--zoom 3.2-6@0.4,0.3x2.5`; without `@X,Y` the zoom follows the cursor), `--auto-zoom`, `--cursor styled|recorded|hidden`, `--cursor-size`, `--cursor-smoothing off|rapid|medium|smooth`, `--click-effect none|ring|ripple`, `--motion-blur 0-1`, `--speed A-BxRATE`.
+`record` takes `--cursor editable|baked|hidden`.
 Run `snaptern-cli help <command>` for every option.
 
 ## The spec format
@@ -199,7 +203,17 @@ Style fields shared by the drawing annotations, all optional: `color`, `width` (
 | `magnify` | `source` (point to enlarge), `at` (where the loupe goes), `radius`, `zoom` |
 | `image` | `path`, `rect` (logo or second screenshot) |
 
-**Backdrop**: `preset` (see `presets`) or `colors` (two or more for a gradient, one for a solid color), `angle` (default 135), `padding`, `radius` (image corners), `shadow`, `aspect` (`"16:9"`, `"1:1"`, `"4:5"`…; padding grows to fit).
+**Backdrop**: the background is one of `preset` (a gradient or a procedural wallpaper, see `presets`), `colors` (one for a solid color, two or more for a gradient; with `"style": "mesh"` 2–6 colors blend into a smooth mesh placed by `seed`) or `image` (a picture file, scaled to cover; `blur` softens it).
+The frame: `padding`, `radius` (image corners), `corners` (`"round"` or `"continuous"`), `inset` (px between the image and its frame) with `inset_color` (default: the image edge color), `border` (`{"width": 2, "color": "#FFFFFF66"}`), `aspect` (`"16:9"`, `"1:1"`, `"4:5"`…; padding grows to fit).
+Shadow: `shadow: false` turns it off; `shadow_opacity`, `shadow_blur` and `shadow_distance` set it explicitly.
+`angle` (default 135) applies to gradients.
+
+```json
+{ "annotations": [],
+  "backdrop": { "colors": ["#0F172A", "#7C3AED", "#DB2777"], "style": "mesh", "seed": 4,
+                "padding": 96, "radius": 18, "inset": 10, "inset_color": "#FFFFFF",
+                "shadow_opacity": 0.45, "shadow_blur": 40, "shadow_distance": 24 } }
+```
 
 **Video overlays** are annotations with a time range in seconds of the source video:
 
@@ -212,6 +226,35 @@ Style fields shared by the drawing annotations, all optional: `color`, `width` (
 
 `edit_video` also accepts the same list wrapped as `{"overlays": [...]}` in files for the CLI.
 Use pixel coordinates in overlays; find them with `extract_frame` and `ocr_image`.
+
+## Styled video: backdrop, zoom, cursor
+
+`edit_video` (and `video-edit`) can turn a raw screen recording into a polished demo in the style of Screen Studio.
+All styling fields are optional; any of them makes the export compose every frame (no stream copy).
+
+| Field | Meaning |
+|---|---|
+| `crop` | `[x, y, width, height]` of the recording to keep |
+| `backdrop` | The same object as for images; lengths in video pixels |
+| `zooms` | `[{ "start": 3.2, "end": 6, "scale": 2.5, "x": 0.4, "y": 0.3 }]`; omit `x`/`y` to follow the cursor, `"instant": true` to jump |
+| `auto_zoom` | Zooms around clicks, or where the cursor rests when there are no clicks |
+| `cursor` | `{ "mode": "styled", "size": 1.4, "smoothing": "smooth", "click": "ripple", "hide_when_idle": true }` |
+| `motion_blur` | 0–1 (default 0.5) for zooms, pans and the cursor |
+| `speed` | `[[10, 14, 2.0]]`: play 10–14 s at double speed |
+
+Zooms that follow the cursor, `auto_zoom` and the styled cursor read the cursor track that Snaptern saves next to a recording (`raw.cursor.json` for `raw.mp4`).
+Record with `cursor: "editable"` so the frames have no system cursor and the styled one is drawn smoothly instead; recordings with the cursor baked in keep it, and the result says so in `warnings`.
+Without a track, cursor zooms aim at the center and `auto_zoom` is skipped with a warning.
+
+```bash
+snaptern-cli record --region 0,0,1440,900 --duration 25 --cursor editable -o raw.mp4
+snaptern-cli frame raw.mp4 --time 6 --styled --preset sunset --padding 80 -o look.png
+snaptern-cli video-edit raw.mp4 --start 2 --end 22 --preset sunset --padding 80 --radius 14 \
+    --auto-zoom --cursor-size 1.4 --click-effect ripple --size 1080 -o demo.mp4
+```
+
+The output size is the cropped video plus its backdrop, scaled to `size`.
+`extract_frame` with `styled: true` shows one composed frame, using the styling the video editor saved next to the video (`raw.snaptern-video.json`) plus any styling fields in the call.
 
 ## Marketing example: a hero image
 

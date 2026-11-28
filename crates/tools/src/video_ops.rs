@@ -1,20 +1,28 @@
 //! Video operations (video agent). CONTRACT: signatures and serde shapes are stable.
 
 use crate::image_ops::ImageResult;
-use crate::spec::{AnnotationSpec, OverlaySpec, PointSpec, RectSpec, StyleSpec, Target};
+use crate::spec::{
+    AnnotationSpec, CursorSpec, OverlaySpec, PointSpec, RectSpec, StyleSpec, Target, VideoStyleSpec,
+};
 use anyhow::{Context, anyhow, bail};
 use image::{Pixel, Rgba, RgbaImage};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use snaptern_capture::{RecordConfig, RecordTarget, Recorder};
-use snaptern_core::video::{ExportOptions, VideoFormat, VideoProject};
+use snaptern_core::cursor::{CursorTrack, RecordCursor, cursor_track_path};
+use snaptern_core::motion::{self, CameraTrack, CursorPath};
+use snaptern_core::video::{
+    ClickEffect, CursorMode, CursorSmoothing, ExportOptions, SpeedSegment, VideoFormat,
+    VideoProject, ZoomSegment, ZoomTarget, project_sidecar_path,
+};
 use snaptern_core::{
     Annotation, Color, LineStyle, Point, Rect, Shape, Style, TextAlign, TimeRange,
 };
 use snaptern_media::MediaInfo;
 use snaptern_media::process::FfmpegProcess;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -35,8 +43,14 @@ pub struct RecordParams {
     pub microphone: bool,
     #[serde(default)]
     pub system_audio: bool,
+    /// Draw the system cursor into the frames (default true). Ignored when `cursor` is set.
     #[serde(default)]
     pub show_cursor: Option<bool>,
+    /// "editable" (no cursor in the frames; a cursor track next to the video lets
+    /// edit_video draw a smooth styled cursor), "baked" (system cursor in the frames) or
+    /// "hidden". Default: from `show_cursor`.
+    #[serde(default)]
+    pub cursor: Option<String>,
     /// .mp4 (default) — convert with `export` for WebM/GIF.
     #[serde(default)]
     pub output: Option<PathBuf>,
@@ -64,7 +78,11 @@ pub fn record(params: &RecordParams) -> anyhow::Result<VideoResult> {
         microphone: params.microphone,
         system_audio: params.system_audio,
         show_cursor: params.show_cursor.unwrap_or(true),
-        cursor: None,
+        cursor: params
+            .cursor
+            .as_deref()
+            .map(parse_record_cursor)
+            .transpose()?,
         output,
     };
     let recorder =
@@ -98,6 +116,15 @@ pub fn record(params: &RecordParams) -> anyhow::Result<VideoResult> {
         height: info.height,
         duration: info.duration,
         warnings,
+    })
+}
+
+fn parse_record_cursor(value: &str) -> anyhow::Result<RecordCursor> {
+    Ok(match value.trim().to_ascii_lowercase().as_str() {
+        "editable" | "styled" => RecordCursor::Editable,
+        "baked" | "show" | "visible" => RecordCursor::Baked,
+        "hidden" | "none" | "off" => RecordCursor::Hidden,
+        other => bail!("unknown cursor {other:?}: use \"editable\", \"baked\" or \"hidden\""),
     })
 }
 
@@ -205,10 +232,14 @@ pub struct EditParams {
     pub mute: bool,
     #[serde(default)]
     pub output: Option<PathBuf>,
+    /// Crop, backdrop, zooms, auto zoom, styled cursor, motion blur and speed.
+    #[serde(flatten)]
+    pub style: VideoStyleSpec,
 }
 
 /// Trims, cuts, burns in timed overlays and exports MP4/WebM/GIF in one pass (stream copy
-/// for plain trims).
+/// for plain trims). With styling (crop, backdrop, zooms, cursor, speed) every frame goes
+/// through the compositor.
 pub fn edit(params: &EditParams) -> anyhow::Result<VideoResult> {
     let info = probe(&params.input)?;
     let format = output_format(params.format.as_deref(), params.output.as_deref())?;
@@ -245,7 +276,33 @@ pub fn edit(params: &EditParams) -> anyhow::Result<VideoResult> {
     }
 
     let mut warnings = Vec::new();
+    let track = load_cursor_track(&params.input, &mut warnings);
+    apply_style(&mut project, &params.style, track.as_ref(), &mut warnings)?;
     let overlays = Overlays::build(&params.overlays, &params.input, &info, &mut warnings)?;
+    let output = crate::output_path(params.output.as_deref(), "video", format.extension())?;
+    if project.is_styled() {
+        project.markups = overlays.source_markups();
+        let fps = options
+            .fps
+            .map(f64::from)
+            .unwrap_or(match format {
+                VideoFormat::Gif => f64::from(snaptern_media::GIF_DEFAULT_FPS),
+                _ => info.fps,
+            })
+            .max(1.0);
+        let canvas = project.composed_size(options.height);
+        let mut frames = StyledFrames::new(&project, track.as_ref(), overlays.images, fps, canvas)?;
+        snaptern_media::export_composed(
+            &project,
+            &options,
+            canvas,
+            &mut |src_t, out_t, frame, out| frames.compose_into(src_t, out_t, frame, out),
+            &output,
+            &mut |_| true,
+        )
+        .map_err(|e| anyhow!("export failed: {e}"))?;
+        return video_result(output, warnings);
+    }
     project.markups = overlays.markups;
     let images = overlays.images;
 
@@ -279,14 +336,16 @@ pub fn edit(params: &EditParams) -> anyhow::Result<VideoResult> {
         project = shifted;
     }
 
-    let output = crate::output_path(params.output.as_deref(), "video", format.extension())?;
     let (w, h) = (project.width, project.height);
     let markups = &project.markups;
     let overlay = |t: f64| render_markups(markups, &images, w, h, t);
     snaptern_media::export(&project, &options, &overlay, &output, &mut |_| true)
         .map_err(|e| anyhow!("export failed: {e}"))?;
     drop(scratch);
+    video_result(output, warnings)
+}
 
+fn video_result(output: PathBuf, warnings: Vec<String>) -> anyhow::Result<VideoResult> {
     let out = probe(&output)?;
     Ok(VideoResult {
         path: output,
@@ -295,6 +354,339 @@ pub fn edit(params: &EditParams) -> anyhow::Result<VideoResult> {
         duration: out.duration,
         warnings,
     })
+}
+
+/// The `<stem>.cursor.json` track recorded next to `video`, if there is one.
+fn load_cursor_track(video: &Path, warnings: &mut Vec<String>) -> Option<CursorTrack> {
+    let path = cursor_track_path(video);
+    if !path.is_file() {
+        return None;
+    }
+    match CursorTrack::load(&path) {
+        Ok(track) => Some(track),
+        Err(e) => {
+            warnings.push(format!("ignored cursor track {}: {e}", path.display()));
+            None
+        }
+    }
+}
+
+fn parse_choice<T: Copy>(what: &str, value: &str, choices: &[(&str, T)]) -> anyhow::Result<T> {
+    let v = value.trim().to_ascii_lowercase();
+    choices
+        .iter()
+        .find(|(name, _)| *name == v)
+        .map(|(_, c)| *c)
+        .ok_or_else(|| {
+            let names: Vec<&str> = choices.iter().map(|(n, _)| *n).collect();
+            anyhow!("unknown {what} {value:?}: use {}", names.join(", "))
+        })
+}
+
+/// Applies `style` to `project` (all lengths in source pixels, times in source seconds).
+/// `track` is the recording's cursor track (needed for auto zoom and the styled cursor).
+pub fn apply_style(
+    project: &mut VideoProject,
+    style: &VideoStyleSpec,
+    track: Option<&CursorTrack>,
+    warnings: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    if let Some([x, y, w, h]) = style.crop {
+        let frame = Rect::new(0.0, 0.0, project.width as f32, project.height as f32);
+        let crop = Rect::new(x, y, w, h)
+            .intersect(&frame)
+            .filter(|r| r.width >= 2.0 && r.height >= 2.0)
+            .ok_or_else(|| {
+                anyhow!(
+                    "crop {:?} is outside the {}×{} video",
+                    style.crop,
+                    project.width,
+                    project.height
+                )
+            })?;
+        project.crop = Some(crop);
+    }
+    if let Some(spec) = &style.backdrop {
+        let crop = project.crop_rect();
+        let images = &mut project.images;
+        project.backdrop = crate::spec::backdrop_with_images(
+            spec,
+            crop.width as u32,
+            crop.height as u32,
+            &mut |path: &Path| {
+                if !path.is_file() {
+                    bail!("backdrop image {} does not exist", path.display());
+                }
+                let id = images.keys().next_back().copied().unwrap_or(0) + 1;
+                images.insert(id, path.to_path_buf());
+                Ok(id)
+            },
+        )?;
+    }
+    if let Some(blur) = style.motion_blur {
+        if !blur.is_finite() {
+            bail!("motion_blur must be a number from 0 to 1");
+        }
+        project.motion.blur = blur.clamp(0.0, 1.0);
+    }
+    for (i, &[start, end, rate]) in style.speed.iter().enumerate() {
+        if !(start.is_finite() && end.is_finite()) || start >= end {
+            bail!("speed {i}: start ({start}) must be before end ({end})");
+        }
+        if !(0.25..=16.0).contains(&rate) {
+            bail!("speed {i}: rate {rate} is outside 0.25–16");
+        }
+        project.speeds.push(SpeedSegment {
+            start: start.max(0.0),
+            end: end.min(project.duration),
+            rate: rate as f32,
+        });
+    }
+    project.speeds.sort_by(|a, b| a.start.total_cmp(&b.start));
+    if project.speeds.windows(2).any(|w| w[1].start < w[0].end) {
+        bail!("speed ranges must not overlap");
+    }
+
+    let mut zooms = Vec::new();
+    for (i, z) in style.zooms.iter().enumerate() {
+        if !(z.start.is_finite() && z.end.is_finite()) || z.start >= z.end {
+            bail!(
+                "zoom {i}: start ({}) must be before end ({})",
+                z.start,
+                z.end
+            );
+        }
+        let scale = z.scale.unwrap_or(2.0);
+        if !(1.0..=5.0).contains(&scale) {
+            bail!("zoom {i}: scale {scale} is outside 1.2–5");
+        }
+        let target = match (z.x, z.y) {
+            (None, None) => ZoomTarget::Cursor,
+            (Some(x), Some(y)) if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) => {
+                ZoomTarget::Point { x, y }
+            }
+            (Some(_), Some(_)) => bail!("zoom {i}: x and y are fractions from 0 to 1"),
+            _ => bail!("zoom {i}: give both x and y, or neither to follow the cursor"),
+        };
+        if target == ZoomTarget::Cursor && track.is_none() {
+            warnings.push(format!(
+                "zoom {i}: no cursor track next to the video, zooming on the center"
+            ));
+        }
+        zooms.push(ZoomSegment {
+            id: i as u64 + 1,
+            start: z.start.max(0.0),
+            end: z.end.min(project.duration),
+            scale: scale.max(1.2),
+            target,
+            instant: z.instant,
+            disabled: false,
+        });
+    }
+    zooms.sort_by(|a, b| a.start.total_cmp(&b.start));
+    if zooms.windows(2).any(|w| w[1].start < w[0].end) {
+        bail!("zoom ranges must not overlap");
+    }
+    if style.auto_zoom {
+        match track {
+            Some(track) => {
+                let mut next = zooms.len() as u64 + 1;
+                let auto = motion::auto_zooms(track, project.duration, 2.0);
+                if auto.is_empty() {
+                    warnings.push("auto zoom found no clicks or pauses to zoom on".into());
+                }
+                for mut z in auto {
+                    if zooms.iter().any(|m| z.start < m.end && m.start < z.end) {
+                        continue;
+                    }
+                    z.id = next;
+                    next += 1;
+                    zooms.push(z);
+                }
+                zooms.sort_by(|a, b| a.start.total_cmp(&b.start));
+            }
+            None => warnings.push(format!(
+                "auto zoom needs the cursor track {} that Snaptern records next to the video; \
+                 skipped",
+                cursor_track_path(&project.source).display()
+            )),
+        }
+    }
+    project.zooms = zooms;
+
+    if let Some(cursor) = &style.cursor {
+        apply_cursor(project, cursor, track, warnings)?;
+    }
+    Ok(())
+}
+
+fn apply_cursor(
+    project: &mut VideoProject,
+    spec: &CursorSpec,
+    track: Option<&CursorTrack>,
+    warnings: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    let c = &mut project.cursor;
+    c.mode = match spec.mode.as_deref() {
+        None => CursorMode::Styled,
+        Some(m) => parse_choice(
+            "cursor mode",
+            m,
+            &[
+                ("styled", CursorMode::Styled),
+                ("recorded", CursorMode::Recorded),
+                ("hidden", CursorMode::Hidden),
+            ],
+        )?,
+    };
+    if let Some(size) = spec.size {
+        if !(size.is_finite() && size > 0.0) {
+            bail!("cursor size must be a positive number");
+        }
+        c.size = size.clamp(0.25, 8.0);
+    }
+    if let Some(s) = &spec.smoothing {
+        c.smoothing = parse_choice(
+            "cursor smoothing",
+            s,
+            &[
+                ("off", CursorSmoothing::Off),
+                ("rapid", CursorSmoothing::Rapid),
+                ("medium", CursorSmoothing::Medium),
+                ("smooth", CursorSmoothing::Smooth),
+            ],
+        )?;
+    }
+    if let Some(e) = &spec.click {
+        c.click_effect = parse_choice(
+            "click effect",
+            e,
+            &[
+                ("none", ClickEffect::None),
+                ("ring", ClickEffect::Ring),
+                ("ripple", ClickEffect::Ripple),
+            ],
+        )?;
+    }
+    if let Some(color) = &spec.click_color {
+        c.click_color = crate::spec::parse_color(color)?;
+    }
+    c.hide_when_idle = spec.hide_when_idle;
+    c.always_arrow = spec.always_arrow;
+    match (c.mode, track) {
+        (CursorMode::Styled, None) => {
+            warnings.push(format!(
+                "styled cursor needs the cursor track {}; keeping the recorded cursor",
+                cursor_track_path(&project.source).display()
+            ));
+            c.mode = CursorMode::Recorded;
+        }
+        (CursorMode::Styled, Some(t)) if t.cursor_in_video => {
+            warnings.push(
+                "the cursor is baked into this recording (record with cursor \"editable\" to \
+                 restyle it); keeping the recorded cursor"
+                    .into(),
+            );
+            c.mode = CursorMode::Recorded;
+        }
+        (CursorMode::Hidden, Some(t)) if t.cursor_in_video => {
+            warnings.push("the cursor is baked into this recording and cannot be hidden".into())
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Per-frame state for composing a styled project: compositor, camera, cursor and markups.
+struct StyledFrames {
+    compositor: snaptern_render::Compositor,
+    camera: CameraTrack,
+    cursor: Option<CursorPath>,
+    markups: Vec<Annotation>,
+    images: HashMap<u64, RgbaImage>,
+    motion: snaptern_core::video::MotionStyle,
+    dt: f64,
+}
+
+impl StyledFrames {
+    fn new(
+        project: &VideoProject,
+        track: Option<&CursorTrack>,
+        images: HashMap<u64, RgbaImage>,
+        fps: f64,
+        output: (u32, u32),
+    ) -> anyhow::Result<Self> {
+        let mut pictures: snaptern_render::Images = BTreeMap::new();
+        for (id, path) in &project.images {
+            pictures.insert(*id, Arc::new(crate::spec::load_backdrop_image(path)?));
+        }
+        let spec = snaptern_render::ComposeSpec {
+            source: (project.width, project.height),
+            crop: project.crop.map(|_| project.crop_rect()),
+            backdrop: project.backdrop.clone(),
+            output,
+            images: pictures,
+            cursor: project.cursor,
+        };
+        let cursor = match (project.cursor.mode, track) {
+            (CursorMode::Styled, Some(t)) => Some(CursorPath::build(t, &project.cursor, project)),
+            _ => None,
+        };
+        Ok(Self {
+            compositor: snaptern_render::Compositor::new(spec),
+            camera: CameraTrack::build(project, track),
+            cursor,
+            markups: project.markups.clone(),
+            images,
+            motion: project.motion,
+            dt: 1.0 / fps,
+        })
+    }
+
+    fn state(&self, out_t: f64) -> snaptern_render::FrameState {
+        let prev = out_t - self.dt;
+        let has_prev = prev >= 0.0;
+        snaptern_render::FrameState {
+            camera: self.camera.at(out_t),
+            prev_camera: has_prev.then(|| self.camera.at(prev)),
+            cursor: self.cursor.as_ref().and_then(|c| c.at(out_t)),
+            prev_cursor: if has_prev {
+                self.cursor.as_ref().and_then(|c| c.at(prev))
+            } else {
+                None
+            },
+            blur: self.motion,
+            fast: false,
+        }
+    }
+
+    /// Burns the markups visible at `src_t` into the source frame (so they zoom with it).
+    fn burn(&self, frame: &mut RgbaImage, src_t: f64) {
+        let visible = |m: &&Annotation| m.is_visible_at(Some(src_t));
+        if !self.markups.iter().any(|m| visible(&m)) {
+            return;
+        }
+        let drawn: Vec<Annotation> = self
+            .markups
+            .iter()
+            .filter(|m| !matches!(m.shape, Shape::Image { .. }))
+            .cloned()
+            .collect();
+        snaptern_render::apply_markups(frame, &drawn, src_t);
+        for m in self.markups.iter().filter(visible) {
+            if let Shape::Image { image_id, rect } = &m.shape
+                && let Some(img) = self.images.get(image_id)
+            {
+                image::imageops::overlay(frame, img, rect.x.round() as i64, rect.y.round() as i64);
+            }
+        }
+    }
+
+    fn compose_into(&mut self, src_t: f64, out_t: f64, mut frame: RgbaImage, out: &mut [u8]) {
+        self.burn(&mut frame, src_t);
+        let state = self.state(out_t);
+        self.compositor.frame_into(&frame, &state, out);
+    }
 }
 
 fn output_format(format: Option<&str>, output: Option<&Path>) -> anyhow::Result<VideoFormat> {
@@ -336,6 +728,14 @@ pub struct FrameParams {
     pub max_width: Option<u32>,
     #[serde(default)]
     pub output: Option<PathBuf>,
+    /// Return the composed frame: the styling saved by the video editor
+    /// (`<name>.snaptern-video.json`) plus any styling fields given here. Implied when a
+    /// styling field is given.
+    #[serde(default)]
+    pub styled: bool,
+    /// Crop, backdrop, zooms, auto zoom, styled cursor, motion blur and speed.
+    #[serde(flatten)]
+    pub style: VideoStyleSpec,
 }
 
 /// One frame as an image (poster images, thumbnails).
@@ -358,9 +758,23 @@ pub fn frame(params: &FrameParams) -> anyhow::Result<crate::image_ops::ImageResu
     } else {
         max_width
     };
-    let img =
+    let mut warnings = Vec::new();
+    let styled = params.styled || params.style != VideoStyleSpec::default();
+    let img = if styled {
+        let img = styled_frame(params, &info, &mut warnings)?;
+        match params.max_width {
+            Some(m) if img.width().max(img.height()) > m => {
+                let k = m as f32 / img.width().max(img.height()) as f32;
+                let w = ((img.width() as f32 * k).round() as u32).max(1);
+                let h = ((img.height() as f32 * k).round() as u32).max(1);
+                image::imageops::resize(&img, w, h, image::imageops::FilterType::Lanczos3)
+            }
+            _ => img,
+        }
+    } else {
         snaptern_media::extract_frame(&params.input, params.time.min(info.duration), max_width)
-            .map_err(|e| anyhow!("could not read a frame at {:.3} s: {e}", params.time))?;
+            .map_err(|e| anyhow!("could not read a frame at {:.3} s: {e}", params.time))?
+    };
     let ext = params
         .output
         .as_deref()
@@ -373,8 +787,55 @@ pub fn frame(params: &FrameParams) -> anyhow::Result<crate::image_ops::ImageResu
         path,
         width: img.width(),
         height: img.height(),
-        warnings: Vec::new(),
+        warnings,
     })
+}
+
+/// The composed frame at source second `params.time`: the editor's saved project (if any)
+/// with `params.style` applied on top.
+fn styled_frame(
+    params: &FrameParams,
+    info: &MediaInfo,
+    warnings: &mut Vec<String>,
+) -> anyhow::Result<RgbaImage> {
+    let sidecar = project_sidecar_path(&params.input);
+    let mut project = match std::fs::read(&sidecar) {
+        Ok(data) => match serde_json::from_slice::<VideoProject>(&data) {
+            Ok(p) if (p.width, p.height) == (info.width, info.height) => p,
+            Ok(_) => {
+                warnings.push(format!("ignored {}: size differs", sidecar.display()));
+                VideoProject::new(params.input.clone(), info.duration, info.width, info.height)
+            }
+            Err(e) => {
+                warnings.push(format!("ignored {}: {e}", sidecar.display()));
+                VideoProject::new(params.input.clone(), info.duration, info.width, info.height)
+            }
+        },
+        Err(_) => VideoProject::new(params.input.clone(), info.duration, info.width, info.height),
+    };
+    project.source = params.input.clone();
+    let track = load_cursor_track(&params.input, warnings);
+    apply_style(&mut project, &params.style, track.as_ref(), warnings)?;
+    let time = params.time.min(info.duration);
+    let out_t = motion::source_to_output(&project, time).unwrap_or_else(|| {
+        warnings.push(format!(
+            "{time:.3} s is trimmed or cut in the saved project; using the unzoomed camera"
+        ));
+        0.0
+    });
+    let source = snaptern_media::extract_frame(&params.input, time, 0)
+        .map_err(|e| anyhow!("could not read a frame at {time:.3} s: {e}"))?;
+    let mut frames = StyledFrames::new(
+        &project,
+        track.as_ref(),
+        HashMap::new(),
+        info.fps.max(1.0),
+        project.composed_size(None),
+    )?;
+    let mut source = source;
+    frames.burn(&mut source, time);
+    let state = frames.state(out_t);
+    Ok(frames.compositor.frame(&source, &state).clone())
 }
 
 fn save_image(img: &RgbaImage, path: &Path) -> anyhow::Result<()> {
@@ -427,6 +888,47 @@ struct Overlays {
     effects: Vec<Effect>,
     /// Pixels of image annotations by annotation id, already scaled to their rect.
     images: HashMap<u64, RgbaImage>,
+    /// Ids of the rings drawn around magnifiers (the compositor path draws its own).
+    rings: Vec<u64>,
+}
+
+impl Overlays {
+    /// Every overlay as a core annotation, effects included, for drawing on the decoded
+    /// source frame (the compositor path, which needs no ffmpeg pre-pass).
+    fn source_markups(&self) -> Vec<Annotation> {
+        let mut out: Vec<Annotation> = self
+            .markups
+            .iter()
+            .filter(|m| !(self.rings.contains(&m.id) && matches!(m.shape, Shape::Ellipse { .. })))
+            .cloned()
+            .collect();
+        let next = out.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+        for (i, e) in self.effects.iter().enumerate() {
+            let shape = match e.kind {
+                EffectKind::Blur { rect, sigma } => Shape::Blur {
+                    rect,
+                    radius: sigma * 2.0,
+                },
+                EffectKind::Pixelate { rect, block } => Shape::Pixelate { rect, block },
+                EffectKind::Magnify {
+                    source,
+                    center,
+                    radius,
+                    zoom,
+                } => Shape::Magnifier {
+                    source,
+                    center,
+                    radius,
+                    zoom,
+                },
+            };
+            let mut a = Annotation::new(next + i as u64, shape, Style::default());
+            a.time = Some(e.time);
+            // Effects come first, like the ffmpeg pre-pass of the plain export.
+            out.insert(i, a);
+        }
+        out
+    }
 }
 
 struct Ctx {
@@ -691,6 +1193,7 @@ impl Overlays {
                         time,
                     });
                     // The loupe's ring; the enlarged pixels come from the ffmpeg pass.
+                    out.rings.push(id);
                     push(
                         Shape::Ellipse {
                             rect: Rect::new(
