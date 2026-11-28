@@ -5,6 +5,7 @@
 //! `cargo test -p snaptern-tools --test cli_mcp -- --include-ignored`.
 
 use serde_json::{Value, json};
+use snaptern_tools::spec::{ImageSpec, OverlaySpec};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
@@ -404,6 +405,56 @@ fn cli_prints_schemas() {
         assert!(schema.is_object(), "{name}");
     }
     assert_eq!(cli(&["schema", "nope"]).status.code(), Some(1));
+}
+
+// ----- docs and examples -------------------------------------------------------------------
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+#[test]
+fn examples_match_the_spec_format() {
+    let examples = repo().join("examples/agents");
+    let hero = std::fs::read_to_string(examples.join("hero-screenshot.json")).unwrap();
+    let spec: ImageSpec = serde_json::from_str(&hero).unwrap();
+    assert!(spec.backdrop.is_some() && !spec.annotations.is_empty());
+
+    let overlays = std::fs::read_to_string(examples.join("demo-overlays.json")).unwrap();
+    let wrapped: Value = serde_json::from_str(&overlays).unwrap();
+    let list: Vec<OverlaySpec> = serde_json::from_value(wrapped["overlays"].clone()).unwrap();
+    assert!(list.len() >= 3);
+}
+
+#[test]
+fn docs_json_blocks_are_valid() {
+    let doc = std::fs::read_to_string(repo().join("docs/AUTOMATION.md")).unwrap();
+    let mut blocks = Vec::new();
+    let mut current: Option<String> = None;
+    for line in doc.lines() {
+        match (&mut current, line.trim()) {
+            (None, "```json") => current = Some(String::new()),
+            (Some(block), "```") => {
+                blocks.push(std::mem::take(block));
+                current = None;
+            }
+            (Some(block), _) => {
+                block.push_str(line);
+                block.push('\n');
+            }
+            _ => {}
+        }
+    }
+    assert!(blocks.len() >= 5);
+    for block in &blocks {
+        let value: Value =
+            serde_json::from_str(block).unwrap_or_else(|e| panic!("{e} in docs block:\n{block}"));
+        if value.get("annotations").is_some() {
+            serde_json::from_value::<ImageSpec>(value).unwrap();
+        } else if value.is_array() {
+            serde_json::from_value::<Vec<OverlaySpec>>(value).unwrap();
+        }
+    }
 }
 
 // ----- operations (run after the implementations land) -------------------------------------

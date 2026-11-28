@@ -1,0 +1,304 @@
+# Snaptern automation: CLI and MCP server
+
+Snaptern ships two extra programs next to the app for scripts and AI agents:
+
+- **`snaptern-cli`** runs every operation from a shell: screenshots, web page captures, annotations, backdrops, OCR, redaction, video trims and exports.
+- **`snaptern-mcp`** is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio.
+  Claude Code, Claude Desktop, Cursor and other MCP clients can use it to make screenshots, marketing graphics and product videos on their own.
+
+Both run fully offline and never open a window.
+They read and write files; when no output path is given, results go to the Snaptern output folder: `$SNAPTERN_OUTPUT_DIR`, else `<Pictures>/Snaptern Agent`.
+
+## Install
+
+The release packages contain both programs:
+
+| Package | Where they are |
+|---|---|
+| macOS `.dmg` / `.zip` | `/Applications/Snaptern.app/Contents/MacOS/snaptern-cli` and `…/snaptern-mcp` |
+| Windows `.msi` | `C:\Program Files\Snaptern\snaptern-cli.exe` and `snaptern-mcp.exe` |
+| Windows portable `.zip` | next to `snaptern.exe` |
+| Linux `.tar.gz` | next to `snaptern` in the extracted folder (recommended for automation) |
+| Linux `.AppImage` | inside the image under `usr/bin`; see below |
+| Flatpak | `flatpak run --command=snaptern-mcp com.magusoft.snaptern` |
+
+An AppImage starts only its main program, so `Snaptern.AppImage snaptern-mcp` does not work.
+Use the `.tar.gz` for automation, or extract the AppImage once:
+
+```bash
+./Snaptern-*.AppImage --appimage-extract      # creates squashfs-root/
+squashfs-root/usr/bin/snaptern-mcp --version
+```
+
+Keep the programs in the folder they came in: they find FFmpeg, ONNX Runtime and the OCR models next to themselves.
+Put that folder on `PATH`, or use the full path in the MCP configuration.
+
+### Build from source
+
+```bash
+cargo build --release -p snaptern-tools       # target/release/snaptern-cli, snaptern-mcp
+scripts/fetch-models.sh lite                  # OCR and background-removal models
+```
+
+FFmpeg must be on `PATH` (or set `SNAPTERN_FFMPEG`) for recording and video.
+OCR needs ONNX Runtime (`scripts/fetch-onnxruntime.sh`, or `ORT_DYLIB_PATH`).
+Web page capture needs a local Chrome, Chromium or Edge.
+
+## MCP setup
+
+### Claude Code
+
+```bash
+claude mcp add snaptern -- snaptern-mcp
+# or with a full path and a fixed output folder:
+claude mcp add snaptern -e SNAPTERN_OUTPUT_DIR="$HOME/Marketing/snaptern" -- /opt/snaptern/snaptern-mcp
+```
+
+### Claude Desktop
+
+Add to `claude_desktop_config.json` (Settings › Developer › Edit Config):
+
+```json
+{
+  "mcpServers": {
+    "snaptern": {
+      "command": "/Applications/Snaptern.app/Contents/MacOS/snaptern-mcp",
+      "env": { "SNAPTERN_OUTPUT_DIR": "/Users/me/Pictures/Snaptern Agent" }
+    }
+  }
+}
+```
+
+On Windows use `"command": "C:\\Program Files\\Snaptern\\snaptern-mcp.exe"`.
+
+### Cursor and other clients
+
+Cursor reads `.cursor/mcp.json` in a project (or `~/.cursor/mcp.json`); most clients use the same shape:
+
+```json
+{
+  "mcpServers": {
+    "snaptern": { "command": "snaptern-mcp", "args": [] }
+  }
+}
+```
+
+`snaptern-cli mcp` starts the same server, for clients where only one program can be configured.
+
+### Permissions
+
+Screen capture and recording need a graphical session.
+On macOS the app that starts the server (Terminal, Claude, Cursor) needs **Screen Recording** permission in System Settings › Privacy & Security.
+On Wayland, the desktop asks for confirmation through its screenshot portal and window lists are not available.
+Everything else (web pages, annotation, OCR, video editing) works headless, also over SSH and in CI.
+
+## MCP tools
+
+| Tool | What it does |
+|---|---|
+| `list_displays`, `list_windows` | Displays and windows with ids and bounds |
+| `take_screenshot` | Screen, all displays, a window or a region; optional spec applied |
+| `capture_webpage` | URL in headless Chrome at a viewport and scale (default 2x); optional spec |
+| `annotate_image` | Applies a [spec](#the-spec-format): annotations, crop, backdrop, scale |
+| `beautify_image` | Gradient backdrop, padding, corners, shadow, aspect ratio |
+| `list_backdrop_presets` | Preset gradient names |
+| `compose_images` | Several images in a row, column or grid |
+| `ocr_image` | Text with line boxes; `find` looks for one text |
+| `redact_sensitive` | Hides emails, phone, card, IBAN numbers, IPs and given texts |
+| `remove_background` | Transparent PNG of the main subject |
+| `decode_qr` | QR code contents |
+| `color_contrast` | WCAG ratio (AA/AAA) and APCA Lc of two colors |
+| `convert_image` | PNG/JPG/WebP conversion, `.snaptern` projects |
+| `record_screen` | MP4 of the screen, a window or a region for a fixed duration |
+| `video_info` | Duration, size, fps, codec, audio |
+| `edit_video` | Trim, cut, timed overlays, resize, export MP4/WebM/GIF |
+| `extract_frame` | One frame as an image |
+
+Every result is JSON (in `structuredContent` and as text).
+Results that are images, and videos, also include a PNG preview of at most 1024 px so the agent can see what it made.
+Failures come back as tool results with `isError: true` and a message that says what to change.
+Each call runs in its own worker process, so a failing operation never takes the server down.
+`snaptern-cli schema NAME` prints the input schema of any tool.
+
+## CLI reference
+
+```text
+snaptern-cli [--json] <COMMAND>
+```
+
+By default the CLI prints short human-readable lines (output path and size); `--json` prints the result as JSON.
+Exit codes: `0` success, `1` error (message on stderr), `2` invalid usage.
+`SPEC` and `OVERLAYS` arguments accept a file path, inline JSON, or `-` to read stdin.
+Times accept seconds (`12.5`) or `[HH:]MM:SS` (`1:05.5`).
+
+| Command | Example |
+|---|---|
+| `displays`, `windows` | `snaptern-cli --json displays` |
+| `screenshot [screen\|all\|window\|region]` | `snaptern-cli screenshot --region 0,0,1440,900 --delay 2 -o shot.png` |
+| `webpage URL` | `snaptern-cli webpage https://example.com --width 1440 --height 900 --scale 2 -o page.png` |
+| `annotate IN --spec SPEC` | `snaptern-cli annotate page.png --spec hero.json -o hero.png` |
+| `beautify IN` | `snaptern-cli beautify shot.png --preset sunset --padding 80 --radius 14 --aspect 16:9` |
+| `presets` | `snaptern-cli presets` |
+| `compose IN…` | `snaptern-cli compose before.png after.png --layout row --gap 48 --colors '#0F172A,#334155'` |
+| `ocr IN` | `snaptern-cli ocr page.png --find "Start free trial"` |
+| `redact IN` | `snaptern-cli redact shot.png --kinds email,phone --text "ACME Corp" --style blur` |
+| `remove-bg IN` | `snaptern-cli remove-bg product.jpg -o product.png` |
+| `qr IN` | `snaptern-cli qr poster.png` |
+| `contrast FG BG` | `snaptern-cli contrast '#FFFFFF' '#7C3AED'` |
+| `convert IN OUT` | `snaptern-cli convert hero.png hero.webp --quality 85 --max-size 1600` |
+| `record` | `snaptern-cli record --duration 20 --fps 30 -o demo-raw.mp4` |
+| `video-info IN` | `snaptern-cli video-info demo-raw.mp4` |
+| `video-edit IN` | `snaptern-cli video-edit demo-raw.mp4 --start 2 --end 17 --cut 6-8 --overlays callouts.json -o demo.mp4` |
+| `frame IN --time T` | `snaptern-cli frame demo.mp4 --time 3.2 -o poster.png` |
+| `schema [NAME]` | `snaptern-cli schema spec` |
+| `mcp` | `snaptern-cli mcp` (same as `snaptern-mcp`) |
+
+Backdrop options for `beautify` and `compose`: `--preset`, `--colors c1,c2`, `--angle`, `--padding`, `--radius`, `--aspect`, `--no-shadow`.
+`video-edit` also takes `--format mp4|webm|gif`, `--size source|2160|1080|720|480` (output height), `--fps` and `--mute`.
+Run `snaptern-cli help <command>` for every option.
+
+## The spec format
+
+A spec describes everything applied to one image, in this order: annotations, crop, backdrop, scale.
+`snaptern-cli schema spec` prints its full JSON Schema.
+
+```json
+{
+  "annotations": [ { "type": "arrow", "from": [1200, 200], "to": { "text": "Pricing" } } ],
+  "crop": [0, 0, 1440, 900],
+  "backdrop": { "preset": "sunset", "padding": 64, "radius": 14, "shadow": true, "aspect": "16:9" },
+  "scale": 1.0
+}
+```
+
+**Coordinates** are pixels of the input image, origin top-left.
+A point is `[x, y]`; a rectangle is `[x, y, width, height]`.
+
+**Text targets** replace coordinates: `{ "text": "Start free trial" }` finds that text with OCR (case-insensitive, also inside a longer line) and uses its box, or its center for points.
+Add `"index": 1` for the second match in reading order.
+Rectangles around text targets accept `"padding"`.
+A target that is not found is skipped and reported in the result's `warnings`.
+
+**Colors** are `#RRGGBB` or `#RRGGBBAA`.
+Style fields shared by the drawing annotations, all optional: `color`, `width` (stroke px), `fill`, `opacity` (0–1), `line` (`solid`, `dashed`, `dotted`), `sketch` (hand-drawn look), `shadow`.
+
+| `type` | Fields |
+|---|---|
+| `arrow` | `from`, `to` (points), `curve` (0 straight, ±0.1–0.5 curved), `double_headed` |
+| `line` | `from`, `to` |
+| `rect` | `rect`, `radius`, `padding` |
+| `ellipse` | `rect`, `padding` |
+| `highlight` | `rect` (semi-transparent marker) |
+| `freehand` | `points` (list of `[x, y]`) |
+| `text` | `at`, `text`, `size`, `bold`, `background` (pill color) |
+| `step` | `at`, `number` (counts up when omitted), `radius` |
+| `blur` | `rect`, `radius`, `padding` |
+| `pixelate` | `rect`, `block`, `padding` |
+| `redact` | `rect`, `padding` (solid box) |
+| `spotlight` | `rect`, `dim` (0–1, default 0.55), `padding` |
+| `magnify` | `source` (point to enlarge), `at` (where the loupe goes), `radius`, `zoom` |
+| `image` | `path`, `rect` (logo or second screenshot) |
+
+**Backdrop**: `preset` (see `presets`) or `colors` (two or more for a gradient, one for a solid color), `angle` (default 135), `padding`, `radius` (image corners), `shadow`, `aspect` (`"16:9"`, `"1:1"`, `"4:5"`…; padding grows to fit).
+
+**Video overlays** are annotations with a time range in seconds of the source video:
+
+```json
+[
+  { "start": 1.0, "end": 4.0, "type": "text", "at": [80, 60], "text": "Connect your repo", "size": 44, "bold": true, "color": "#FFFFFF", "background": "#111827" },
+  { "start": 2.0, "end": 4.0, "type": "arrow", "from": [900, 520], "to": [640, 360] }
+]
+```
+
+`edit_video` also accepts the same list wrapped as `{"overlays": [...]}` in files for the CLI.
+Use pixel coordinates in overlays; find them with `extract_frame` and `ocr_image`.
+
+## Marketing example: a hero image
+
+Goal: a 16:9 launch graphic of the sign-up page with the call to action spotlighted, an arrow pointing at it, a headline and a gradient background.
+
+1. Capture a crisp source without desktop clutter:
+
+   ```bash
+   snaptern-cli webpage https://example.com/signup --width 1440 --height 900 --scale 2 -o signup.png
+   ```
+
+2. Check that the text you want to point at is visible:
+
+   ```bash
+   snaptern-cli ocr signup.png --find "Start free trial"
+   ```
+
+3. Apply the spec ([examples/agents/hero-screenshot.json](../examples/agents/hero-screenshot.json)):
+
+   ```json
+   {
+     "annotations": [
+       { "type": "spotlight", "rect": { "text": "Start free trial" }, "padding": 18, "dim": 0.5 },
+       { "type": "arrow", "from": [2300, 360], "to": { "text": "Start free trial" },
+         "curve": 0.25, "color": "#FF3B30", "width": 10, "shadow": true },
+       { "type": "text", "at": [120, 110], "text": "Ship your first deploy in 2 minutes",
+         "size": 84, "bold": true, "color": "#FFFFFF", "background": "#111827E6" }
+     ],
+     "backdrop": { "colors": ["#7C3AED", "#DB2777"], "angle": 135, "padding": 120,
+                   "radius": 24, "shadow": true, "aspect": "16:9" },
+     "scale": 0.5
+   }
+   ```
+
+   ```bash
+   snaptern-cli annotate signup.png --spec examples/agents/hero-screenshot.json -o hero.png
+   snaptern-cli convert hero.png hero.webp --quality 85
+   ```
+
+The capture is at 2x (2880×1800), so coordinates are in those pixels; `scale: 0.5` exports a 1x-sized image.
+An agent does the same with `capture_webpage`, `ocr_image` and `annotate_image`, looking at each preview before the next step.
+
+## Marketing example: a 15-second demo clip
+
+Goal: a 15 s product demo with timed callouts, as MP4 for the website and as a GIF for the README.
+
+1. Record a bit longer than needed (the tool blocks until done):
+
+   ```bash
+   snaptern-cli record --region 0,0,1280,720 --duration 20 -o raw.mp4
+   ```
+
+2. Find the moments and positions: `snaptern-cli frame raw.mp4 --time 6 -o at6.png`, then `snaptern-cli ocr at6.png --find "Deploy"`.
+
+3. Keep 2–18 s, cut a pause at 9–10 s and add callouts ([examples/agents/demo-overlays.json](../examples/agents/demo-overlays.json); times are in the source video):
+
+   ```bash
+   snaptern-cli video-edit raw.mp4 --start 2 --end 18 --cut 9-10 \
+       --overlays examples/agents/demo-overlays.json --size 1080 -o demo.mp4
+   snaptern-cli video-edit demo.mp4 --format gif --size 480 --fps 12 -o demo.gif
+   snaptern-cli frame demo.mp4 --time 0.5 -o poster.png
+   ```
+
+The first export burns in the overlays, so the GIF made from `demo.mp4` has them too.
+
+## Tips for agents
+
+- Prefer `capture_webpage` over desktop screenshots for product graphics: no notifications, no other windows, retina sharpness.
+- Use text targets for anything with a label; run `ocr_image` with `find` first when unsure.
+- Always annotate from the original capture, not from a previous output, so changes do not stack.
+- Look at the preview after every step; fix overlaps, spelling and contrast before moving on.
+- One message per image: a spotlight or box, one arrow, one short headline. Numbered steps for flows.
+- Check headline colors with `color_contrast`; aim for WCAG AA (4.5:1) or APCA Lc 60+.
+- Run `redact_sensitive` on real data before anything leaves the machine.
+- Aspect ratios: `16:9` for websites, slides and YouTube; `1:1` or `4:5` for social posts; `1.91:1` style link previews can use a crop plus `16:9`.
+- Name outputs (`output`) when the user will look for them; otherwise read the returned `path`.
+- Videos: record longer than needed, then trim; keep GIFs short (under 15 s), 10–15 fps, 480–720 px high.
+
+A ready-made prompt for a launch graphic is in [examples/agents/launch-graphic-prompt.md](../examples/agents/launch-graphic-prompt.md).
+
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `SNAPTERN_OUTPUT_DIR` | Default folder for outputs |
+| `SNAPTERN_FFMPEG` | FFmpeg binary to use when none is next to the program |
+| `SNAPTERN_MODELS` | Extra folder with OCR and background-removal models |
+| `ORT_DYLIB_PATH` | ONNX Runtime library (file or folder) |
+
+The MCP server writes only protocol messages to stdout; logs go to stderr.
