@@ -286,7 +286,7 @@ pub fn capture_webpage(params: &WebpageParams) -> anyhow::Result<ImageResult> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
     let limit = if params.full_page { 180 } else { 60 };
-    let result = run_with_timeout(cmd, Duration::from_secs(limit + budget_ms / 1000));
+    let result = run_with_timeout(cmd, Duration::from_secs(limit + budget_ms / 1000), &shot);
     let loaded = result.and_then(|stderr| {
         image::open(&shot)
             .map(|i| i.into_rgba8())
@@ -386,8 +386,14 @@ pub fn find_browser() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
-/// Runs `cmd`, killing it after `timeout`. Returns its stderr.
-fn run_with_timeout(mut cmd: std::process::Command, timeout: Duration) -> anyhow::Result<String> {
+/// Runs the browser until it exits, or until `output` has been written completely (some
+/// headless builds keep running after the screenshot), killing it after `timeout`.
+/// Returns the end of its stderr.
+fn run_with_timeout(
+    mut cmd: std::process::Command,
+    timeout: Duration,
+    output: &Path,
+) -> anyhow::Result<String> {
     use std::io::Read;
     let mut child = cmd.spawn().context("cannot start the browser")?;
     let mut stderr = child.stderr.take();
@@ -398,20 +404,40 @@ fn run_with_timeout(mut cmd: std::process::Command, timeout: Duration) -> anyhow
         }
         s
     });
+    let tail = |text: String| text.lines().rev().take(4).collect::<Vec<_>>().join(" | ");
     let start = Instant::now();
+    let mut last_size = None;
+    let mut stable_since = Instant::now();
     loop {
         if child.try_wait()?.is_some() {
+            break;
+        }
+        // Done once the screenshot exists and stopped growing for half a second.
+        let size = std::fs::metadata(output)
+            .ok()
+            .map(|m| m.len())
+            .filter(|&n| n > 0);
+        if size != last_size {
+            last_size = size;
+            stable_since = Instant::now();
+        } else if size.is_some() && stable_since.elapsed() > Duration::from_millis(500) {
+            let _ = child.kill();
+            let _ = child.wait();
             break;
         }
         if start.elapsed() > timeout {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("the browser did not finish within {} s", timeout.as_secs());
+            let text = reader.join().unwrap_or_default();
+            bail!(
+                "the browser did not finish within {} s: {}",
+                timeout.as_secs(),
+                tail(text)
+            );
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let text = reader.join().unwrap_or_default();
-    Ok(text.lines().rev().take(3).collect::<Vec<_>>().join(" | "))
+    Ok(tail(reader.join().unwrap_or_default()))
 }
 
 /// Removes trailing rows identical to the bottom row (blank space below a page), keeping
