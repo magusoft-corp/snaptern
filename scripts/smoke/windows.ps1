@@ -131,13 +131,23 @@ Check ((WindowTitles) -match 'Screenshot') "editor opened (windows: $(WindowTitl
 
 Start-Sleep 6
 Shot '4b-editor-later'
-Check ([bool](Get-Process snaptern -ErrorAction SilentlyContinue)) 'Snaptern still running after the editor opened'
+$alive = [bool](Get-Process snaptern -ErrorAction SilentlyContinue)
+Check $alive 'Snaptern still running after the editor opened'
+if (-not $alive) {
+    Write-Host "--- exit code: $($app.ExitCode)"
+    Write-Host '--- log so far'; Get-Content $log
+    Write-Host '--- crash events'
+    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-10) } -ErrorAction SilentlyContinue |
+        Where-Object { $_.Message -match 'snaptern' } | Select-Object -First 5 | ForEach-Object { $_.TimeCreated; $_.Message }
+    Get-ChildItem "$env:LOCALAPPDATA\CrashDumps" -ErrorAction SilentlyContinue
+}
 
 # --- 4. File association: the registered command opens the viewer with the folder.
 $first = Join-Path $images 'image1.png'
 $target = ($cmd -replace '^"([^"]+)".*$', '$1')
 $cmdArgs = $cmd.Substring($cmd.IndexOf('"', 1) + 1).Trim().Replace('%1', $first)
-Start-Process -FilePath $target -ArgumentList $cmdArgs -Wait
+$opener = Start-Process -FilePath $target -ArgumentList $cmdArgs -PassThru
+$opener | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue
 Check ([bool](WaitLog 'opening 1 file\(s\)')) 'association command forwarded the file'
 Start-Sleep 3
 Shot '5-viewer'
