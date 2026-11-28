@@ -66,19 +66,25 @@ pub fn draw_caption(
     draw_pill(out, width, height, text, font, short * 0.06, 1.0);
 }
 
-/// `label` in white on a dark pill, centred, `bottom` pixels above the lower edge.
-fn draw_pill(
-    out: &mut [u8],
-    width: u32,
-    height: u32,
-    label: &str,
-    font: f32,
-    bottom: f32,
-    fade: f32,
-) {
-    let label = label.to_string();
+/// The rendered pill of `label` at `font` px, cropped to its drawn bounds. Rendering text
+/// costs ~30 ms, so the last few pills are kept (a label stays on screen for many frames).
+fn cached_pill(label: &str, font: f32) -> Option<std::rc::Rc<image::RgbaImage>> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    thread_local! {
+        static PILLS: RefCell<Vec<(String, u32, Rc<image::RgbaImage>)>> =
+            const { RefCell::new(Vec::new()) };
+    }
+    let key = font.to_bits();
+    if let Some(hit) = PILLS.with_borrow(|p| {
+        p.iter()
+            .find(|(l, f, _)| l == label && *f == key)
+            .map(|(_, _, img)| Rc::clone(img))
+    }) {
+        return Some(hit);
+    }
     let pad = (font * 0.9).ceil();
-    // Render on a roomy canvas, then place the pill by its drawn bounds.
+    // Render on a roomy canvas, then crop the pill to its drawn bounds.
     let text_w = label.chars().count() as f32 * font * 0.75;
     let (cw, ch) = (
         (text_w + pad * 4.0).ceil() as u32,
@@ -88,7 +94,7 @@ fn draw_pill(
         1,
         Shape::Text {
             origin: Point::new(pad, pad),
-            text: label,
+            text: label.to_string(),
             font_size: font,
             bold: true,
             align: TextAlign::Left,
@@ -111,14 +117,40 @@ fn draw_pill(
         }
     }
     if bx1 <= bx0 || by1 <= by0 {
-        return;
+        return None;
     }
-    let (pw, ph) = ((bx1 - bx0).min(width), (by1 - by0).min(height));
+    let cropped =
+        Rc::new(image::imageops::crop_imm(&pill, bx0, by0, bx1 - bx0, by1 - by0).to_image());
+    PILLS.with_borrow_mut(|p| {
+        if p.len() >= 8 {
+            p.remove(0);
+        }
+        p.push((label.to_string(), key, Rc::clone(&cropped)));
+    });
+    Some(cropped)
+}
+
+/// `label` in white on a dark pill, centred, `bottom` pixels above the lower edge.
+fn draw_pill(
+    out: &mut [u8],
+    width: u32,
+    height: u32,
+    label: &str,
+    font: f32,
+    bottom: f32,
+    fade: f32,
+) {
+    let font = font.round().max(1.0);
+    let Some(pill) = cached_pill(label, font) else {
+        return;
+    };
+    let (pw, ph) = pill.dimensions();
+    let (pw, ph) = (pw.min(width), ph.min(height));
     let x0 = (width - pw) / 2;
     let y0 = height.saturating_sub(ph + bottom as u32);
     for y in 0..ph {
         for x in 0..pw {
-            let src = pill.get_pixel(bx0 + x, by0 + y).0;
+            let src = pill.get_pixel(x, y).0;
             let a = f32::from(src[3]) / 255.0 * fade;
             if a <= 0.0 {
                 continue;
@@ -171,6 +203,28 @@ mod tests {
     fn labels_read_naturally() {
         if !cfg!(target_os = "macos") {
             assert_eq!(display_label("Ctrl+Shift+K"), "Ctrl + Shift + K");
+        }
+    }
+}
+
+#[cfg(test)]
+mod timing {
+    use super::*;
+
+    #[test]
+    #[ignore = "timing; run with --release --ignored --nocapture"]
+    fn label_cost() {
+        let (w, h) = (1200u32, 750u32);
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        let style = KeystrokeStyle {
+            enabled: true,
+            ..Default::default()
+        };
+        crate::text::warm_up();
+        for i in 0..5 {
+            let t = std::time::Instant::now();
+            draw_keystroke(&mut out, w, h, "Ctrl+S", 0.5, &style, false);
+            eprintln!("frame {i}: {:?}", t.elapsed());
         }
     }
 }
