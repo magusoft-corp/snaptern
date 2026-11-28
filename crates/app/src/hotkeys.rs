@@ -31,13 +31,13 @@ const ACTIONS: &[(&str, &str)] = &[
 
 pub fn command_for(action: &str) -> Option<Command> {
     Some(match action {
-        "capture-area" => Command::Capture(CaptureMode::Area, 0),
-        "capture-screen" => Command::Capture(CaptureMode::Screen, 0),
-        "capture-window" => Command::Capture(CaptureMode::Window, 0),
-        "repeat-area" => Command::Capture(CaptureMode::RepeatArea, 0),
-        "record-screen" => Command::Record,
-        "ocr-area" => Command::Capture(CaptureMode::Ocr, 0),
-        "color-picker" => Command::Capture(CaptureMode::ColorPicker, 0),
+        "capture-area" => Command::Capture(CaptureMode::Area, None),
+        "capture-screen" => Command::Capture(CaptureMode::Screen, None),
+        "capture-window" => Command::Capture(CaptureMode::Window, None),
+        "repeat-area" => Command::Capture(CaptureMode::RepeatArea, None),
+        "record-screen" => Command::Record(None),
+        "ocr-area" => Command::Capture(CaptureMode::Ocr, None),
+        "color-picker" => Command::Capture(CaptureMode::ColorPicker, None),
         _ => return None,
     })
 }

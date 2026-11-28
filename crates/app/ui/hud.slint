@@ -95,12 +95,12 @@ export component ToastWindow inherits Window {
     in property <length> stage-width;
     in property <length> stage-height;
     width: stage-width > 0 ? stage-width : max(160px, pill.width + 24px);
-    height: stage-height > 0 ? stage-height : 64px;
+    height: stage-height > 0 ? stage-height : pill.height + 24px;
 
     in property <string> text;
-    in property <image> glyph: @image-url("icons/check.svg");
     in property <color> swatch: transparent;
-    in property <bool> error: false;
+    // 0 = done (green check), 1 = error (red warning), 2 = information (neutral).
+    in property <int> kind: 0;
     in property <bool> shown: true;
     in property <image> backdrop;
 
@@ -112,9 +112,9 @@ export component ToastWindow inherits Window {
     }
 
     pill := Rectangle {
-        width: row.preferred-width;
-        height: 40px;
-        border-radius: 20px;
+        width: min(row.preferred-width, 480px);
+        height: max(40px, row.preferred-height);
+        border-radius: self.height > 44px ? 14px : 20px;
         background: #1c1c1ee6;
         border-width: 0.5px;
         border-color: #ffffff26;
@@ -127,21 +127,25 @@ export component ToastWindow inherits Window {
         row := HorizontalLayout {
             padding-left: 12px;
             padding-right: 18px;
+            padding-top: 9px;
+            padding-bottom: 9px;
             spacing: 9px;
             alignment: center;
-            Rectangle {
-                width: 22px;
-                height: 22px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 11px;
-                background: swatch.alpha > 0 ? swatch : root.error ? Theme.red : Theme.green;
-                border-width: swatch.alpha > 0 ? 1px : 0px;
-                border-color: #ffffff59;
-                if swatch.alpha == 0: Image {
-                    source: root.error ? @image-url("icons/shield-alert.svg") : glyph;
-                    width: 13px;
-                    height: 13px;
-                    colorize: #ffffff;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: swatch.alpha > 0 ? swatch : root.kind == 1 ? Theme.red : root.kind == 2 ? #ffffff2e : Theme.green;
+                    border-width: swatch.alpha > 0 ? 1px : 0px;
+                    border-color: #ffffff59;
+                    if swatch.alpha == 0: Image {
+                        source: root.kind == 1 ? @image-url("icons/triangle-alert.svg") : root.kind == 2 ? @image-url("icons/info.svg") : @image-url("icons/check.svg");
+                        width: 13px;
+                        height: 13px;
+                        colorize: #ffffff;
+                    }
                 }
             }
             Text {
@@ -150,6 +154,8 @@ export component ToastWindow inherits Window {
                 font-size: 13px;
                 font-weight: 500;
                 vertical-alignment: center;
+                wrap: word-wrap;
+                max-width: 420px;
             }
         }
     }
@@ -267,15 +273,19 @@ export component CaptureNotice inherits Window {
     in property <string> detail: "Click to edit and annotate";
     in property <bool> can-save: true;
     // The same card announces updates: another button, no check badge.
+    // The update card shows one action button (Skip) instead of Copy / Pin / Save.
+    in property <bool> update-mode;
     in property <string> action-text: "Save";
     in property <image> action-icon: @image-url("icons/download.svg");
     in property <bool> badge: true;
     in property <string> open-label: "Open screenshot in editor";
     in property <bool> shown: true;
     in property <image> backdrop;
-    out property <bool> hovered: card-touch.has-hover || close-touch.has-hover;
+    out property <bool> hovered: card-touch.has-hover || close-touch.has-hover || copy-button.hovered || pin-button.hovered || save-button.hovered;
     callback open();
     callback save();
+    callback copy();
+    callback pin();
     callback dismiss();
 
     Image {
@@ -357,12 +367,46 @@ export component CaptureNotice inherits Window {
                     overflow: elide;
                 }
             }
-            if can-save: VerticalLayout {
+            HorizontalLayout {
                 alignment: center;
-                PillButton {
+                if root.update-mode: PillButton {
                     text: root.action-text;
                     icon: root.action-icon;
                     clicked => { root.save(); }
+                }
+                HorizontalLayout {
+                    spacing: root.update-mode ? 0px : 2px;
+                    VerticalLayout {
+                        alignment: center;
+                        copy-button := ToolButton {
+                            visible: !root.update-mode;
+                            width: root.update-mode ? 0px : self.preferred-width;
+                            icon: @image-url("icons/copy.svg");
+                            tooltip: "Copy";
+                            clicked => { root.copy(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        pin-button := ToolButton {
+                            visible: !root.update-mode;
+                            width: root.update-mode ? 0px : self.preferred-width;
+                            icon: @image-url("icons/pin.svg");
+                            tooltip: "Pin to screen";
+                            clicked => { root.pin(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        save-button := ToolButton {
+                            visible: !root.update-mode;
+                            width: root.update-mode ? 0px : self.preferred-width;
+                            icon: @image-url("icons/download.svg");
+                            tooltip: root.can-save ? "Save" : "Saved";
+                            enabled: root.can-save;
+                            clicked => { root.save(); }
+                        }
+                    }
                 }
             }
         }

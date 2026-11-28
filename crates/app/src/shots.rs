@@ -78,6 +78,12 @@ pub fn render_all(dir: &Path) -> anyhow::Result<()> {
         std::env::set_var("SNAPTERN_DATA_DIR", tmp.join("data"));
     }
     let app = App::new();
+    // SNAPTERN_SHOTS_THEME=dark (or light) renders every window in that appearance.
+    match std::env::var("SNAPTERN_SHOTS_THEME").as_deref() {
+        Ok("dark") => app.settings.borrow_mut().theme = snaptern_core::settings::Theme::Dark,
+        Ok("light") => app.settings.borrow_mut().theme = snaptern_core::settings::Theme::Light,
+        _ => {}
+    }
     let only = std::env::var("SNAPTERN_SHOTS_ONLY").ok();
     let mut count = 0;
     let mut shot = |name: &str, window: &slint::Window, w: u32, h: u32| {

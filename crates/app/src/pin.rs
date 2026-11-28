@@ -25,10 +25,17 @@ struct Pin {
 thread_local! {
     static PINS: RefCell<Vec<Rc<Pin>>> = const { RefCell::new(Vec::new()) };
     static NEXT_ID: Cell<u64> = const { Cell::new(1) };
+    static HINT_SHOWN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Pins `image` as a floating window near the top-left of the display under the cursor.
 pub fn pin_image(app: &Rc<App>, image: image::RgbaImage) {
+    pin_image_at(app, image, None);
+}
+
+/// Pins `image`; `at` is where its top-left corner goes (logical desktop coordinates),
+/// e.g. right over the area it was captured from.
+pub fn pin_image_at(app: &Rc<App>, image: image::RgbaImage, at: Option<(f32, f32)>) {
     let Ok(window) = with_flags(Flags::HUD, PinWindow::new) else {
         return;
     };
@@ -54,7 +61,11 @@ pub fn pin_image(app: &Rc<App>, image: image::RgbaImage) {
         label_timer: slint::Timer::default(),
     });
     apply_size(&pin);
-    if let Some(d) = display {
+    if let Some((x, y)) = at.filter(|_| fit >= 1.0) {
+        pin.window
+            .window()
+            .set_position(slint::LogicalPosition::new(x - MARGIN, y - MARGIN));
+    } else if let Some(d) = display {
         let offset = 24.0 * ((id % 6) as f32);
         pin.window
             .window()
@@ -69,6 +80,11 @@ pub fn pin_image(app: &Rc<App>, image: image::RgbaImage) {
         return;
     }
     PINS.with(|p| p.borrow_mut().push(pin));
+    if !HINT_SHOWN.with(|h| h.replace(true)) {
+        crate::toast::show_info(
+            "Drag to move · scroll to resize · Alt+scroll for opacity · right-click for more",
+        );
+    }
 }
 
 fn apply_size(pin: &Pin) {

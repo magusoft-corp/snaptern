@@ -36,6 +36,7 @@ mod logging;
 mod macos_open;
 mod notice;
 mod permission;
+mod pointer;
 mod scrolling;
 mod selection;
 mod shortcut_conflicts;
@@ -59,6 +60,17 @@ fn main() -> anyhow::Result<()> {
     }
     logging::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Release builds on Windows have no console: borrow the terminal that started us, so
+    // --help, --version and argument errors are visible there.
+    #[cfg(all(windows, not(debug_assertions)))]
+    if !args.is_empty() {
+        // SAFETY: plain Win32 call without pointers; fails harmlessly without a parent console.
+        unsafe {
+            windows_sys::Win32::System::Console::AttachConsole(
+                windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,
+            );
+        }
+    }
     let command = cli::parse(args.iter().cloned())?;
     if let cli::Command::Screenshots(dir) = &command {
         return shots::render_all(dir);

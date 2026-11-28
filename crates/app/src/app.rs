@@ -21,9 +21,12 @@ impl App {
     }
 
     pub fn save_settings(&self) {
-        if let Err(e) = self.settings.borrow().save() {
+        let settings = self.settings.borrow();
+        if let Err(e) = settings.save() {
             log::warn!("saving settings failed: {e}");
         }
+        // Shortcuts may have changed: the tray menu shows them.
+        crate::tray::sync_accelerators(&settings.hotkeys);
     }
 
     pub fn add_recent(self: &Rc<Self>, path: PathBuf) {
@@ -112,7 +115,7 @@ impl App {
         // The same shortcut may arrive twice (portal + a custom desktop keybinding).
         if matches!(
             command,
-            Command::Capture(..) | Command::Record | Command::Paste
+            Command::Capture(..) | Command::Record(_) | Command::Paste
         ) {
             thread_local! {
                 static LAST: std::cell::RefCell<Option<(Command, std::time::Instant)>> =
@@ -134,13 +137,37 @@ impl App {
             Command::Home if crate::welcome::needed(self) => crate::welcome::open(self),
             Command::Home => crate::home::open(self),
             Command::Capture(mode, delay) => crate::capture_flow::start(self, mode, delay),
-            Command::Record => crate::capture_flow::start_recording(self),
+            Command::Record(delay) => crate::capture_flow::start_recording(self, delay),
             Command::Paste => {
                 crate::capture_flow::open_clipboard(self);
             }
             Command::Open(paths) => self.open_paths(&paths),
             Command::Settings => crate::settings_window::open(self),
             Command::Background | Command::Screenshots(_) => {}
+        }
+    }
+
+    /// Quits Snaptern (tray "Quit", Cmd/Ctrl+Q in Home and Settings, Quit buttons).
+    /// Quits after every window with unsaved changes was saved or discarded (see
+    /// [`request_quit`]).
+    pub fn quit(self: &Rc<Self>) {
+        log::info!("quitting");
+        request_quit();
+    }
+
+    /// Quits and starts Snaptern again (macOS applies a new screen-capture permission only
+    /// to a fresh process). The new instance waits until this one is gone, so it doesn't
+    /// hand its launch to us over the single-instance socket.
+    pub fn relaunch(self: &Rc<Self>) {
+        match relaunch_command() {
+            Some(mut cmd) => match cmd.spawn() {
+                Ok(_) => self.quit(),
+                Err(e) => {
+                    log::warn!("relaunch failed: {e}");
+                    crate::toast::show_error("Couldn't reopen Snaptern — quit and open it again");
+                }
+            },
+            None => self.quit(),
         }
     }
 
@@ -191,6 +218,34 @@ pub fn request_quit() {
     }));
 }
 
+/// `sh -c` script that waits for this process to exit and then opens the app again: the
+/// `.app` bundle on macOS, the executable on Linux (`None` on Windows: just quit).
+fn relaunch_command() -> Option<std::process::Command> {
+    let exe = std::env::current_exe().ok()?;
+    let bundle = exe
+        .ancestors()
+        .find(|p| p.extension().is_some_and(|e| e == "app"))
+        .map(std::path::Path::to_path_buf);
+    if cfg!(windows) {
+        return None;
+    }
+    let open = match bundle {
+        Some(app) => format!("open -n {}", shell_quote(&app.to_string_lossy())),
+        None => format!("{} >/dev/null 2>&1 &", shell_quote(&exe.to_string_lossy())),
+    };
+    let script = format!(
+        "while kill -0 {pid} 2>/dev/null; do sleep 0.2; done; {open}",
+        pid = std::process::id()
+    );
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.arg("-c").arg(script);
+    Some(cmd)
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 fn is_video(path: &std::path::Path) -> bool {
     let ext = path
         .extension()
@@ -222,4 +277,16 @@ fn load_recent() -> Vec<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.exists())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shell_quoting() {
+        assert_eq!(
+            super::shell_quote("/A b/Snaptern.app"),
+            "'/A b/Snaptern.app'"
+        );
+        assert_eq!(super::shell_quote("it's"), "'it'\\''s'");
+    }
 }

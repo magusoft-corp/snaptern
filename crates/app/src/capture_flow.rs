@@ -5,7 +5,7 @@
 //! `start_recording`.
 
 use crate::app::App;
-use crate::cli::CaptureMode;
+use crate::cli::{CaptureMode, Command};
 use crate::overlay::Mode;
 use snaptern_capture::{CaptureError, DisplayInfo, RecordTarget};
 use snaptern_core::settings::{AfterCapture, ImageFormat, Settings};
@@ -14,26 +14,28 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-/// Starts a capture in `mode`, after `delay` seconds (0 = the delay from settings).
-pub fn start(app: &Rc<App>, mode: CaptureMode, delay: u32) {
+/// Starts a capture in `mode` after `delay` seconds; `None` uses the default delay from
+/// Settings, `Some(0)` captures right away.
+pub fn start(app: &Rc<App>, mode: CaptureMode, delay: Option<u32>) {
     if crate::overlay::is_open() || crate::countdown::is_running() {
         return;
     }
-    let delay = if delay > 0 {
-        delay
-    } else {
-        app.settings.borrow().delay_seconds
-    };
-    // The color picker and OCR are interactive; a countdown makes no sense there.
-    let delay = match mode {
-        CaptureMode::ColorPicker | CaptureMode::Ocr => 0,
-        _ => delay.min(10),
-    };
+    remember_request(Command::Capture(mode, Some(0)));
+    let delay = effective_delay(mode, delay, app.settings.borrow().delay_seconds);
     if delay == 0 {
         begin(app, mode);
     } else {
         let app = app.clone();
         crate::countdown::run(delay, move || begin(&app, mode));
+    }
+}
+
+/// Seconds to count down before capturing in `mode`.
+fn effective_delay(mode: CaptureMode, requested: Option<u32>, default: u32) -> u32 {
+    match mode {
+        // The color picker and OCR are interactive; a countdown makes no sense there.
+        CaptureMode::ColorPicker | CaptureMode::Ocr => 0,
+        _ => requested.unwrap_or(default).min(crate::cli::MAX_DELAY),
     }
 }
 
@@ -43,6 +45,11 @@ fn begin(app: &Rc<App>, mode: CaptureMode) {
         CaptureMode::Window => crate::overlay::open(app, Mode::Window),
         CaptureMode::Ocr => crate::overlay::open(app, Mode::Ocr),
         CaptureMode::ColorPicker => crate::overlay::open(app, Mode::Color),
+        // Wayland only offers one portal screenshot at a time (slow, may flash the
+        // screen), and our HUD can't be placed outside the captured area there.
+        CaptureMode::Scrolling if snaptern_capture::is_wayland() => crate::toast::show_info(
+            "Scrolling capture isn't available on Wayland yet — capture an area instead",
+        ),
         CaptureMode::Scrolling => crate::overlay::open(app, Mode::Scroll),
         CaptureMode::Screen => capture_screen(app),
         CaptureMode::RepeatArea => repeat_area(app),
@@ -73,8 +80,17 @@ pub fn open_clipboard(app: &Rc<App>) -> bool {
     }
 }
 
+/// Where to draw the pointer into a capture ("Include the mouse pointer"), if enabled.
+fn pointer_for_capture(app: &App) -> Option<(u32, snaptern_core::Point)> {
+    if !app.settings.borrow().show_cursor {
+        return None;
+    }
+    crate::pointer::locate(&snaptern_capture::displays().ok()?)
+}
+
 /// Full-screen capture of the display under the cursor.
 fn capture_screen(app: &Rc<App>) {
+    let pointer = pointer_for_capture(app);
     let id = display_under_cursor().map(|d| d.id);
     let result = match id {
         Some(id) => snaptern_capture::capture_display(id),
@@ -85,8 +101,14 @@ fn capture_screen(app: &Rc<App>) {
         }),
     };
     match result {
-        Ok(c) => {
+        Ok(mut c) => {
             let scale = c.image.width() as f32 / c.info.width.max(1) as f32;
+            if let Some((display, p)) = pointer
+                && display == c.info.id
+            {
+                let tip = snaptern_core::Point::new(p.x * scale, p.y * scale);
+                crate::pointer::draw(&mut c.image, tip, scale);
+            }
             after_capture(app, c.image, scale);
         }
         Err(e) => handle_error(app, e),
@@ -99,6 +121,7 @@ fn repeat_area(app: &Rc<App>) {
         crate::overlay::open(app, Mode::Area);
         return;
     };
+    let pointer = pointer_for_capture(app);
     let captures = match snaptern_capture::capture_all_displays() {
         Ok(c) => c,
         Err(e) => return handle_error(app, e),
@@ -111,10 +134,14 @@ fn repeat_area(app: &Rc<App>) {
         let scale = c.image.width() as f32 / i.width.max(1) as f32;
         let (px, py, pw, ph) =
             crate::selection::to_physical(local, scale, c.image.width(), c.image.height())?;
-        Some((
-            image::imageops::crop_imm(&c.image, px, py, pw, ph).to_image(),
-            scale,
-        ))
+        let mut img = image::imageops::crop_imm(&c.image, px, py, pw, ph).to_image();
+        if let Some((display, p)) = pointer
+            && display == i.id
+        {
+            let tip = snaptern_core::Point::new(p.x * scale - px as f32, p.y * scale - py as f32);
+            crate::pointer::draw(&mut img, tip, scale);
+        }
+        Some((img, scale))
     });
     match found {
         Some((img, scale)) => after_capture(app, img, scale),
@@ -140,8 +167,9 @@ pub fn capture_window_after_overlay(
             }
             Err(e) => {
                 log::warn!("window capture failed ({e}); using the frozen screen");
-                if let Some(img) = fallback {
-                    after_capture(&app, img, scale);
+                match fallback {
+                    Some(img) => after_capture(&app, img, scale),
+                    None => crate::toast::show_error("Couldn't capture that window"),
                 }
             }
         }
@@ -156,14 +184,19 @@ pub fn after_capture(app: &Rc<App>, image: image::RgbaImage, scale_factor: f32) 
     };
     let copy = auto_copy || action == AfterCapture::CopyOnly;
     let save = auto_save || action == AfterCapture::SaveOnly;
-    if copy && let Err(e) = crate::clipboard::copy_image(&image) {
-        log::warn!("copy failed: {e}");
-    }
+    let copied = copy
+        && match crate::clipboard::copy_image(&image) {
+            Ok(()) => true,
+            Err(e) => {
+                crate::toast::show_error(&format!("Couldn't copy the screenshot: {e}"));
+                false
+            }
+        };
     let saved = if save {
         match save_image(app, &image) {
             Ok(p) => Some(p),
             Err(e) => {
-                crate::toast::show_error(&format!("Saving failed: {e}"));
+                crate::toast::show_error(&save_failed(app, &e));
                 return;
             }
         }
@@ -172,7 +205,6 @@ pub fn after_capture(app: &Rc<App>, image: image::RgbaImage, scale_factor: f32) 
     };
     match action {
         AfterCapture::Notify => {
-            let copied = copy;
             crate::notice::capture_taken(app, image, scale_factor, copied, saved)
         }
         // Quick markup happens inside the overlay; captures that never showed the
@@ -181,19 +213,56 @@ pub fn after_capture(app: &Rc<App>, image: image::RgbaImage, scale_factor: f32) 
             crate::editor::open_capture(app, image, scale_factor, saved)
         }
         AfterCapture::CopyOnly | AfterCapture::SaveOnly => {
-            crate::toast::show(&confirmation(copy, saved.as_deref()))
+            // A failed copy already showed its error.
+            if let Some(text) = confirmation(copied, saved.as_deref()) {
+                crate::toast::show(&text);
+            }
         }
     }
 }
 
-fn confirmation(copied: bool, saved: Option<&Path>) -> String {
+/// "Copied and saved", "Saved x.png", "Copied to clipboard"; `None` when nothing was done.
+fn confirmation(copied: bool, saved: Option<&Path>) -> Option<String> {
     let name = saved
         .and_then(|p| p.file_name())
         .map(|n| n.to_string_lossy().into_owned());
     match (copied, name) {
-        (true, Some(_)) => "Copied and saved".into(),
-        (false, Some(n)) => format!("Saved {n}"),
-        _ => "Copied to clipboard".into(),
+        (true, Some(_)) => Some("Copied and saved".into()),
+        (false, Some(n)) => Some(format!("Saved {n}")),
+        (true, None) => Some("Copied to clipboard".into()),
+        (false, None) => None,
+    }
+}
+
+/// A saving error in plain words, naming the screenshots folder for the usual causes.
+pub fn save_failed(app: &App, error: &anyhow::Error) -> String {
+    let dir = crate::settings_window::display_path(&app.settings.borrow().save_dir);
+    let kind = error
+        .chain()
+        .find_map(|e| e.downcast_ref::<std::io::Error>())
+        .map(std::io::Error::kind);
+    save_failed_text(kind, &dir, error)
+}
+
+fn save_failed_text(
+    kind: Option<std::io::ErrorKind>,
+    dir: &str,
+    error: &dyn std::fmt::Display,
+) -> String {
+    use std::io::ErrorKind;
+    let fix = "Choose another folder in Settings › General.";
+    match kind {
+        Some(ErrorKind::PermissionDenied) => {
+            format!("Snaptern isn't allowed to save in {dir}. {fix}")
+        }
+        Some(ErrorKind::ReadOnlyFilesystem) => format!("{dir} is read-only. {fix}"),
+        Some(ErrorKind::StorageFull | ErrorKind::QuotaExceeded) => {
+            format!("There's no space left to save in {dir}.")
+        }
+        Some(ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            format!("Snaptern can't find the folder {dir}. {fix}")
+        }
+        _ => format!("Saving failed: {error}"),
     }
 }
 
@@ -203,20 +272,42 @@ pub fn copy_and_confirm(app: &Rc<App>, image: &image::RgbaImage) {
         crate::toast::show_error(&format!("Copy failed: {e}"));
         return;
     }
-    let saved = app
-        .settings
-        .borrow()
-        .auto_save
-        .then(|| save_image(app, image).ok())
-        .flatten();
-    crate::toast::show(&confirmation(true, saved.as_deref()));
+    let auto_save = app.settings.borrow().auto_save;
+    let saved = if auto_save {
+        match save_image(app, image) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                crate::toast::show_error(&format!(
+                    "Copied, but {}",
+                    lower_first(&save_failed(app, &e))
+                ));
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(text) = confirmation(true, saved.as_deref()) {
+        crate::toast::show(&text);
+    }
+}
+
+fn lower_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if !s.starts_with("Snaptern") => c.to_lowercase().chain(chars).collect(),
+        _ => s.to_string(),
+    }
 }
 
 /// HUD "Save" action.
 pub fn save_and_confirm(app: &Rc<App>, image: &image::RgbaImage) {
     match save_image(app, image) {
-        Ok(p) => crate::toast::show(&confirmation(false, Some(&p))),
-        Err(e) => crate::toast::show_error(&format!("Saving failed: {e}")),
+        Ok(p) => crate::toast::show(&format!(
+            "Saved {}",
+            p.file_name().unwrap_or_default().to_string_lossy()
+        )),
+        Err(e) => crate::toast::show_error(&save_failed(app, &e)),
     }
 }
 
@@ -227,7 +318,7 @@ pub fn recognize_and_copy(app: &Rc<App>, image: image::RgbaImage) {
         let result = snaptern_ml::recognize_text(&image)
             .map(|lines| (snaptern_ml::lines_to_text(&lines, join), lines.len()));
         let _ = slint::invoke_from_event_loop(move || match result {
-            Ok((text, _)) if text.trim().is_empty() => crate::toast::show("No text found"),
+            Ok((text, _)) if text.trim().is_empty() => crate::toast::show_info("No text found"),
             Ok((text, n)) => match crate::clipboard::copy_text(&text) {
                 Ok(()) => crate::toast::show(&format!(
                     "Copied {n} line{} of text",
@@ -235,19 +326,31 @@ pub fn recognize_and_copy(app: &Rc<App>, image: image::RgbaImage) {
                 )),
                 Err(e) => crate::toast::show_error(&format!("Copy failed: {e}")),
             },
-            Err(snaptern_ml::MlError::ModelMissing(_)) => {
-                crate::toast::show("Text recognition models aren't installed")
-            }
+            Err(snaptern_ml::MlError::ModelMissing(_)) => crate::toast::show_error(
+                "Text recognition models aren't installed — see Settings › Text Recognition & AI",
+            ),
             Err(e) => crate::toast::show_error(&format!("Text recognition failed: {e}")),
         });
     });
+}
+
+thread_local! {
+    /// The capture or recording the user asked for last: retried once access is granted.
+    static LAST_REQUEST: std::cell::RefCell<Option<Command>> = const { std::cell::RefCell::new(None) };
+}
+
+fn remember_request(command: Command) {
+    LAST_REQUEST.with(|r| *r.borrow_mut() = Some(command));
 }
 
 /// Explains capture errors: a permission explainer for denied access, a toast otherwise.
 pub fn handle_error(app: &Rc<App>, error: CaptureError) {
     log::warn!("capture failed: {error}");
     match error {
-        CaptureError::PermissionDenied => crate::permission::show(app, None),
+        CaptureError::PermissionDenied => {
+            let retry = LAST_REQUEST.with(|r| r.borrow().clone());
+            crate::permission::show(app, retry)
+        }
         CaptureError::Unsupported(what) => {
             crate::toast::show_error(&format!("Not supported here: {what}"))
         }
@@ -351,9 +454,18 @@ pub fn encode(
 
 // -------------------------------------------------------------- recording
 
-/// Starts the record flow: pick an area, window or screen in the overlay. When a
-/// recording is already running, this stops it (same hotkey / tray item toggles).
-pub fn start_recording(app: &Rc<App>) {
+/// Countdown before a recording when none was chosen.
+const RECORD_COUNTDOWN: u32 = 3;
+
+thread_local! {
+    /// Countdown chosen for the recording whose target is being picked in the overlay.
+    static RECORD_DELAY: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Starts the record flow: pick an area, window or screen in the overlay, then count down
+/// `delay` seconds (`None` = 3 s, `Some(0)` = start right away). When a recording is
+/// already running, this stops it (same hotkey / tray item toggles).
+pub fn start_recording(app: &Rc<App>, delay: Option<u32>) {
     if crate::recording::is_active() {
         crate::recording::stop(app);
         return;
@@ -361,13 +473,26 @@ pub fn start_recording(app: &Rc<App>) {
     if crate::overlay::is_open() || crate::countdown::is_running() {
         return;
     }
+    RECORD_DELAY.with(|d| d.set(delay));
+    remember_request(Command::Record(delay));
     crate::overlay::open(app, Mode::Record);
 }
 
-/// 3-2-1 countdown, then recording of `target`.
+/// Countdown (as chosen in `start_recording`), then recording of `target`.
 pub fn record(app: &Rc<App>, target: RecordTarget) {
     let app = app.clone();
-    crate::countdown::run(3, move || crate::recording::start(&app, target));
+    let delay = record_countdown(RECORD_DELAY.with(|d| d.take()));
+    if delay == 0 {
+        crate::recording::start(&app, target);
+    } else {
+        crate::countdown::run(delay, move || crate::recording::start(&app, target));
+    }
+}
+
+fn record_countdown(requested: Option<u32>) -> u32 {
+    requested
+        .unwrap_or(RECORD_COUNTDOWN)
+        .min(crate::cli::MAX_DELAY)
 }
 
 // -------------------------------------------------------- scrolling capture
@@ -424,8 +549,7 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     crate::toast::shots(shot);
     crate::scrolling::shots(shot);
     crate::permission::shots(shot);
-    crate::notice::shots(shot);
-    let _ = app;
+    crate::notice::shots(app, shot);
 }
 
 #[cfg(test)]
@@ -474,16 +598,54 @@ mod tests {
     }
 
     #[test]
+    fn delay_none_uses_settings_and_zero_means_now() {
+        assert_eq!(effective_delay(CaptureMode::Area, None, 5), 5);
+        assert_eq!(effective_delay(CaptureMode::Area, Some(0), 5), 0);
+        assert_eq!(effective_delay(CaptureMode::Screen, Some(3), 5), 3);
+        assert_eq!(effective_delay(CaptureMode::Window, Some(60), 0), 10);
+        assert_eq!(effective_delay(CaptureMode::Ocr, Some(5), 5), 0);
+        assert_eq!(effective_delay(CaptureMode::ColorPicker, None, 5), 0);
+        assert_eq!(record_countdown(None), 3);
+        assert_eq!(record_countdown(Some(0)), 0);
+        assert_eq!(record_countdown(Some(5)), 5);
+    }
+
+    #[test]
     fn confirmation_texts() {
-        assert_eq!(confirmation(true, None), "Copied to clipboard");
         assert_eq!(
-            confirmation(false, Some(Path::new("/a/b.png"))),
-            "Saved b.png"
+            confirmation(true, None).as_deref(),
+            Some("Copied to clipboard")
         );
         assert_eq!(
-            confirmation(true, Some(Path::new("/a/b.png"))),
-            "Copied and saved"
+            confirmation(false, Some(Path::new("/a/b.png"))).as_deref(),
+            Some("Saved b.png")
         );
+        assert_eq!(
+            confirmation(true, Some(Path::new("/a/b.png"))).as_deref(),
+            Some("Copied and saved")
+        );
+        assert_eq!(confirmation(false, None), None);
+    }
+
+    #[test]
+    fn saving_errors_in_plain_words() {
+        use std::io::ErrorKind;
+        let text = |k| save_failed_text(Some(k), "~/Pictures", &"os error");
+        assert!(
+            text(ErrorKind::PermissionDenied)
+                .starts_with("Snaptern isn't allowed to save in ~/Pictures")
+        );
+        assert!(text(ErrorKind::StorageFull).contains("no space left"));
+        assert!(text(ErrorKind::NotFound).contains("can't find the folder ~/Pictures"));
+        assert_eq!(text(ErrorKind::Other), "Saving failed: os error");
+        let err = anyhow::Error::from(std::io::Error::from(ErrorKind::PermissionDenied));
+        let kind = err
+            .chain()
+            .find_map(|e| e.downcast_ref::<std::io::Error>())
+            .map(std::io::Error::kind);
+        assert_eq!(kind, Some(ErrorKind::PermissionDenied));
+        assert_eq!(lower_first("There's x"), "there's x");
+        assert_eq!(lower_first("Snaptern isn't"), "Snaptern isn't");
     }
 
     fn tempfile_dir() -> PathBuf {

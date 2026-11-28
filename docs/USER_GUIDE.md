@@ -14,17 +14,18 @@ Snaptern takes screenshots and screen recordings, lets you mark them up, read te
 | **Alt+Shift+2** | Copy text from an area (OCR). |
 | **Alt+Shift+C** | Pick a color from the screen. |
 
-Every screenshot is copied to the clipboard and announced with a notification: click it to open the editor, or choose **Save**.
-Screenshots are saved to `Pictures/Screenshots` and recordings to `Videos/Screencasts` (Windows: `Videos/Screen Recordings`, macOS: Desktop).
-On first launch Snaptern asks for screen-capture permission and turns on **Open at login**.
+Every screenshot is copied to the clipboard and announced: click the notice to edit it, or use **Copy**, **Pin** or **Save** (unsaved ones stay in **Recent** for a day).
+Saved screenshots go to `Pictures/Screenshots` and recordings to `Videos/Screencasts` (Windows: `Videos/Screen Recordings`, macOS: Desktop).
+First launch asks for capture access and turns on **Open at login**.
 
 You can also start captures from the menu-bar (tray) icon, the Home window, or the command line: `snaptern area`, `snaptern screen --delay 5`, `snaptern record`.
 On GNOME and KDE (Wayland) the desktop asks once to allow screenshots and to confirm the shortcuts: confirm while Snaptern is in front.
 If shortcuts don't work there, use **Set Up Shortcuts** or **Open System Settings** in **Settings › Shortcuts**.
 The Home window shows an image you copied elsewhere: click **Edit** or press **Ctrl+V** (⌘V) to mark it up, or run `snaptern paste`.
+Quit from the tray or with **Ctrl+Q** (⌘Q).
 
-While selecting, a magnifier shows the pixels under the cursor and the selection size. With **Quick markup** chosen in Settings, a toolbar then lets you draw quick marks and **Copy** (Enter), **Save**, **Edit**, **Pin**, **Copy text** or **Record** that area.
-**Scrolling capture** (Home or tray) captures a long page while you scroll it.
+While selecting, a magnifier shows the pixels under the cursor and the selection size. With **Quick markup** chosen in Settings, a toolbar then lets you draw quick marks (Cmd+Z undoes) and **Copy** (Enter), **Save**, **Edit**, **Pin**, **Copy text** or **Record** that area.
+**Scrolling capture** (Home or tray, not on Wayland) captures a long page while you scroll it.
 
 ## Edit an image
 

@@ -70,8 +70,10 @@ fn shortcut_rows(
         (h.capture_area, "Capture an area", 0),
         (h.capture_screen, "Capture the screen", 1),
         (h.capture_window, "Capture a window", 2),
+        (h.repeat_area, "Capture the last area again", 3),
         (h.record_screen, "Record the screen", 4),
         (h.ocr_area, "Copy text from the screen", 5),
+        (h.color_picker, "Pick a color", 6),
     ]
     .into_iter()
     .filter(|(keys, _, _)| !keys.is_empty())
@@ -87,6 +89,16 @@ fn shortcut_rows(
             .into(),
     })
     .collect()
+}
+
+fn login_detail() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Start Snaptern quietly in the menu bar so the shortcuts always work."
+    } else if cfg!(windows) {
+        "Start Snaptern quietly in the system tray so the shortcuts always work."
+    } else {
+        "Start Snaptern quietly in the background so the shortcuts always work."
+    }
 }
 
 fn shortcuts_detail() -> &'static str {
@@ -113,6 +125,8 @@ pub fn open(app: &Rc<App>) {
         let conflicts = crate::shortcut_conflicts::check(app);
         w.set_shortcuts(ModelRc::new(VecModel::from(shortcut_rows(app, &conflicts))));
         w.set_shortcuts_detail(shortcuts_detail().into());
+        w.set_login_detail(login_detail().into());
+        w.set_can_open_settings(cfg!(target_os = "macos"));
 
         let weak = w.as_weak();
         w.on_request_screen(move || {
@@ -120,6 +134,14 @@ pub fn open(app: &Rc<App>) {
             request_screen(&w);
         });
         w.on_open_settings(crate::permission::open_settings);
+        let app4 = app.clone();
+        let weak = w.as_weak();
+        w.on_relaunch(move || {
+            if let Some(w) = weak.upgrade() {
+                finish(&app4, w.get_launch_at_login());
+            }
+            app4.relaunch();
+        });
         let weak = w.as_weak();
         let app2 = app.clone();
         w.on_done(move || {
@@ -211,14 +233,24 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
         w.set_screen_detail("macOS asks you once to let Snaptern capture the screen.".into());
         w.set_shortcuts(ModelRc::new(VecModel::from(shortcut_rows(app, &[]))));
         w.set_shortcuts_detail(shortcuts_detail().into());
-        shot("welcome", w.window(), 540, 560);
+        w.set_login_detail(login_detail().into());
+        shot("welcome", w.window(), 540, 600);
         set_state(&w, ALLOWED);
-        shot("welcome-allowed", w.window(), 540, 560);
+        shot("welcome-allowed", w.window(), 540, 600);
+        // macOS after asking: the grant needs a restart.
+        w.set_screen_state(PENDING);
+        w.set_can_open_settings(true);
+        w.set_screen_detail(
+            "Turn on Snaptern in System Settings › Privacy & Security › Screen & System Audio Recording."
+                .into(),
+        );
+        w.set_needs_restart(true);
+        shot("welcome-restart", w.window(), 540, 600);
         let mut conflicts = vec![None; 7];
         conflicts[0] = Some(crate::shortcut_conflicts::Conflict::demo(
             "GNOME (Take a screenshot interactively)",
         ));
         w.set_shortcuts(ModelRc::new(VecModel::from(shortcut_rows(app, &conflicts))));
-        shot("welcome-shortcut-conflict", w.window(), 540, 560);
+        shot("welcome-shortcut-conflict", w.window(), 540, 600);
     }
 }

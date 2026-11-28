@@ -19,7 +19,15 @@ const INTERVAL: Duration = Duration::from_millis(120);
 /// is avoided by also capping the stitched height in the capture crate).
 const MAX_FRAMES: usize = 120;
 
-type Outcome = Result<Option<image::RgbaImage>, String>;
+enum Stitched {
+    Cancelled,
+    /// No frames, or frames that don't line up.
+    Nothing,
+    /// The stitched image; `true` when the frame limit ended the capture.
+    Image(image::RgbaImage, bool),
+}
+
+type Outcome = Result<Stitched, String>;
 
 struct Session {
     app: Rc<App>,
@@ -41,7 +49,9 @@ pub fn start(app: &Rc<App>, display: DisplayInfo, rect: Rect, scale: f32) {
     if SESSION.with(|s| s.borrow().is_some()) {
         return;
     }
-    let Ok(hud) = with_flags(Flags::HUD, ScrollingHud::new) else {
+    // Inactive: Space, Page Down and the arrow keys must keep reaching the page that is
+    // being scrolled. Done and Cancel stay clickable.
+    let Ok(hud) = with_flags(Flags::TOAST, ScrollingHud::new) else {
         return;
     };
     // Below the area when there is room, else above it, else at the bottom of the screen.
@@ -61,7 +71,7 @@ pub fn start(app: &Rc<App>, display: DisplayInfo, rect: Rect, scale: f32) {
     ));
     hud.on_done(|| finish(false));
     hud.on_cancel(|| finish(true));
-    if let Err(e) = with_flags(Flags::HUD, || hud.show()) {
+    if let Err(e) = with_flags(Flags::TOAST, || hud.show()) {
         log::warn!("scrolling HUD: {e}");
     }
 
@@ -132,10 +142,14 @@ fn capture_loop(
         }
         std::thread::sleep(INTERVAL);
     }
-    if cancelled.load(Ordering::Relaxed) || frames.is_empty() {
-        return Ok(None);
+    if cancelled.load(Ordering::Relaxed) {
+        return Ok(Stitched::Cancelled);
     }
-    Ok(snaptern_capture::stitch_vertical(&frames))
+    let truncated = frames.len() >= MAX_FRAMES;
+    Ok(match snaptern_capture::stitch_vertical(&frames) {
+        Some(img) => Stitched::Image(img, truncated),
+        None => Stitched::Nothing,
+    })
 }
 
 /// Cheap change detection on a sparse pixel grid.
@@ -190,11 +204,21 @@ fn complete() {
             w.join()
                 .unwrap_or_else(|_| Err("capture thread panicked".into()))
         })
-        .unwrap_or(Ok(None));
+        .unwrap_or(Ok(Stitched::Nothing));
     match outcome {
-        Ok(Some(img)) => crate::capture_flow::after_capture(&session.app, img, session.scale),
-        Ok(None) => {}
-        Err(e) => crate::toast::show(&format!("Scrolling capture failed: {e}")),
+        Ok(Stitched::Image(img, truncated)) => {
+            crate::capture_flow::after_capture(&session.app, img, session.scale);
+            if truncated {
+                crate::toast::show_info(&format!(
+                    "Scrolling capture stopped at its limit of {MAX_FRAMES} frames"
+                ));
+            }
+        }
+        Ok(Stitched::Cancelled) => {}
+        Ok(Stitched::Nothing) => {
+            crate::toast::show_error("Nothing to stitch — scroll the area slowly while capturing")
+        }
+        Err(e) => crate::toast::show_error(&format!("Scrolling capture failed: {e}")),
     }
 }
 

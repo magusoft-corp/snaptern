@@ -42,7 +42,10 @@ pub fn start(app: &Rc<App>, target: RecordTarget) {
     if let Some(dir) = output.parent()
         && let Err(e) = std::fs::create_dir_all(dir)
     {
-        crate::toast::show(&format!("Can't create {}: {e}", dir.display()));
+        crate::toast::show_error(&format!(
+            "Can't create the recordings folder {}: {e}",
+            crate::settings_window::display_path(dir)
+        ));
         return;
     }
     let config = RecordConfig {
@@ -184,7 +187,7 @@ pub fn stop(app: &Rc<App>) {
             app.add_recent(path.clone());
             crate::video::open(app, &path);
         }
-        Err(e) => crate::toast::show(&format!("Recording failed: {e}")),
+        Err(e) => crate::toast::show_error(&format!("Recording failed: {e}")),
     }
 }
 
@@ -194,7 +197,7 @@ pub fn discard() {
     match recorder.stop() {
         Ok(path) => {
             let _ = std::fs::remove_file(&path);
-            crate::toast::show("Recording discarded");
+            crate::toast::show_info("Recording discarded");
         }
         Err(e) => log::warn!("discarding recording: {e}"),
     }
