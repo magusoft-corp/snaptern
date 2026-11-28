@@ -2,6 +2,7 @@
 
 use crate::PermissionWindow;
 use crate::app::App;
+use crate::cli::{CaptureMode, Command};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -9,8 +10,7 @@ use std::rc::Rc;
 thread_local! {
     static WINDOW: RefCell<Option<PermissionWindow>> = const { RefCell::new(None) };
     /// What to capture once access was granted.
-    static RETRY: RefCell<Option<(Rc<App>, Option<crate::cli::CaptureMode>)>> =
-        const { RefCell::new(None) };
+    static RETRY: RefCell<Option<(Rc<App>, Option<Command>)>> = const { RefCell::new(None) };
 }
 
 /// Wayland: takes one screenshot while this window is in front, so the desktop can show
@@ -34,11 +34,10 @@ fn request_while_in_front(w: &PermissionWindow) {
             }
             let _ = w.hide();
             crate::toast::show("Screenshots allowed");
-            if let Some((app, mode)) = RETRY.with(|r| r.borrow_mut().take()) {
-                let mode = mode.unwrap_or(crate::cli::CaptureMode::Area);
+            if let Some((app, retry)) = RETRY.with(|r| r.borrow_mut().take()) {
                 // Give the window time to disappear before the screen is frozen.
                 slint::Timer::single_shot(std::time::Duration::from_millis(250), move || {
-                    crate::capture_flow::start(&app, mode, Some(0));
+                    run(&app, retry)
                 });
             }
         });
@@ -94,10 +93,17 @@ fn fill(w: &PermissionWindow) {
     w.set_steps(ModelRc::new(VecModel::from(steps)));
     w.set_primary_text(t.primary.into());
     w.set_can_open_settings(t.can_open);
+    w.set_can_relaunch(cfg!(target_os = "macos"));
 }
 
-/// Opens the explainer. `retry` runs when the user chooses Try Again.
-pub fn show(app: &Rc<App>, retry: Option<crate::cli::CaptureMode>) {
+/// Runs the capture that failed (an area capture when unknown).
+fn run(app: &Rc<App>, retry: Option<Command>) {
+    app.dispatch(retry.unwrap_or(Command::Capture(CaptureMode::Area, Some(0))));
+}
+
+/// Opens the explainer. `retry` (the capture that failed) runs when the user chooses Try
+/// Again or once access was granted.
+pub fn show(app: &Rc<App>, retry: Option<Command>) {
     WINDOW.with(|cell| {
         if cell.borrow().is_none() {
             let Ok(w) = PermissionWindow::new() else {
@@ -114,6 +120,11 @@ pub fn show(app: &Rc<App>, retry: Option<crate::cli::CaptureMode>) {
                     open_settings();
                 }
             });
+            w.on_relaunch(move || {
+                if let Some((app, _)) = RETRY.with(|r| r.borrow().clone()) {
+                    app.relaunch();
+                }
+            });
             let weak = w.as_weak();
             w.on_dismiss(move || {
                 if let Some(w) = weak.upgrade() {
@@ -124,15 +135,18 @@ pub fn show(app: &Rc<App>, retry: Option<crate::cli::CaptureMode>) {
         }
         let borrow = cell.borrow();
         let Some(w) = borrow.as_ref() else { return };
-        RETRY.with(|r| *r.borrow_mut() = Some((app.clone(), retry)));
+        RETRY.with(|r| *r.borrow_mut() = Some((app.clone(), retry.clone())));
         let app = app.clone();
         let weak = w.as_weak();
         w.on_retry(move || {
             if let Some(w) = weak.upgrade() {
                 let _ = w.hide();
             }
-            let mode = retry.unwrap_or(crate::cli::CaptureMode::Area);
-            crate::capture_flow::start(&app, mode, Some(0));
+            let app = app.clone();
+            let retry = retry.clone();
+            slint::Timer::single_shot(std::time::Duration::from_millis(250), move || {
+                run(&app, retry)
+            });
         });
         fill(w);
         let _ = w.show();
@@ -169,6 +183,7 @@ pub fn shots(shot: crate::shots::Shot) {
         .map(|s| (*s).into())
         .collect();
         w.set_steps(ModelRc::new(VecModel::from(steps)));
+        w.set_can_relaunch(true);
         shot("permission", w.window(), 480, 330);
     }
 }

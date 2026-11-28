@@ -128,10 +128,7 @@ fn handle(id: &str) {
         // The home window has the file picker.
         "open" | "home" => Command::Home,
         "settings" => Command::Settings,
-        "quit" => {
-            let _ = slint::quit_event_loop();
-            return;
-        }
+        "quit" => return app.quit(),
         _ => return,
     };
     app.dispatch(cmd);

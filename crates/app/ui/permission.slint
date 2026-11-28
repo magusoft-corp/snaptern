@@ -3,7 +3,7 @@
 import { Theme, PillButton } from "theme.slint";
 
 export component PermissionWindow inherits Window {
-    title: "Screen Recording Permission";
+    title: "Screen Capture Permission";
     background: Theme.window-bg;
     default-font-family: Theme.font-family;
     preferred-width: 460px;
@@ -14,7 +14,10 @@ export component PermissionWindow inherits Window {
     in property <[string]> steps;
     in property <string> primary-text: "Open System Settings";
     in property <bool> can-open-settings: true;
+    // macOS: a new permission only applies after a restart.
+    in property <bool> can-relaunch: false;
     callback open-settings();
+    callback relaunch();
     callback retry();
     callback dismiss();
 
@@ -103,10 +106,16 @@ export component PermissionWindow inherits Window {
                     root.dismiss();
                 }
             }
-            PillButton {
+            if !can-relaunch: PillButton {
                 text: "Try Again";
                 clicked => {
                     root.retry();
+                }
+            }
+            if can-relaunch: PillButton {
+                text: "Quit & Reopen";
+                clicked => {
+                    root.relaunch();
                 }
             }
             if can-open-settings: PillButton {

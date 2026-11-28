@@ -142,6 +142,28 @@ impl App {
         }
     }
 
+    /// Quits Snaptern (tray "Quit", Cmd/Ctrl+Q in Home and Settings, Quit buttons).
+    pub fn quit(self: &Rc<Self>) {
+        log::info!("quitting");
+        let _ = slint::quit_event_loop();
+    }
+
+    /// Quits and starts Snaptern again (macOS applies a new screen-capture permission only
+    /// to a fresh process). The new instance waits until this one is gone, so it doesn't
+    /// hand its launch to us over the single-instance socket.
+    pub fn relaunch(self: &Rc<Self>) {
+        match relaunch_command() {
+            Some(mut cmd) => match cmd.spawn() {
+                Ok(_) => self.quit(),
+                Err(e) => {
+                    log::warn!("relaunch failed: {e}");
+                    crate::toast::show_error("Couldn't reopen Snaptern — quit and open it again");
+                }
+            },
+            None => self.quit(),
+        }
+    }
+
     /// Opens an image, `.snaptern` project or video in the matching editor. A single
     /// image opens in viewer mode with the other images of its folder (← → to browse).
     pub fn open_path(self: &Rc<Self>, path: &std::path::Path) {
@@ -169,6 +191,34 @@ impl App {
             _ => crate::editor::open_files(self, images),
         }
     }
+}
+
+/// `sh -c` script that waits for this process to exit and then opens the app again: the
+/// `.app` bundle on macOS, the executable on Linux (`None` on Windows: just quit).
+fn relaunch_command() -> Option<std::process::Command> {
+    let exe = std::env::current_exe().ok()?;
+    let bundle = exe
+        .ancestors()
+        .find(|p| p.extension().is_some_and(|e| e == "app"))
+        .map(std::path::Path::to_path_buf);
+    if cfg!(windows) {
+        return None;
+    }
+    let open = match bundle {
+        Some(app) => format!("open -n {}", shell_quote(&app.to_string_lossy())),
+        None => format!("{} >/dev/null 2>&1 &", shell_quote(&exe.to_string_lossy())),
+    };
+    let script = format!(
+        "while kill -0 {pid} 2>/dev/null; do sleep 0.2; done; {open}",
+        pid = std::process::id()
+    );
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.arg("-c").arg(script);
+    Some(cmd)
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 fn is_video(path: &std::path::Path) -> bool {
@@ -202,4 +252,16 @@ fn load_recent() -> Vec<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.exists())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shell_quoting() {
+        assert_eq!(
+            super::shell_quote("/A b/Snaptern.app"),
+            "'/A b/Snaptern.app'"
+        );
+        assert_eq!(super::shell_quote("it's"), "'it'\\''s'");
+    }
 }

@@ -77,7 +77,7 @@ pub fn open(app: &Rc<App>, mode: Mode) {
     let captures = match snaptern_capture::capture_all_displays() {
         Ok(c) if !c.is_empty() => c,
         Ok(_) => {
-            crate::toast::show("No display found");
+            crate::toast::show_error("No display found");
             return;
         }
         Err(e) => {
@@ -206,7 +206,7 @@ impl Session {
         let windows_available = !windows.is_empty();
         let mode = if mode == Mode::Window && !windows_available {
             if show {
-                crate::toast::show("Window capture isn't available here — select an area");
+                crate::toast::show_info("Window capture isn't available here — select an area");
             }
             Mode::Area
         } else {

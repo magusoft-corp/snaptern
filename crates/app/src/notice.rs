@@ -49,6 +49,74 @@ fn captures_dir() -> PathBuf {
     snaptern_core::settings::cache_dir().join("captures")
 }
 
+fn thumb_path(cached: &Path) -> PathBuf {
+    cached.with_extension("thumb.png")
+}
+
+/// Captures from the last day that were never saved (kept in the cache folder), newest
+/// first. Home lists them in Recent with a "Not saved" badge.
+pub fn unsaved_captures() -> Vec<PathBuf> {
+    unsaved_in(&captures_dir())
+}
+
+fn unsaved_in(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            let name = path.file_name()?.to_str()?;
+            if !name.ends_with(".png") || name.ends_with(".thumb.png") {
+                return None;
+            }
+            let modified = e.metadata().and_then(|m| m.modified()).ok()?;
+            let fresh = modified.elapsed().map_or(true, |age| age <= CACHE_MAX_AGE);
+            fresh.then_some((modified, path))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.into_iter().map(|(_, p)| p).collect()
+}
+
+/// Whether `path` is an unsaved capture in the cache folder.
+pub fn is_unsaved_capture(path: &Path) -> bool {
+    path.parent() == Some(captures_dir().as_path())
+}
+
+/// Removes an unsaved capture from the cache folder.
+pub fn forget_capture(cached: &Path) {
+    let _ = std::fs::remove_file(cached);
+    let _ = std::fs::remove_file(thumb_path(cached));
+}
+
+/// Saves an unsaved capture with the usual name and folder; it then leaves the cache.
+pub fn save_cached(app: &Rc<App>, cached: &Path) -> anyhow::Result<PathBuf> {
+    let image = image::open(cached)?.to_rgba8();
+    let path = crate::capture_flow::save_image(app, &image)?;
+    mark_saved(cached, &path);
+    Ok(path)
+}
+
+/// Records that the capture cached at `cached` was saved as `path`.
+fn mark_saved(cached: &Path, path: &Path) {
+    STATE.with(|s| {
+        if let Some(p) = s
+            .borrow_mut()
+            .pending
+            .iter_mut()
+            .find(|p| p.cached == cached)
+        {
+            p.saved = Some(path.to_path_buf());
+        }
+    });
+    forget_capture(cached);
+    if let Some(app) = STATE.with(|s| s.borrow().app.upgrade()) {
+        crate::home::refresh(&app);
+    }
+}
+
 /// Removes cached captures older than a day (call once at startup, off the UI thread).
 pub fn cleanup_cache() {
     let Ok(entries) = std::fs::read_dir(captures_dir()) else {
@@ -107,7 +175,7 @@ pub fn capture_taken(
         };
         std::thread::spawn(move || {
             let _ = std::fs::create_dir_all(captures_dir());
-            let thumb_path = cached.with_extension("thumb.png");
+            let thumb_path = thumb_path(&cached);
             let have_thumb = thumb.save(&thumb_path).is_ok();
             #[cfg(target_os = "linux")]
             let shown = linux::notify(
@@ -125,10 +193,18 @@ pub fn capture_taken(
             if !shown {
                 let _ = slint::invoke_from_event_loop(move || show_card(id));
             }
-            if let Some(full) = full
-                && let Err(e) = full.save(&cached)
-            {
-                log::warn!("caching the capture failed: {e}");
+            if let Some(full) = full {
+                match full.save(&cached) {
+                    // Home lists it under Recent as "Not saved".
+                    Ok(()) => {
+                        let _ = slint::invoke_from_event_loop(|| {
+                            if let Some(app) = STATE.with(|s| s.borrow().app.upgrade()) {
+                                crate::home::refresh(&app);
+                            }
+                        });
+                    }
+                    Err(e) => log::warn!("caching the capture failed: {e}"),
+                }
             }
         });
     }
@@ -191,13 +267,21 @@ fn show_card(id: u32) {
             hide_card();
             activate(id, "save");
         });
+        w.on_copy(move || {
+            hide_card();
+            activate(id, "copy");
+        });
+        w.on_pin(move || {
+            hide_card();
+            activate(id, "pin");
+        });
         w.on_dismiss(hide_card);
         w.set_shown(true);
         if let Err(e) = with_flags(Flags::TOAST, || w.show()) {
             log::warn!("capture notice: {e}");
             return;
         }
-        if let Some(d) = crate::capture_flow::primary_display() {
+        if let Some(d) = crate::capture_flow::display_under_cursor() {
             let win = w.window();
             let size = win.size().to_logical(win.scale_factor());
             let (x, y) = (
@@ -232,7 +316,7 @@ fn hide_card() {
 }
 
 /// Handles a click on notification `id`: `"default"`/`"edit"` opens the editor, `"save"`
-/// saves the capture.
+/// saves the capture, `"copy"` copies it and `"pin"` pins it to the screen.
 fn activate(id: u32, action: &str) {
     log::info!("notification {id} activated: {action}");
     let found = STATE.with(|s| {
@@ -247,8 +331,9 @@ fn activate(id: u32, action: &str) {
             p.cached.clone(),
         ))
     });
+    let gone = || crate::toast::show_error("That screenshot is no longer available");
     let Some((app, image, scale, saved, cached)) = found else {
-        crate::toast::show("That screenshot is no longer available");
+        gone();
         return;
     };
     let image = || {
@@ -262,22 +347,29 @@ fn activate(id: u32, action: &str) {
         "save" => match image() {
             Some(img) => match crate::capture_flow::save_image(&app, &img) {
                 Ok(path) => {
-                    STATE.with(|s| {
-                        if let Some(p) = s.borrow_mut().pending.iter_mut().find(|p| p.id == id) {
-                            p.saved = Some(path.clone());
-                        }
-                    });
+                    mark_saved(&cached, &path);
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     crate::toast::show(&format!("Saved {name}"));
                 }
-                Err(e) => crate::toast::show_error(&format!("Saving failed: {e}")),
+                Err(e) => crate::toast::show_error(&crate::capture_flow::save_failed(&app, &e)),
             },
-            None => crate::toast::show("That screenshot is no longer available"),
+            None => gone(),
+        },
+        "copy" => match image() {
+            Some(img) => match crate::clipboard::copy_image(&img) {
+                Ok(()) => crate::toast::show("Copied to clipboard"),
+                Err(e) => crate::toast::show_error(&format!("Couldn't copy the screenshot: {e}")),
+            },
+            None => gone(),
+        },
+        "pin" => match image() {
+            Some(img) => crate::pin::pin_image(&app, img),
+            None => gone(),
         },
         _ => match (&saved, image()) {
             (Some(path), _) if path.is_file() => crate::editor::open_file(&app, path),
             (_, Some(img)) => crate::editor::open_image(&app, img, scale),
-            _ => crate::toast::show("That screenshot is no longer available"),
+            _ => gone(),
         },
     }
 }
@@ -422,5 +514,29 @@ mod linux {
                 false
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_unsaved_captures_newest_first_without_thumbnails() {
+        let dir = tempfile::tempdir().unwrap();
+        let older = dir.path().join("20261128-090000-1-1.png");
+        let newer = dir.path().join("20261128-100000-1-2.png");
+        std::fs::write(&older, b"x").unwrap();
+        std::fs::write(dir.path().join("20261128-090000-1-1.thumb.png"), b"x").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
+        let earlier = std::time::SystemTime::now() - Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&older)
+            .unwrap()
+            .set_modified(earlier)
+            .unwrap();
+        std::fs::write(&newer, b"x").unwrap();
+        assert_eq!(unsaved_in(dir.path()), vec![newer, older]);
     }
 }

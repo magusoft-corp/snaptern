@@ -5,7 +5,7 @@
 //! `start_recording`.
 
 use crate::app::App;
-use crate::cli::CaptureMode;
+use crate::cli::{CaptureMode, Command};
 use crate::overlay::Mode;
 use snaptern_capture::{CaptureError, DisplayInfo, RecordTarget};
 use snaptern_core::settings::{AfterCapture, ImageFormat, Settings};
@@ -20,6 +20,7 @@ pub fn start(app: &Rc<App>, mode: CaptureMode, delay: Option<u32>) {
     if crate::overlay::is_open() || crate::countdown::is_running() {
         return;
     }
+    remember_request(Command::Capture(mode, Some(0)));
     let delay = effective_delay(mode, delay, app.settings.borrow().delay_seconds);
     if delay == 0 {
         begin(app, mode);
@@ -44,6 +45,11 @@ fn begin(app: &Rc<App>, mode: CaptureMode) {
         CaptureMode::Window => crate::overlay::open(app, Mode::Window),
         CaptureMode::Ocr => crate::overlay::open(app, Mode::Ocr),
         CaptureMode::ColorPicker => crate::overlay::open(app, Mode::Color),
+        // Wayland only offers one portal screenshot at a time (slow, may flash the
+        // screen), and our HUD can't be placed outside the captured area there.
+        CaptureMode::Scrolling if snaptern_capture::is_wayland() => crate::toast::show_info(
+            "Scrolling capture isn't available on Wayland yet — capture an area instead",
+        ),
         CaptureMode::Scrolling => crate::overlay::open(app, Mode::Scroll),
         CaptureMode::Screen => capture_screen(app),
         CaptureMode::RepeatArea => repeat_area(app),
@@ -141,8 +147,9 @@ pub fn capture_window_after_overlay(
             }
             Err(e) => {
                 log::warn!("window capture failed ({e}); using the frozen screen");
-                if let Some(img) = fallback {
-                    after_capture(&app, img, scale);
+                match fallback {
+                    Some(img) => after_capture(&app, img, scale),
+                    None => crate::toast::show_error("Couldn't capture that window"),
                 }
             }
         }
@@ -157,14 +164,19 @@ pub fn after_capture(app: &Rc<App>, image: image::RgbaImage, scale_factor: f32) 
     };
     let copy = auto_copy || action == AfterCapture::CopyOnly;
     let save = auto_save || action == AfterCapture::SaveOnly;
-    if copy && let Err(e) = crate::clipboard::copy_image(&image) {
-        log::warn!("copy failed: {e}");
-    }
+    let copied = copy
+        && match crate::clipboard::copy_image(&image) {
+            Ok(()) => true,
+            Err(e) => {
+                crate::toast::show_error(&format!("Couldn't copy the screenshot: {e}"));
+                false
+            }
+        };
     let saved = if save {
         match save_image(app, &image) {
             Ok(p) => Some(p),
             Err(e) => {
-                crate::toast::show_error(&format!("Saving failed: {e}"));
+                crate::toast::show_error(&save_failed(app, &e));
                 return;
             }
         }
@@ -173,7 +185,6 @@ pub fn after_capture(app: &Rc<App>, image: image::RgbaImage, scale_factor: f32) 
     };
     match action {
         AfterCapture::Notify => {
-            let copied = copy;
             crate::notice::capture_taken(app, image, scale_factor, copied, saved)
         }
         // Quick markup happens inside the overlay; captures that never showed the
@@ -182,19 +193,56 @@ pub fn after_capture(app: &Rc<App>, image: image::RgbaImage, scale_factor: f32) 
             crate::editor::open_image(app, image, scale_factor)
         }
         AfterCapture::CopyOnly | AfterCapture::SaveOnly => {
-            crate::toast::show(&confirmation(copy, saved.as_deref()))
+            // A failed copy already showed its error.
+            if let Some(text) = confirmation(copied, saved.as_deref()) {
+                crate::toast::show(&text);
+            }
         }
     }
 }
 
-fn confirmation(copied: bool, saved: Option<&Path>) -> String {
+/// "Copied and saved", "Saved x.png", "Copied to clipboard"; `None` when nothing was done.
+fn confirmation(copied: bool, saved: Option<&Path>) -> Option<String> {
     let name = saved
         .and_then(|p| p.file_name())
         .map(|n| n.to_string_lossy().into_owned());
     match (copied, name) {
-        (true, Some(_)) => "Copied and saved".into(),
-        (false, Some(n)) => format!("Saved {n}"),
-        _ => "Copied to clipboard".into(),
+        (true, Some(_)) => Some("Copied and saved".into()),
+        (false, Some(n)) => Some(format!("Saved {n}")),
+        (true, None) => Some("Copied to clipboard".into()),
+        (false, None) => None,
+    }
+}
+
+/// A saving error in plain words, naming the screenshots folder for the usual causes.
+pub fn save_failed(app: &App, error: &anyhow::Error) -> String {
+    let dir = crate::settings_window::display_path(&app.settings.borrow().save_dir);
+    let kind = error
+        .chain()
+        .find_map(|e| e.downcast_ref::<std::io::Error>())
+        .map(std::io::Error::kind);
+    save_failed_text(kind, &dir, error)
+}
+
+fn save_failed_text(
+    kind: Option<std::io::ErrorKind>,
+    dir: &str,
+    error: &dyn std::fmt::Display,
+) -> String {
+    use std::io::ErrorKind;
+    let fix = "Choose another folder in Settings › General.";
+    match kind {
+        Some(ErrorKind::PermissionDenied) => {
+            format!("Snaptern isn't allowed to save in {dir}. {fix}")
+        }
+        Some(ErrorKind::ReadOnlyFilesystem) => format!("{dir} is read-only. {fix}"),
+        Some(ErrorKind::StorageFull | ErrorKind::QuotaExceeded) => {
+            format!("There's no space left to save in {dir}.")
+        }
+        Some(ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            format!("Snaptern can't find the folder {dir}. {fix}")
+        }
+        _ => format!("Saving failed: {error}"),
     }
 }
 
@@ -204,20 +252,42 @@ pub fn copy_and_confirm(app: &Rc<App>, image: &image::RgbaImage) {
         crate::toast::show_error(&format!("Copy failed: {e}"));
         return;
     }
-    let saved = app
-        .settings
-        .borrow()
-        .auto_save
-        .then(|| save_image(app, image).ok())
-        .flatten();
-    crate::toast::show(&confirmation(true, saved.as_deref()));
+    let auto_save = app.settings.borrow().auto_save;
+    let saved = if auto_save {
+        match save_image(app, image) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                crate::toast::show_error(&format!(
+                    "Copied, but {}",
+                    lower_first(&save_failed(app, &e))
+                ));
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(text) = confirmation(true, saved.as_deref()) {
+        crate::toast::show(&text);
+    }
+}
+
+fn lower_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if !s.starts_with("Snaptern") => c.to_lowercase().chain(chars).collect(),
+        _ => s.to_string(),
+    }
 }
 
 /// HUD "Save" action.
 pub fn save_and_confirm(app: &Rc<App>, image: &image::RgbaImage) {
     match save_image(app, image) {
-        Ok(p) => crate::toast::show(&confirmation(false, Some(&p))),
-        Err(e) => crate::toast::show_error(&format!("Saving failed: {e}")),
+        Ok(p) => crate::toast::show(&format!(
+            "Saved {}",
+            p.file_name().unwrap_or_default().to_string_lossy()
+        )),
+        Err(e) => crate::toast::show_error(&save_failed(app, &e)),
     }
 }
 
@@ -228,7 +298,7 @@ pub fn recognize_and_copy(app: &Rc<App>, image: image::RgbaImage) {
         let result = snaptern_ml::recognize_text(&image)
             .map(|lines| (snaptern_ml::lines_to_text(&lines, join), lines.len()));
         let _ = slint::invoke_from_event_loop(move || match result {
-            Ok((text, _)) if text.trim().is_empty() => crate::toast::show("No text found"),
+            Ok((text, _)) if text.trim().is_empty() => crate::toast::show_info("No text found"),
             Ok((text, n)) => match crate::clipboard::copy_text(&text) {
                 Ok(()) => crate::toast::show(&format!(
                     "Copied {n} line{} of text",
@@ -236,19 +306,31 @@ pub fn recognize_and_copy(app: &Rc<App>, image: image::RgbaImage) {
                 )),
                 Err(e) => crate::toast::show_error(&format!("Copy failed: {e}")),
             },
-            Err(snaptern_ml::MlError::ModelMissing(_)) => {
-                crate::toast::show("Text recognition models aren't installed")
-            }
+            Err(snaptern_ml::MlError::ModelMissing(_)) => crate::toast::show_error(
+                "Text recognition models aren't installed — see Settings › Text Recognition & AI",
+            ),
             Err(e) => crate::toast::show_error(&format!("Text recognition failed: {e}")),
         });
     });
+}
+
+thread_local! {
+    /// The capture or recording the user asked for last: retried once access is granted.
+    static LAST_REQUEST: std::cell::RefCell<Option<Command>> = const { std::cell::RefCell::new(None) };
+}
+
+fn remember_request(command: Command) {
+    LAST_REQUEST.with(|r| *r.borrow_mut() = Some(command));
 }
 
 /// Explains capture errors: a permission explainer for denied access, a toast otherwise.
 pub fn handle_error(app: &Rc<App>, error: CaptureError) {
     log::warn!("capture failed: {error}");
     match error {
-        CaptureError::PermissionDenied => crate::permission::show(app, None),
+        CaptureError::PermissionDenied => {
+            let retry = LAST_REQUEST.with(|r| r.borrow().clone());
+            crate::permission::show(app, retry)
+        }
         CaptureError::Unsupported(what) => {
             crate::toast::show_error(&format!("Not supported here: {what}"))
         }
@@ -372,6 +454,7 @@ pub fn start_recording(app: &Rc<App>, delay: Option<u32>) {
         return;
     }
     RECORD_DELAY.with(|d| d.set(delay));
+    remember_request(Command::Record(delay));
     crate::overlay::open(app, Mode::Record);
 }
 
@@ -510,15 +593,40 @@ mod tests {
 
     #[test]
     fn confirmation_texts() {
-        assert_eq!(confirmation(true, None), "Copied to clipboard");
         assert_eq!(
-            confirmation(false, Some(Path::new("/a/b.png"))),
-            "Saved b.png"
+            confirmation(true, None).as_deref(),
+            Some("Copied to clipboard")
         );
         assert_eq!(
-            confirmation(true, Some(Path::new("/a/b.png"))),
-            "Copied and saved"
+            confirmation(false, Some(Path::new("/a/b.png"))).as_deref(),
+            Some("Saved b.png")
         );
+        assert_eq!(
+            confirmation(true, Some(Path::new("/a/b.png"))).as_deref(),
+            Some("Copied and saved")
+        );
+        assert_eq!(confirmation(false, None), None);
+    }
+
+    #[test]
+    fn saving_errors_in_plain_words() {
+        use std::io::ErrorKind;
+        let text = |k| save_failed_text(Some(k), "~/Pictures", &"os error");
+        assert!(
+            text(ErrorKind::PermissionDenied)
+                .starts_with("Snaptern isn't allowed to save in ~/Pictures")
+        );
+        assert!(text(ErrorKind::StorageFull).contains("no space left"));
+        assert!(text(ErrorKind::NotFound).contains("can't find the folder ~/Pictures"));
+        assert_eq!(text(ErrorKind::Other), "Saving failed: os error");
+        let err = anyhow::Error::from(std::io::Error::from(ErrorKind::PermissionDenied));
+        let kind = err
+            .chain()
+            .find_map(|e| e.downcast_ref::<std::io::Error>())
+            .map(std::io::Error::kind);
+        assert_eq!(kind, Some(ErrorKind::PermissionDenied));
+        assert_eq!(lower_first("There's x"), "there's x");
+        assert_eq!(lower_first("Snaptern isn't"), "Snaptern isn't");
     }
 
     fn tempfile_dir() -> PathBuf {
