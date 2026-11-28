@@ -27,6 +27,8 @@ export component PinWindow inherits Window {
     callback copy();
     callback save();
     callback edit();
+    // Right-click at window coordinates: Rust opens a PinMenu there.
+    callback menu(length, length);
 
     forward-focus: keys;
 
@@ -65,38 +67,14 @@ export component PinWindow inherits Window {
             border-color: touch.has-hover ? #ffffff59 : #ffffff26;
         }
 
-        ContextMenuArea {
-            Menu {
-                MenuItem {
-                    title: "Copy";
-                    activated => {
-                        root.copy();
-                    }
-                }
-                MenuItem {
-                    title: "Save";
-                    activated => {
-                        root.save();
-                    }
-                }
-                MenuItem {
-                    title: "Open in Editor";
-                    activated => {
-                        root.edit();
-                    }
-                }
-                MenuSeparator { }
-                MenuItem {
-                    title: "Close";
-                    activated => {
-                        root.close-pin();
-                    }
-                }
-            }
-
             WindowMoveArea {
                 touch := TouchArea {
                     mouse-cursor: move;
+                    pointer-event(ev) => {
+                        if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down {
+                            root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        }
+                    }
                     double-clicked => {
                         root.close-pin();
                     }
@@ -106,7 +84,6 @@ export component PinWindow inherits Window {
                     }
                 }
             }
-        }
 
         if zoom-label-visible: Rectangle {
             x: parent.width - self.width - 8px;
@@ -140,6 +117,71 @@ export component PinWindow inherits Window {
                 return accept;
             }
             return reject;
+        }
+    }
+}
+
+// Right-click menu of a pin, in its own small window so even a tiny pin shows it whole.
+component MenuRow inherits Rectangle {
+    in property <string> text;
+    callback activated();
+    height: 26px;
+    border-radius: 5px;
+    background: area.has-hover ? Theme.accent : transparent;
+    Text {
+        x: 10px;
+        text: root.text;
+        font-size: Theme.font-body;
+        color: area.has-hover ? #ffffff : Theme.text;
+        vertical-alignment: center;
+    }
+    area := TouchArea {
+        clicked => { root.activated(); }
+    }
+}
+
+export component PinMenu inherits Window {
+    title: "Snaptern Pin Menu";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    default-font-family: Theme.font-family;
+    width: 180px;
+    height: 132px;
+    // 0 Copy, 1 Save, 2 Open in Editor, 3 Close.
+    callback chosen(int);
+    callback dismiss();
+    forward-focus: keys;
+    // Behind the rows, so clicks reach them; Escape closes the menu.
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(ev) => {
+            if ev.text == Key.Escape {
+                root.dismiss();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    Rectangle {
+        x: 4px;
+        y: 4px;
+        width: parent.width - 8px;
+        height: parent.height - 8px;
+        border-radius: 8px;
+        background: Theme.dark ? #2c2c2ef5 : #f6f6f6f5;
+        border-width: 0.5px;
+        border-color: Theme.border;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: #00000040;
+        VerticalLayout {
+            padding: 5px;
+            spacing: 0px;
+            MenuRow { text: "Copy"; activated => { root.chosen(0); } }
+            MenuRow { text: "Save"; activated => { root.chosen(1); } }
+            MenuRow { text: "Open in Editor"; activated => { root.chosen(2); } }
+            Rectangle { height: 1px; background: Theme.separator; }
+            MenuRow { text: "Close"; activated => { root.chosen(3); } }
         }
     }
 }

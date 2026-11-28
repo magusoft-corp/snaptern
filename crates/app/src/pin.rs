@@ -106,6 +106,12 @@ fn wire(app: &Rc<App>, pin: &Rc<Pin>) {
     let a = app.clone();
     w.on_quit(move || a.quit());
     let weak = Rc::downgrade(pin);
+    w.on_menu(move |x, y| {
+        if let Some(pin) = weak.upgrade() {
+            show_menu(&pin, x, y);
+        }
+    });
+    let weak = Rc::downgrade(pin);
     w.on_wheel(move |dy, alt, _ctrl| {
         let Some(pin) = weak.upgrade() else { return };
         let step = if dy > 0.0 { 1.0 } else { -1.0 };
@@ -144,6 +150,61 @@ fn wire(app: &Rc<App>, pin: &Rc<Pin>) {
             close(pin.id);
         }
     });
+}
+
+thread_local! {
+    /// The open pin menu (one at a time).
+    static MENU: RefCell<Option<crate::PinMenu>> = const { RefCell::new(None) };
+}
+
+fn close_menu() {
+    if let Some(m) = MENU.with(|m| m.borrow_mut().take()) {
+        let _ = m.hide();
+    }
+}
+
+/// Copy / Save / Open in Editor / Close in a small window at window position `x`, `y` of
+/// the pin, so it is never clipped by a small pin.
+fn show_menu(pin: &Rc<Pin>, x: f32, y: f32) {
+    close_menu();
+    let Ok(menu) = with_flags(Flags::HUD, crate::PinMenu::new) else {
+        return;
+    };
+    let win = pin.window.window();
+    let origin = win.position().to_logical(win.scale_factor());
+    menu.window().set_position(slint::LogicalPosition::new(
+        origin.x + x - 4.0,
+        origin.y + y - 4.0,
+    ));
+    let target = Rc::downgrade(pin);
+    menu.on_chosen(move |choice| {
+        close_menu();
+        let Some(pin) = target.upgrade() else { return };
+        match choice {
+            0 => pin.window.invoke_copy(),
+            1 => pin.window.invoke_save(),
+            2 => pin.window.invoke_edit(),
+            _ => pin.window.invoke_close_pin(),
+        }
+    });
+    menu.on_dismiss(close_menu);
+    use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
+    {
+        // The right-click that opened it can still move focus around; ignore that.
+        let opened = std::time::Instant::now();
+        menu.window().on_winit_window_event(move |_, ev| {
+            if matches!(ev, winit::event::WindowEvent::Focused(false))
+                && opened.elapsed() > std::time::Duration::from_millis(400)
+            {
+                slint::Timer::single_shot(std::time::Duration::ZERO, close_menu);
+            }
+            EventResult::Propagate
+        });
+    }
+    if menu.show().is_ok() {
+        menu.window().with_winit_window(|w| w.focus_window());
+        MENU.with(|m| *m.borrow_mut() = Some(menu));
+    }
 }
 
 fn show_label(pin: &Rc<Pin>, text: String) {
