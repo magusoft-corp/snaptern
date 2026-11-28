@@ -19,7 +19,8 @@ Screenshots are saved to `Pictures/Screenshots` and recordings to `Videos/Screen
 On first launch Snaptern asks for screen-capture permission and turns on **Open at login**.
 
 You can also start captures from the menu-bar (tray) icon, the Home window, or the command line: `snaptern area`, `snaptern screen --delay 5`, `snaptern record`.
-On Linux Wayland, bind these commands to keys in your desktop's keyboard settings.
+On GNOME and KDE (Wayland) the desktop asks once to confirm the shortcuts.
+To edit an image you copied elsewhere, press **Ctrl+V** (⌘V) in the Home window or run `snaptern paste`.
 
 While selecting, a magnifier shows the pixels under the cursor and the selection size. With **Quick markup** chosen in Settings, a toolbar then lets you draw quick marks and **Copy** (Enter), **Save**, **Edit**, **Pin**, **Copy text** or **Record** that area.
 **Scrolling capture** (Home or tray) captures a long page while you scroll it.

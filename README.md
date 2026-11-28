@@ -17,6 +17,7 @@ Everything runs offline on your device. It is free and open source under the GNU
 - **Backdrops** with gradients, padding, rounded corners and shadow; combine several screenshots on one canvas.
 - **Notify, don't interrupt**: captures go to the clipboard and a notification; click it to edit.
 - **Live Text**: text in every screenshot is selectable and copyable; double-click a line to edit it.
+- **Paste to edit**: press Ctrl+V in Snaptern to open any copied image in the editor.
 - **Image viewer**: open several images (or a folder's worth) and flip through them with the arrow keys.
 - **Text recognition (OCR)** for English, European languages, Chinese, Japanese and Korean (PaddleOCR PP-OCRv5); QR codes; automatic redaction of emails, phone and card numbers.
 - **Color tools**: picker with HEX/RGB/HSL/OKLCH, average and text color, WCAG and APCA contrast checker.

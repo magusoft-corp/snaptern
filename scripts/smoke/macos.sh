@@ -41,8 +41,12 @@ line=$(wait_log 'welcome window shown')
 check $? "welcome window shown on first launch ($line)"
 sleep 2; shot 1-welcome
 # "welcome window shown at X,Y size WxH" (logical points; frame origin, 28 pt title bar).
-read -r x y w h <<<"$(sed -E 's/.*at (-?[0-9.]+),(-?[0-9.]+) size ([0-9.]+)x([0-9.]+).*/\1 \2 \3 \4/' <<<"$line")"
-click_at "$(printf '%.0f' "$(echo "$x + $w - 75" | bc)")" "$(printf '%.0f' "$(echo "$y + 28 + $h - 34" | bc)")"
+# Press the button through accessibility; fall back to a click at its position.
+if ! osascript -e 'tell application "System Events" to tell process "snaptern" to click button "Get Started" of window 1' 2>"$out/ax.err"; then
+    echo "NOTE  accessibility click unavailable ($(cat "$out/ax.err")); clicking by position"
+    read -r x y w h <<<"$(sed -E 's/.*at (-?[0-9.]+),(-?[0-9.]+) size ([0-9.]+)x([0-9.]+).*/\1 \2 \3 \4/' <<<"$line")"
+    click_at "$(printf '%.0f' "$(echo "$x + $w - 75" | bc)")" "$(printf '%.0f' "$(echo "$y + 28 + $h - 34" | bc)")"
+fi
 wait_log 'login item registered' 40 >/dev/null
 check $? "Get Started registered the login item"
 test -f ~/Library/LaunchAgents/Snaptern.plist

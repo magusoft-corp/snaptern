@@ -123,15 +123,22 @@ pub fn open(app: &Rc<App>) {
             slint::CloseRequestResponse::HideWindow
         });
         let _ = w.show();
-        let pos = w.window().position().to_logical(w.window().scale_factor());
-        let size = w.window().size().to_logical(w.window().scale_factor());
-        log::info!(
-            "welcome window shown at {},{} size {}x{}",
-            pos.x,
-            pos.y,
-            size.width,
-            size.height
-        );
+        // The window manager places the window after it is shown.
+        let weak = w.as_weak();
+        slint::Timer::single_shot(std::time::Duration::from_millis(700), move || {
+            if let Some(w) = weak.upgrade() {
+                let win = w.window();
+                let pos = win.position().to_logical(win.scale_factor());
+                let size = win.size().to_logical(win.scale_factor());
+                log::info!(
+                    "welcome window shown at {},{} size {}x{}",
+                    pos.x,
+                    pos.y,
+                    size.width,
+                    size.height
+                );
+            }
+        });
         *cell.borrow_mut() = Some(w);
     });
 }
