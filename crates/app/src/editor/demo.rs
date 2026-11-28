@@ -262,6 +262,83 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     win.ocr.borrow_mut().query.clear();
     win.sync_ocr();
 
+    // Live Text: recognized text selected across two lines with the Select tool.
+    {
+        let mut ed = win.ed.borrow_mut();
+        ed.set_tool(Tool::Select);
+        ed.selected = None;
+    }
+    let recognized = fake_ocr().recognized();
+    win.set_live_result(recognized);
+    {
+        let mut live = win.live.borrow_mut();
+        live.begin(super::livetext::Pos {
+            line: 1,
+            offset: 12,
+        });
+        live.extend(super::livetext::Pos {
+            line: 2,
+            offset: 36,
+        });
+    }
+    prepare(&win);
+    shot("editor-livetext", win.window.window(), W, H);
+
+    // Live Text: double-clicked line turned into editable text.
+    win.live.borrow_mut().clear_selection();
+    win.edit_live_line(0);
+    prepare(&win);
+    shot("editor-livetext-edit", win.window.window(), W, H);
+    {
+        let mut ed = win.ed.borrow_mut();
+        ed.commit_text();
+        ed.undo();
+        ed.set_tool(Tool::Arrow);
+    }
+
+    // Tooltips: compact after a short hover, with an animated preview after a long one.
+    let anchor = |x: f32| crate::EdRect {
+        x,
+        y: 11.0,
+        w: 30.0,
+        h: 30.0,
+    };
+    win.tip_hover("tool:5", true, anchor(59.0 + 4.0 * 32.0));
+    win.tip_show();
+    prepare(&win);
+    shot("editor-tooltip-compact", win.window.window(), W, H);
+    win.tip_hover("tool:1", true, anchor(59.0));
+    win.tip_expand(super::tips::Preview::Tool(Tool::Arrow));
+    let frame = win
+        .tip
+        .borrow()
+        .frames
+        .as_ref()
+        .and_then(|f| f.get(13).cloned());
+    if let Some(frame) = frame {
+        win.tip_anim_timer.stop();
+        win.window.set_tip_frame(frame);
+    }
+    prepare(&win);
+    shot("editor-tooltip", win.window.window(), W, H);
+    win.tip_hide();
+
+    // Viewer mode: "2 / 5" in the toolbar and the edge chevrons.
+    *win.gallery.borrow_mut() = super::gallery::Gallery::new(
+        (1..=5)
+            .map(|i| std::path::PathBuf::from(format!("Screenshot {i}.png")))
+            .collect(),
+        1,
+    );
+    win.ed.borrow_mut().path = Some("Screenshot 2.png".into());
+    win.window.set_chevrons_pinned(true);
+    prepare(&win);
+    shot("editor-viewer", win.window.window(), W, H);
+    win.window.set_chevrons_pinned(false);
+    *win.gallery.borrow_mut() = super::gallery::Gallery::default();
+    win.ed.borrow_mut().path = None;
+    win.set_live_result(None);
+
     // Dark appearance.
     win.window.invoke_set_dark(true);
     {

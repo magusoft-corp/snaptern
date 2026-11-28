@@ -1,47 +1,95 @@
 //! Image editor window. Owner: editor agent.
 //!
-//! Public API: [`open_file`], [`open_image`], [`reopen_last`], [`shots`].
+//! Public API: [`open_file`], [`open_files`], [`open_image`], [`reopen_last`], [`shots`].
 //! The pure model lives in [`model`] and [`view`]; this module binds it to Slint.
+//!
+//! Viewer mode: a window opened from image files keeps a [`gallery::Gallery`] and steps
+//! through it with ← →. Edits of images you step away from stay in memory (with their
+//! undo history) while the window is open.
+//! Live Text: text is recognized in the background and can be selected on the canvas,
+//! see [`livetext`].
 
 mod demo;
+mod gallery;
+mod livetext;
 mod model;
 mod ocr;
+mod tips;
 mod view;
 
 use crate::app::App;
 use crate::{
     EdBackdrop, EdBackdropPreset, EdBackdropView, EdColorInfo, EdHandle, EdQr, EdRect, EdRuler,
-    EdStyle, EdTextEdit, EditorWindow,
+    EdStyle, EdTextEdit, EdTip, EditorWindow,
 };
 use model::{Capabilities, Editor, Mods, Outcome, Tool};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
-use snaptern_core::{Annotation, Background, Color, Document, Rect, Shape};
+use snaptern_core::{Annotation, Background, Color, Document, Point, Rect, Shape};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 use view::View;
 
 pub use demo::shots;
+pub use gallery::is_image as is_viewer_image;
 
 thread_local! {
     static EDITORS: RefCell<Vec<Rc<EditorWin>>> = const { RefCell::new(Vec::new()) };
     /// Annotation copied with ⌘C while something was selected (pasted with ⌘V).
     static ANNOTATION_CLIPBOARD: RefCell<Option<Annotation>> = const { RefCell::new(None) };
+    /// Tooltip preview animations, rendered on first long hover.
+    static TIP_FRAMES: RefCell<HashMap<tips::Preview, Rc<Vec<slint::Image>>>> = RefCell::new(HashMap::new());
 }
 
 static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Opens an image file or a `.snaptern` project in a new editor window.
+/// Delay before a toolbar tooltip appears, and before it grows its animated preview.
+const TIP_DELAY: Duration = Duration::from_millis(500);
+const TIP_EXPAND_DELAY: Duration = Duration::from_millis(1500);
+/// Moving between toolbar buttons within this time shows the next tooltip right away.
+const TIP_REGRACE: Duration = Duration::from_millis(400);
+
+/// Opens an image file or a `.snaptern` project in a new editor window. An image opens
+/// in viewer mode with the other images of its folder, like Windows Photos.
 pub fn open_file(app: &Rc<App>, path: &Path) {
-    match load_document(path) {
-        Ok(doc) => {
-            let win = EditorWin::create(app, doc, Some(path.to_path_buf()));
-            if let Some(w) = win {
-                w.show();
+    let (list, index) = if gallery::is_image(path) {
+        gallery::siblings(path)
+    } else {
+        (vec![path.to_path_buf()], 0)
+    };
+    open_gallery(app, gallery::Gallery::new(list, index));
+}
+
+/// Opens several images in one editor window that steps through them in this order.
+pub fn open_files(app: &Rc<App>, paths: Vec<PathBuf>) {
+    open_gallery(app, gallery::Gallery::new(paths, 0));
+}
+
+fn open_gallery(app: &Rc<App>, mut gallery: gallery::Gallery) {
+    loop {
+        let Some(path) = gallery.current().map(Path::to_path_buf) else {
+            return;
+        };
+        match load_document(&path) {
+            Ok(doc) => {
+                if let Some(w) = EditorWin::create(app, doc, Some(path)) {
+                    *w.gallery.borrow_mut() = gallery;
+                    w.show();
+                }
+                return;
+            }
+            Err(e) => {
+                log::error!("opening {}: {e:#}", path.display());
+                let index = gallery.index;
+                if !gallery.remove(index) {
+                    return;
+                }
+                // Keep going forward from the file that failed.
+                gallery.index = index.min(gallery.len() - 1);
             }
         }
-        Err(e) => log::error!("opening {}: {e:#}", path.display()),
     }
 }
 
@@ -174,6 +222,44 @@ struct EditorWin {
     toast_serial: Cell<u64>,
     was_editing: Cell<bool>,
     presets: Vec<Background>,
+    // ----- viewer mode -----
+    gallery: RefCell<gallery::Gallery>,
+    /// Edited images the user stepped away from, by gallery path.
+    parked: RefCell<HashMap<PathBuf, Editor>>,
+    /// Bumped whenever another document is shown (invalidates background work).
+    doc_serial: Cell<u64>,
+    // ----- Live Text -----
+    live: RefCell<livetext::LiveText>,
+    /// (doc_serial, base_generation) that `live` was recognized for (or is running for).
+    live_for: Cell<Option<(u64, u64)>>,
+    live_running: Cell<bool>,
+    /// Full recognition result for `live_for`, reused by the Copy Text sheet.
+    live_result: RefCell<Option<ocr::Recognized>>,
+    text_drag: Cell<bool>,
+    // ----- tooltips -----
+    tip: RefCell<TipState>,
+    tip_show_timer: Timer,
+    tip_expand_timer: Timer,
+    tip_anim_timer: Timer,
+}
+
+#[derive(Default)]
+struct TipState {
+    key: String,
+    shown: bool,
+    hidden_at: Option<Instant>,
+    frames: Option<Rc<Vec<slint::Image>>>,
+    frame: usize,
+}
+
+fn new_editor(app: &App, doc: Document, path: Option<PathBuf>) -> Editor {
+    let mut ed = Editor::new(doc);
+    {
+        let s = app.settings.borrow();
+        ed.apply_defaults(s.default_stroke_width, Color::from_hex(&s.default_color));
+    }
+    ed.path = path;
+    ed
 }
 
 impl EditorWin {
@@ -185,12 +271,7 @@ impl EditorWin {
                 return None;
             }
         };
-        let mut ed = Editor::new(doc);
-        {
-            let s = app.settings.borrow();
-            ed.apply_defaults(s.default_stroke_width, Color::from_hex(&s.default_color));
-        }
-        ed.path = path;
+        let ed = new_editor(app, doc, path);
         let physical = app.settings.borrow().use_physical_pixels;
         let win = Rc::new(EditorWin {
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -210,6 +291,18 @@ impl EditorWin {
             toast_serial: Cell::new(0),
             was_editing: Cell::new(false),
             presets: Background::presets(),
+            gallery: RefCell::new(gallery::Gallery::default()),
+            parked: RefCell::new(HashMap::new()),
+            doc_serial: Cell::new(0),
+            live: RefCell::new(livetext::LiveText::default()),
+            live_for: Cell::new(None),
+            live_running: Cell::new(false),
+            live_result: RefCell::new(None),
+            text_drag: Cell::new(false),
+            tip: RefCell::new(TipState::default()),
+            tip_show_timer: Timer::default(),
+            tip_expand_timer: Timer::default(),
+            tip_anim_timer: Timer::default(),
         });
         win.init_static();
         win.install_callbacks();
@@ -269,6 +362,14 @@ impl EditorWin {
         }
         let weak = || Rc::downgrade(self);
 
+        w.on_tip_hover({
+            let weak = weak();
+            move |key, on, x, y, w, h| {
+                if let Some(this) = weak.upgrade() {
+                    this.tip_hover(&key, on, EdRect { x, y, w, h });
+                }
+            }
+        });
         w.on_tool_clicked({
             let weak = weak();
             move |i| {
@@ -524,6 +625,7 @@ impl EditorWin {
         self.sync_overlays();
         self.sync_inspector();
         self.sync_status();
+        self.refresh_live_text();
     }
 
     fn render_canvas(&self) {
@@ -637,6 +739,18 @@ impl EditorWin {
             .collect();
         w.set_highlights(ModelRc::new(VecModel::from(highlights)));
 
+        // Live Text selection (image pixels → canvas → screen).
+        let off = ed.doc.state.base_offset;
+        let live = self.live.borrow();
+        let spans: Vec<EdRect> = live
+            .selection_rects()
+            .into_iter()
+            .map(|r| er(view.rect_to_screen(r.translate(off.x, off.y))))
+            .collect();
+        w.set_has_text_selection(!spans.is_empty());
+        w.set_text_selection(ModelRc::new(VecModel::from(spans)));
+        drop(live);
+
         // Inline text editor.
         let editing = ed.editing.and_then(|id| ed.doc.get(id));
         if let Some(Shape::Text {
@@ -689,8 +803,12 @@ impl EditorWin {
         }
         match ed.tool {
             Tool::Select => {
-                if ed.doc.hit_test(p, tol).is_some() {
+                if self.text_drag.get() {
+                    3
+                } else if ed.doc.hit_test(p, tol).is_some() {
                     2
+                } else if self.live_text_at(ed, p, tol).is_some() {
+                    3
                 } else {
                     0
                 }
@@ -879,6 +997,13 @@ impl EditorWin {
                 "{} selected · ⌫ delete · ⌘D duplicate · ⌘[ ⌘] arrange",
                 Tool::for_shape(&a.shape).name()
             )
+        } else if ed.tool == Tool::Select && self.live.borrow().has_selection() {
+            format!(
+                "Text selected · {} copy · double-click a line to edit it",
+                tips::shortcut("cmd+c")
+            )
+        } else if ed.tool == Tool::Select && !self.live.borrow().is_empty() {
+            "Drag across text to select it · double-click a line to edit it".to_string()
         } else {
             ed.tool.hint().to_string()
         };
@@ -895,6 +1020,9 @@ impl EditorWin {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Screenshot".into());
         w.set_doc_title(title.into());
+        let gallery = self.gallery.borrow();
+        w.set_viewer_active(gallery.len() > 1);
+        w.set_viewer_position(gallery.position_text().into());
     }
 
     fn sync_ocr(&self) {
@@ -943,6 +1071,10 @@ impl EditorWin {
     // ----- input --------------------------------------------------------------------
 
     fn select_tool(self: &Rc<Self>, tool: Tool) {
+        self.tip_hide();
+        if tool != Tool::Select {
+            self.live.borrow_mut().clear_selection();
+        }
         self.ed.borrow_mut().set_tool(tool);
         self.schedule();
     }
@@ -972,6 +1104,10 @@ impl EditorWin {
                     return;
                 }
                 let (p, tol) = self.to_canvas(x, y);
+                if self.text_pointer_down(p, tol) {
+                    self.schedule();
+                    return;
+                }
                 let outcome = self.ed.borrow_mut().pointer_down(p, tol, mods);
                 self.handle_outcome(outcome);
                 if self.ed.borrow().is_freehand_drag() {
@@ -981,7 +1117,7 @@ impl EditorWin {
             }
             // Up / cancel
             1 | 3 => {
-                if self.pan_from.take().is_some() {
+                if self.pan_from.take().is_some() || self.text_drag.replace(false) {
                     self.schedule();
                     return;
                 }
@@ -1000,6 +1136,19 @@ impl EditorWin {
                     self.view.borrow_mut().pan(x - px, y - py);
                     self.pan_from.set(Some((x, y)));
                     self.schedule();
+                    return;
+                }
+                if self.text_drag.get() {
+                    let (p, _) = self.to_canvas(x, y);
+                    let off = self.ed.borrow().doc.state.base_offset;
+                    let mut live = self.live.borrow_mut();
+                    let changed = live
+                        .nearest(Point::new(p.x - off.x, p.y - off.y))
+                        .is_some_and(|pos| live.extend(pos));
+                    drop(live);
+                    if changed {
+                        self.schedule();
+                    }
                     return;
                 }
                 if self.ed.borrow().is_dragging() {
@@ -1071,9 +1220,147 @@ impl EditorWin {
             return;
         }
         let (p, tol) = self.to_canvas(x, y);
+        let line = {
+            let ed = self.ed.borrow();
+            (ed.tool == Tool::Select)
+                .then(|| self.live_text_at(&ed, p, tol))
+                .flatten()
+        };
+        if let Some(line) = line {
+            self.edit_live_line(line);
+            return;
+        }
         let outcome = self.ed.borrow_mut().double_click(p, tol);
         self.handle_outcome(outcome);
         self.schedule();
+    }
+
+    // ----- Live Text ----------------------------------------------------------------
+
+    /// Recognized line under canvas point `p`, unless an annotation covers it.
+    fn live_text_at(&self, ed: &Editor, p: Point, tol: f32) -> Option<usize> {
+        let live = self.live.borrow();
+        if live.is_empty() || ed.editing.is_some() || ed.doc.hit_test(p, tol).is_some() {
+            return None;
+        }
+        let off = ed.doc.state.base_offset;
+        live.line_at(Point::new(p.x - off.x, p.y - off.y), tol * 0.5)
+    }
+
+    /// Starts a text selection when the Select tool presses on recognized text.
+    /// Any other press clears the text selection. Returns true when it handled the press.
+    fn text_pointer_down(&self, p: Point, tol: f32) -> bool {
+        let pos = {
+            let ed = self.ed.borrow();
+            let on_handle = ed
+                .selected
+                .and_then(|id| ed.doc.get(id))
+                .is_some_and(|a| a.handles().iter().any(|h| h.distance(p) <= tol));
+            if ed.tool != Tool::Select || on_handle || self.live_text_at(&ed, p, tol).is_none() {
+                None
+            } else {
+                let off = ed.doc.state.base_offset;
+                self.live
+                    .borrow()
+                    .nearest(Point::new(p.x - off.x, p.y - off.y))
+            }
+        };
+        let Some(pos) = pos else {
+            self.live.borrow_mut().clear_selection();
+            return false;
+        };
+        {
+            let mut ed = self.ed.borrow_mut();
+            ed.finish_interaction();
+            ed.selected = None;
+        }
+        self.live.borrow_mut().begin(pos);
+        self.text_drag.set(true);
+        true
+    }
+
+    fn copy_live_text(&self) -> bool {
+        let text = self.live.borrow().selected_text();
+        if text.is_empty() {
+            return false;
+        }
+        self.copy_text(&text, "Text copied");
+        true
+    }
+
+    /// Double-click on recognized text: replace the line with an editable text annotation.
+    fn edit_live_line(self: &Rc<Self>, line: usize) {
+        let Some(l) = self.live.borrow().lines.get(line).cloned() else {
+            return;
+        };
+        let id = {
+            let mut ed = self.ed.borrow_mut();
+            let (fg, bg) = livetext::sample_text_colors(&ed.doc.base, l.bbox)
+                .unwrap_or((Color::BLACK, Color::WHITE));
+            let off = ed.doc.state.base_offset;
+            ed.replace_text_line(l.bbox.translate(off.x, off.y), &l.text, fg, bg)
+        };
+        self.live.borrow_mut().clear_selection();
+        self.text_drag.set(false);
+        if id.is_some() {
+            self.begin_text_ui();
+            // Typing replaces the recognized line; arrow keys keep parts of it.
+            self.window.invoke_select_all_text();
+        }
+        self.schedule();
+    }
+
+    /// Runs text recognition in the background once per shown image (and again only
+    /// when its pixels change). Missing models silently disable Live Text.
+    fn refresh_live_text(&self) {
+        let key = (self.doc_serial.get(), self.ed.borrow().base_generation);
+        if self.live_for.get() == Some(key) || self.live_running.get() {
+            return;
+        }
+        self.live_for.set(Some(key));
+        *self.live.borrow_mut() = livetext::LiveText::default();
+        *self.live_result.borrow_mut() = None;
+        self.text_drag.set(false);
+        if !snaptern_ml::ocr_available() {
+            return;
+        }
+        self.live_running.set(true);
+        let base = self.ed.borrow().doc.base.clone();
+        let id = self.id;
+        let spawned = std::thread::Builder::new()
+            .name("snaptern-livetext".into())
+            .spawn(move || {
+                let result = ocr::run(&base);
+                drop(base);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(this) = EditorWin::find(id) {
+                        this.finish_live_text(key, result);
+                    }
+                });
+            });
+        if spawned.is_err() {
+            self.live_running.set(false);
+        }
+    }
+
+    fn finish_live_text(self: &Rc<Self>, key: (u64, u64), result: ocr::OcrResult) {
+        self.live_running.set(false);
+        let current = (self.doc_serial.get(), self.ed.borrow().base_generation);
+        if key != current || self.live_for.get() != Some(key) {
+            // The image changed meanwhile: recognize the new one.
+            self.schedule();
+            return;
+        }
+        self.set_live_result(result.recognized());
+        self.schedule();
+    }
+
+    fn set_live_result(&self, recognized: Option<ocr::Recognized>) {
+        *self.live.borrow_mut() = recognized
+            .as_ref()
+            .map(|r| livetext::LiveText::new(&r.lines))
+            .unwrap_or_default();
+        *self.live_result.borrow_mut() = recognized;
     }
 
     fn scroll(self: &Rc<Self>, x: f32, y: f32, dx: f32, dy: f32, cmd: bool, shift: bool) -> bool {
@@ -1131,7 +1418,8 @@ impl EditorWin {
                 'z' if shift => self.action("redo"),
                 'z' => self.action("undo"),
                 'y' => self.action("redo"),
-                'c' => self.copy_or_copy_selection(),
+                'c' => self.copy_live_text() || self.copy_or_copy_selection(),
+                'a' => self.select_all_text(),
                 'v' => self.paste(),
                 'd' => self.ed.borrow_mut().duplicate_selected(),
                 's' if shift => self.action("save-project"),
@@ -1155,10 +1443,10 @@ impl EditorWin {
             }
         } else if is(Key::Delete) || is(Key::Backspace) {
             self.ed.borrow_mut().delete_selected()
-        } else if is(Key::LeftArrow) {
-            self.ed.borrow_mut().nudge(-nudge, 0.0)
-        } else if is(Key::RightArrow) {
-            self.ed.borrow_mut().nudge(nudge, 0.0)
+        } else if is(Key::LeftArrow) || is(Key::RightArrow) {
+            let dx = if is(Key::LeftArrow) { -nudge } else { nudge };
+            let nudged = self.ed.borrow_mut().nudge(dx, 0.0);
+            nudged || self.navigate(if dx < 0.0 { -1 } else { 1 })
         } else if is(Key::UpArrow) {
             self.ed.borrow_mut().nudge(0.0, -nudge)
         } else if is(Key::DownArrow) {
@@ -1176,6 +1464,7 @@ impl EditorWin {
                 started
             }
         } else if is(Key::Escape) {
+            self.live.borrow_mut().clear_selection();
             self.ed.borrow_mut().escape();
             true
         } else if text == " " {
@@ -1201,6 +1490,16 @@ impl EditorWin {
             return true;
         }
         false
+    }
+
+    /// ⌘A with the Select tool selects all recognized text.
+    fn select_all_text(&self) -> bool {
+        if self.ed.borrow().tool != Tool::Select || self.live.borrow().is_empty() {
+            return false;
+        }
+        self.ed.borrow_mut().selected = None;
+        self.live.borrow_mut().select_all();
+        true
     }
 
     fn copy_or_copy_selection(self: &Rc<Self>) -> bool {
@@ -1330,6 +1629,7 @@ impl EditorWin {
     // ----- actions ------------------------------------------------------------------
 
     fn action(self: &Rc<Self>, action: &str) -> bool {
+        self.tip_hide();
         match action {
             "undo" => {
                 self.ed.borrow_mut().undo();
@@ -1405,6 +1705,12 @@ impl EditorWin {
             }
             "crop-apply" => self.ed.borrow_mut().apply_crop(),
             "crop-cancel" => self.ed.borrow_mut().set_tool(Tool::Select),
+            "copy-live-text" => {
+                self.copy_live_text();
+            }
+            "prev-image" | "next-image" => {
+                self.navigate(if action == "prev-image" { -1 } else { 1 });
+            }
             "crop-reset" => {
                 let mut ed = self.ed.borrow_mut();
                 ed.crop_draft = Some(ed.doc.canvas_rect());
@@ -1543,6 +1849,17 @@ impl EditorWin {
         self.ocr.borrow_mut().start(origin, join);
         self.window.set_ocr_text(SharedString::new());
         self.sync_ocr();
+        // Live Text already recognized this image: show the results right away.
+        let key = (self.doc_serial.get(), self.ed.borrow().base_generation);
+        let cached = self
+            .live_result
+            .borrow()
+            .clone()
+            .filter(|_| self.live_for.get() == Some(key) && !self.live_running.get());
+        if let Some(r) = cached {
+            self.finish_ocr(r.into());
+            return;
+        }
         let id = self.id;
         std::thread::spawn(move || {
             let result = ocr::run(&base);
@@ -1604,7 +1921,216 @@ impl EditorWin {
         });
     }
 
+    // ----- viewer mode --------------------------------------------------------------
+
+    /// Shows the image `delta` steps away in the gallery (wrapping around). Edits of
+    /// the image being left stay in memory, so coming back restores them with undo.
+    fn navigate(self: &Rc<Self>, delta: i32) -> bool {
+        if self.gallery.borrow().len() < 2 {
+            return false;
+        }
+        self.ed.borrow_mut().finish_interaction();
+        let mut attempts = self.gallery.borrow().len();
+        while attempts > 0 {
+            attempts -= 1;
+            let Some(target) = self.gallery.borrow().step(delta) else {
+                break;
+            };
+            let path = self.gallery.borrow().paths[target].clone();
+            let parked = self.parked.borrow_mut().remove(&path);
+            let next = match parked {
+                Some(ed) => Ok(ed),
+                None => {
+                    load_document(&path).map(|doc| new_editor(&self.app, doc, Some(path.clone())))
+                }
+            };
+            match next {
+                Ok(mut next) => {
+                    let tool = self.ed.borrow().tool;
+                    if tool != Tool::Crop && next.tool != tool {
+                        next.set_tool(tool);
+                    }
+                    let old = std::mem::replace(&mut *self.ed.borrow_mut(), next);
+                    let leaving = self.gallery.borrow().current().map(Path::to_path_buf);
+                    if let Some(leaving) = leaving.filter(|_| old.modified || old.can_undo()) {
+                        self.parked.borrow_mut().insert(leaving, old);
+                    }
+                    self.gallery.borrow_mut().index = target;
+                    self.document_switched();
+                    return true;
+                }
+                Err(e) => {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    log::warn!("opening {}: {e:#}", path.display());
+                    self.toast(&format!("Couldn't open {name}"));
+                    self.gallery.borrow_mut().remove(target);
+                }
+            }
+        }
+        self.schedule();
+        false
+    }
+
+    /// Resets per-image view state after another document was swapped in.
+    fn document_switched(self: &Rc<Self>) {
+        self.doc_serial.set(self.doc_serial.get() + 1);
+        *self.live.borrow_mut() = livetext::LiveText::default();
+        *self.live_result.borrow_mut() = None;
+        self.text_drag.set(false);
+        self.pan_from.set(None);
+        self.hold_timer.stop();
+        if self.ocr.borrow().visible {
+            self.close_ocr();
+        }
+        {
+            let mut view = self.view.borrow_mut();
+            view.manual = false;
+            view.fit();
+        }
+        self.renderer.borrow_mut().invalidate();
+        self.last_render.set(None);
+        self.was_editing.set(false);
+        self.window.set_edit_text(SharedString::new());
+        self.schedule();
+    }
+
+    // ----- tooltips -----------------------------------------------------------------
+
+    fn tip_hover(self: &Rc<Self>, key: &str, on: bool, anchor: EdRect) {
+        if !on {
+            if self.tip.borrow().key == key {
+                self.tip_hide();
+            }
+            return;
+        }
+        let Some(info) = tips::info(key) else {
+            self.tip_hide();
+            return;
+        };
+        let quick = {
+            let t = self.tip.borrow();
+            t.shown || t.hidden_at.is_some_and(|at| at.elapsed() < TIP_REGRACE)
+        };
+        self.tip_hide();
+        self.tip.borrow_mut().key = key.to_string();
+        self.window.set_tip(EdTip {
+            visible: false,
+            expanded: false,
+            has_preview: info.preview.is_some(),
+            title: info.title.into(),
+            shortcut: info.shortcut.into(),
+            description: info.description.into(),
+            anchor,
+        });
+        if quick {
+            self.tip_show();
+        } else {
+            let weak = Rc::downgrade(self);
+            self.tip_show_timer
+                .start(TimerMode::SingleShot, TIP_DELAY, move || {
+                    if let Some(this) = weak.upgrade() {
+                        this.tip_show();
+                    }
+                });
+        }
+        if let Some(preview) = info.preview {
+            let weak = Rc::downgrade(self);
+            self.tip_expand_timer
+                .start(TimerMode::SingleShot, TIP_EXPAND_DELAY, move || {
+                    if let Some(this) = weak.upgrade() {
+                        this.tip_expand(preview);
+                    }
+                });
+        }
+    }
+
+    fn tip_show(&self) {
+        if self.tip.borrow().key.is_empty() {
+            return;
+        }
+        self.tip.borrow_mut().shown = true;
+        let mut tip = self.window.get_tip();
+        tip.visible = true;
+        self.window.set_tip(tip);
+    }
+
+    fn tip_expand(self: &Rc<Self>, preview: tips::Preview) {
+        if self.tip.borrow().key.is_empty() {
+            return;
+        }
+        let frames = TIP_FRAMES.with(|cache| {
+            cache
+                .borrow_mut()
+                .entry(preview)
+                .or_insert_with(|| {
+                    Rc::new(
+                        tips::frames(preview)
+                            .iter()
+                            .map(crate::imaging::to_slint)
+                            .collect(),
+                    )
+                })
+                .clone()
+        });
+        let Some(first) = frames.first().cloned() else {
+            return;
+        };
+        self.window.set_tip_frame(first);
+        {
+            let mut t = self.tip.borrow_mut();
+            t.shown = true;
+            t.frames = Some(frames);
+            t.frame = 0;
+        }
+        let mut tip = self.window.get_tip();
+        tip.visible = true;
+        tip.expanded = true;
+        self.window.set_tip(tip);
+        let weak = Rc::downgrade(self);
+        self.tip_anim_timer.start(
+            TimerMode::Repeated,
+            Duration::from_millis(tips::FRAME_MS),
+            move || {
+                let Some(this) = weak.upgrade() else { return };
+                let next = {
+                    let mut t = this.tip.borrow_mut();
+                    let Some(frames) = t.frames.clone() else {
+                        return;
+                    };
+                    t.frame = (t.frame + 1) % frames.len();
+                    frames[t.frame].clone()
+                };
+                this.window.set_tip_frame(next);
+            },
+        );
+    }
+
+    fn tip_hide(&self) {
+        self.tip_show_timer.stop();
+        self.tip_expand_timer.stop();
+        self.tip_anim_timer.stop();
+        {
+            let mut t = self.tip.borrow_mut();
+            if t.shown {
+                t.hidden_at = Some(Instant::now());
+            }
+            t.shown = false;
+            t.key.clear();
+            t.frames = None;
+        }
+        let mut tip = self.window.get_tip();
+        if tip.visible || tip.expanded {
+            tip.visible = false;
+            tip.expanded = false;
+            self.window.set_tip(tip);
+        }
+    }
+
     fn on_close(&self) {
+        self.tip_hide();
         let doc = {
             let mut ed = self.ed.borrow_mut();
             ed.finish_interaction();
