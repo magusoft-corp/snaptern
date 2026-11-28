@@ -4,3 +4,4 @@
 /models/*.onnx
 /third_party/ffmpeg
 /screenshots/tmp
+/.claude/
