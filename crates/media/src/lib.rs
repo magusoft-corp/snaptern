@@ -6,13 +6,15 @@
 //!
 //! Required in the bundled ffmpeg build:
 //! - decoders: h264, hevc, vp8, vp9, av1 (libdav1d), aac, opus, vorbis, mp3, png, gif, rawvideo
-//! - encoders: libx264, libvpx-vp9, aac, libopus, gif, png, pam (+ h264_videotoolbox / nvenc /
-//!   qsv / amf / vaapi where the platform has them)
-//! - demuxers: mov/mp4, matroska/webm, image2, png_pipe, gif, rawvideo, lavfi (hardware-encoder
-//!   probe)
-//! - muxers: mp4, webm, gif, image2, image2pipe, f32le, null, framecrc
+//! - encoders: libx264, libx264rgb (lossless GIF intermediate; ffv1 as fallback), libvpx-vp9,
+//!   aac, libopus, gif, png, pam (+ h264_videotoolbox / nvenc / qsv / amf / vaapi where the
+//!   platform has them)
+//! - demuxers: mov/mp4, matroska/webm, image2, png_pipe, gif, rawvideo (composed export input),
+//!   lavfi (hardware-encoder probe)
+//! - muxers: mp4, webm, matroska (GIF intermediate), gif, image2, image2pipe, f32le, null,
+//!   framecrc
 //! - filters: setpts, asetpts, concat, overlay, scale, crop, fps, format, null, palettegen,
-//!   paletteuse, showinfo, aresample, atempo, color (lavfi source), hwupload (vaapi)
+//!   paletteuse, showinfo, aresample, atempo, apad, atrim, color (lavfi source), hwupload (vaapi)
 //! - protocols: file, pipe
 //!
 //! CONTRACT (owned by the media agent — keep these signatures stable):
