@@ -80,7 +80,7 @@ pub fn content(key: &str) -> Option<TipContent> {
         "play" => (
             "Play / Pause",
             "Space",
-            "Press L to play faster and J to play backwards.",
+            "J, K, L play backwards, pause and play faster.",
         ),
         "next-frame" => (
             "Next Frame",
@@ -98,6 +98,31 @@ pub fn content(key: &str) -> Option<TipContent> {
             "Cut",
             "X",
             "Remove the part between Mark In and Mark Out. You can restore it from the timeline.",
+        ),
+        "mute" => (
+            "Turn Sound Off",
+            "M",
+            "Only the preview: export has its own Mute option.",
+        ),
+        "unmute" => (
+            "Turn Sound On",
+            "M",
+            "Only the preview: export has its own Mute option.",
+        ),
+        "rate" => (
+            "Playback Speed",
+            "",
+            "Click to cycle through 1×, 1.5×, 2× and 0.5×. Only the preview: export keeps the original speed.",
+        ),
+        "clicks" => (
+            "Show Clicks",
+            "",
+            "Draws a ripple wherever the mouse was clicked while recording.",
+        ),
+        "shortcuts" => (
+            "Keyboard Shortcuts",
+            "?",
+            "Show every key the video editor understands.",
         ),
         "restore" => return Some(TipContent::label("Restore removed part")),
         _ => return None,
@@ -138,6 +163,11 @@ mod tests {
             "mark-in",
             "mark-out",
             "cut",
+            "mute",
+            "unmute",
+            "rate",
+            "clicks",
+            "shortcuts",
             "restore",
         ] {
             assert!(content(key).is_some(), "{key}");

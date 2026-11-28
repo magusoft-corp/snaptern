@@ -157,6 +157,9 @@ pub struct Settings {
     pub record_show_clicks: bool,
     /// Cursor handling for screen recordings (`show_cursor` stays for screenshots).
     pub record_cursor: crate::cursor::RecordCursor,
+    /// "Show mouse pointer" switch of development builds; folded into `record_cursor` on load.
+    #[serde(rename = "record_show_cursor", skip_serializing)]
+    pub legacy_record_show_cursor: Option<bool>,
     pub ocr_join_lines: bool,
     pub ocr_languages: Vec<String>,
     pub use_physical_pixels: bool,
@@ -194,6 +197,7 @@ impl Default for Settings {
             record_system_audio: false,
             record_show_clicks: true,
             record_cursor: crate::cursor::RecordCursor::default(),
+            legacy_record_show_cursor: None,
             ocr_join_lines: false,
             ocr_languages: vec!["en".into(), "latin".into()],
             use_physical_pixels: false,
@@ -301,6 +305,11 @@ impl Settings {
     /// Moves values that were still the old defaults to the current defaults; values the
     /// user changed are kept.
     pub fn migrate(&mut self) {
+        if let Some(show) = self.legacy_record_show_cursor.take()
+            && !show
+        {
+            self.record_cursor = crate::cursor::RecordCursor::Hidden;
+        }
         if self.version < 2 {
             let defaults = Self::default();
             let mut old = Hotkeys::v1_defaults();
@@ -394,6 +403,28 @@ mod tests {
         assert_eq!(s.after_capture, AfterCapture::Notify);
         assert!(s.launch_at_login);
         assert!(!s.onboarded);
+    }
+
+    #[test]
+    fn record_show_cursor_folds_into_record_cursor() {
+        use crate::cursor::RecordCursor;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.json");
+        std::fs::write(&path, r#"{"version":2,"record_show_cursor":false}"#).unwrap();
+        let s = Settings::load_from(&path);
+        assert_eq!(s.record_cursor, RecordCursor::Hidden);
+        assert_eq!(s.legacy_record_show_cursor, None);
+        s.save_to(&path).unwrap();
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("record_show_cursor")
+        );
+        std::fs::write(&path, r#"{"version":2,"record_show_cursor":true}"#).unwrap();
+        assert_eq!(
+            Settings::load_from(&path).record_cursor,
+            RecordCursor::Editable
+        );
     }
 
     #[test]

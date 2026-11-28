@@ -1,7 +1,25 @@
 // Recording HUD: a small floating pill with a red dot, elapsed time, pause, stop and
 // discard. Owner: capture-ux agent.
 
-import { Theme, ToolButton, VSeparator } from "theme.slint";
+import { Theme, HudPanel, PillButton } from "theme.slint";
+
+// Round HUD button with hover and pressed states.
+component HudButton inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    width: 32px;
+    height: 32px;
+    border-radius: 16px;
+    background: touch.pressed ? Theme.control-pressed : touch.has-hover ? Theme.control-hover : transparent;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { self.clicked(); }
+    @children
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
 
 export component RecordingHud inherits Window {
     title: "Snaptern Recording";
@@ -17,9 +35,13 @@ export component RecordingHud inherits Window {
 
     in property <string> elapsed: "00:00";
     in property <bool> paused;
+    // The microphone is being recorded.
+    in property <bool> mic;
     // Toggled by the timer so the dot blinks without a continuous animation.
     in property <bool> blink: true;
     in property <image> backdrop;
+    // The trash was clicked: ask before deleting the take.
+    in-out property <bool> confirm-discard;
     callback toggle-pause();
     callback stop();
     callback discard();
@@ -31,16 +53,10 @@ export component RecordingHud inherits Window {
         image-fit: cover;
     }
 
-    pill := Rectangle {
+    pill := HudPanel {
         width: row.preferred-width;
         height: 44px;
         border-radius: 22px;
-        background: #1c1c1eeb;
-        border-width: 0.5px;
-        border-color: #ffffff2e;
-        drop-shadow-blur: 18px;
-        drop-shadow-color: #00000066;
-        drop-shadow-offset-y: 6px;
 
         WindowMoveArea {
             width: 100%;
@@ -50,95 +66,119 @@ export component RecordingHud inherits Window {
         row := HorizontalLayout {
             padding-left: 16px;
             padding-right: 6px;
-            spacing: 4px;
             alignment: center;
 
-            Rectangle {
-                width: 10px;
-                height: 10px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 5px;
-                background: paused ? #ffffff66 : Theme.red;
-                opacity: paused || blink ? 1 : 0.35;
-                animate opacity { duration: 300ms; }
+            if !root.confirm-discard: HorizontalLayout {
+                spacing: 4px;
+
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 5px;
+                    background: root.paused ? Theme.text-tertiary : Theme.red;
+                    opacity: root.paused || root.blink ? 1 : 0.35;
+                    animate opacity { duration: 300ms; }
+                }
+
+                Rectangle {
+                    width: time.preferred-width + 14px;
+                    time := Text {
+                        text: root.paused ? "Paused · " + root.elapsed : root.elapsed;
+                        color: Theme.text;
+                        font-size: Theme.font-body;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        accessible-role: text;
+                        accessible-label: (root.paused ? "Paused, " : "Recording, ") + root.elapsed;
+                    }
+                }
+
+                if root.mic: Image {
+                    y: (parent.height - self.height) / 2;
+                    width: 14px;
+                    height: 14px;
+                    source: @image-url("icons/mic.svg");
+                    colorize: Theme.text-secondary;
+                    accessible-role: image;
+                    accessible-label: "Microphone on";
+                }
+
+                if root.mic: Rectangle {
+                    width: 6px;
+                }
+
+                Rectangle {
+                    width: 1px;
+                    height: 20px;
+                    y: (parent.height - self.height) / 2;
+                    background: Theme.separator;
+                }
+
+                HudButton {
+                    y: (parent.height - self.height) / 2;
+                    label: root.paused ? "Resume" : "Pause";
+                    clicked => { root.toggle-pause(); }
+                    Image {
+                        source: root.paused ? @image-url("icons/play.svg") : @image-url("icons/pause.svg");
+                        width: 16px;
+                        height: 16px;
+                        colorize: Theme.text;
+                    }
+                }
+
+                HudButton {
+                    y: (parent.height - self.height) / 2;
+                    label: "Stop and Edit";
+                    clicked => { root.stop(); }
+                    Rectangle {
+                        width: 18px;
+                        height: 18px;
+                        border-radius: 9px;
+                        background: Theme.red;
+                        Rectangle {
+                            width: 7px;
+                            height: 7px;
+                            border-radius: 1.5px;
+                            background: Theme.on-accent;
+                        }
+                    }
+                }
+
+                HudButton {
+                    y: (parent.height - self.height) / 2;
+                    label: "Delete Recording";
+                    clicked => { root.confirm-discard = true; }
+                    Image {
+                        source: @image-url("icons/trash-2.svg");
+                        width: 16px;
+                        height: 16px;
+                        colorize: Theme.text-secondary;
+                    }
+                }
             }
-            Rectangle {
-                width: time.preferred-width + 14px;
-                time := Text {
-                    text: paused ? "Paused" : elapsed;
-                    color: #ffffff;
-                    font-size: 13px;
+
+            if root.confirm-discard: HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "Delete this recording?";
+                    color: Theme.text;
+                    font-size: Theme.font-body;
                     font-weight: 600;
                     vertical-alignment: center;
                 }
-            }
-            Rectangle {
-                width: 1px;
-                height: 20px;
-                y: (parent.height - self.height) / 2;
-                background: #ffffff26;
-            }
-            Rectangle {
-                width: 32px;
-                height: 32px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 16px;
-                background: pause-touch.has-hover ? #ffffff1f : transparent;
-                Image {
-                    source: paused ? @image-url("icons/play.svg") : @image-url("icons/pause.svg");
-                    width: 16px;
-                    height: 16px;
-                    colorize: #ffffff;
+
+                PillButton {
+                    y: (parent.height - self.height) / 2;
+                    text: "Keep";
+                    clicked => { root.confirm-discard = false; }
                 }
-                pause-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.toggle-pause();
-                    }
-                }
-            }
-            Rectangle {
-                width: 32px;
-                height: 32px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 16px;
-                background: stop-touch.has-hover ? #ffffff1f : transparent;
-                Rectangle {
-                    width: 18px;
-                    height: 18px;
-                    border-radius: 9px;
-                    background: Theme.red;
-                    Rectangle {
-                        width: 7px;
-                        height: 7px;
-                        border-radius: 1.5px;
-                        background: #ffffff;
-                    }
-                }
-                stop-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.stop();
-                    }
-                }
-            }
-            Rectangle {
-                width: 32px;
-                height: 32px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 16px;
-                background: discard-touch.has-hover ? #ffffff1f : transparent;
-                Image {
-                    source: @image-url("icons/trash-2.svg");
-                    width: 15px;
-                    height: 15px;
-                    colorize: #ffffffb3;
-                }
-                discard-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.discard();
-                    }
+
+                PillButton {
+                    y: (parent.height - self.height) / 2;
+                    text: "Delete";
+                    primary: true;
+                    clicked => { root.discard(); }
                 }
             }
         }

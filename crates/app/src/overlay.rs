@@ -749,21 +749,18 @@ impl Session {
                 self.window_mode.set(false);
                 self.sync_all();
             }
-            "toggle-mic" | "toggle-system-audio" => {
-                let (mic, system) = {
-                    let mut st = self.app.settings.borrow_mut();
-                    if name == "toggle-mic" {
-                        st.record_microphone = !st.record_microphone;
-                    } else {
-                        st.record_system_audio = !st.record_system_audio;
-                    }
-                    (st.record_microphone, st.record_system_audio)
-                };
-                self.app.save_settings();
-                for sc in &self.screens {
-                    sc.ui.set_record_mic(mic);
-                    sc.ui.set_record_system_audio(system);
+            "toggle-mic" | "toggle-system-audio" | "toggle-clicks" => {
+                {
+                    let mut settings = app.settings.borrow_mut();
+                    let flag = match name {
+                        "toggle-mic" => &mut settings.record_microphone,
+                        "toggle-system-audio" => &mut settings.record_system_audio,
+                        _ => &mut settings.record_show_clicks,
+                    };
+                    *flag = !*flag;
                 }
+                app.save_settings();
+                self.sync_all();
             }
             "record-screen" => {
                 let id = s.capture.info.id;
@@ -1165,6 +1162,15 @@ impl Session {
 
         ui.set_window_mode(window_mode);
         ui.set_lasso_mode(self.lasso_mode.get());
+        if self.mode == Mode::Record {
+            let settings = self.app.settings.borrow();
+            let system_audio = crate::settings_window::system_audio_support().is_ok();
+            ui.set_record_mic(settings.record_microphone);
+            ui.set_system_audio_supported(system_audio);
+            ui.set_record_system_audio(settings.record_system_audio && system_audio);
+            ui.set_clicks_supported(snaptern_capture::cursor_tracking_supported());
+            ui.set_record_clicks(settings.record_show_clicks);
+        }
         ui.set_hint(hint(self.mode, ui.get_windows_available(), window_mode).into());
         ui.set_pointer_inside(s.inside.get());
         ui.set_cursor_x(cursor.x);
@@ -1291,7 +1297,10 @@ fn hint(mode: Mode, windows: bool, window_mode: bool) -> &'static str {
         }
         Mode::Area | Mode::Window => "Drag to select  ·  Shift for square  ·  Esc to cancel",
         Mode::Ocr => "Select the text to copy",
-        Mode::Record => "Select an area to record  ·  Enter for full screen",
+        Mode::Record if windows => {
+            "Drag to record an area  ·  Click a window  ·  Enter for full screen  ·  Esc to cancel"
+        }
+        Mode::Record => "Drag to record an area  ·  Enter for full screen  ·  Esc to cancel",
         Mode::Scroll => "Select the area that scrolls",
         Mode::Color => "Click to copy the color",
     }

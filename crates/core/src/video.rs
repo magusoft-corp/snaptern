@@ -2,6 +2,7 @@
 
 use crate::annotation::Annotation;
 use crate::color::Color;
+use crate::cursor::Click;
 use crate::document::{Backdrop, ImageId};
 use crate::geom::Rect;
 use serde::{Deserialize, Serialize};
@@ -81,6 +82,10 @@ pub struct VideoProject {
     /// Playback-rate changes, sorted by `start`, never overlapping.
     #[serde(default)]
     pub speeds: Vec<SpeedSegment>,
+    /// Mouse clicks recorded with the video, from its cursor track (reloaded with the video,
+    /// not saved in the project). Drawn when `cursor.click_effect` is not `None`.
+    #[serde(skip)]
+    pub clicks: Vec<Click>,
 }
 
 /// A zoomed stretch of the source timeline (source seconds).
@@ -247,6 +252,7 @@ impl VideoProject {
             cursor: CursorStyle::default(),
             motion: MotionStyle::default(),
             speeds: Vec::new(),
+            clicks: Vec::new(),
         }
     }
 
@@ -307,7 +313,10 @@ impl VideoProject {
 
     /// No cuts, no visible markups and no styling: a stream copy reproduces it exactly.
     pub fn is_plain_trim(&self) -> bool {
-        self.cuts.is_empty() && self.markups.iter().all(|m| m.hidden) && !self.is_styled()
+        self.cuts.is_empty()
+            && self.markups.iter().all(|m| m.hidden)
+            && !self.is_styled()
+            && !self.shows_clicks()
     }
 
     /// Visible part of the source in whole pixels: the crop clamped to the frame (at least
@@ -358,6 +367,23 @@ impl VideoProject {
             || self.zooms.iter().any(|z| !z.disabled)
             || self.cursor.mode != CursorMode::Recorded
             || self.speeds.iter().any(|s| s.rate != 1.0)
+    }
+
+    /// True when click effects will be drawn.
+    pub fn shows_clicks(&self) -> bool {
+        self.cursor.click_effect != ClickEffect::None && !self.clicks.is_empty()
+    }
+
+    /// Where source time `t` lands in the exported video, or `None` when it is trimmed or cut.
+    pub fn output_time(&self, t: f64) -> Option<f64> {
+        let mut offset = 0.0;
+        for (s, e) in self.segments() {
+            if t >= s && t < e {
+                return Some(offset + t - s);
+            }
+            offset += e - s;
+        }
+        None
     }
 }
 
@@ -425,6 +451,18 @@ mod tests {
         p.backdrop.aspect = Some(1.0);
         assert_eq!(p.composed_size(None), (2040, 2040));
         assert_eq!(p.composed_size(Some(1080)), (1080, 1080));
+    }
+
+    #[test]
+    fn output_time_skips_cuts() {
+        let mut p = VideoProject::new("a.mp4".into(), 60.0, 1920, 1080);
+        p.set_trim(5.0, 50.0);
+        p.add_cut(10.0, 20.0);
+        assert_eq!(p.output_time(4.0), None);
+        assert_eq!(p.output_time(6.0), Some(1.0));
+        assert_eq!(p.output_time(15.0), None);
+        assert_eq!(p.output_time(21.0), Some(6.0));
+        assert_eq!(p.output_time(50.0), None);
     }
 
     #[test]

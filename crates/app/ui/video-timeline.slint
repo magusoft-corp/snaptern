@@ -1,4 +1,4 @@
-import { Theme } from "theme.slint";
+import { Theme, ToolButton } from "theme.slint";
 
 export struct VideoMarkup {
     id: int,
@@ -146,6 +146,8 @@ export component Timeline inherits Rectangle {
     in property <[VideoTick]> ticks;
     in property <image> filmstrip;
     in property <image> hatch;
+    // Rows for markup bars: at least 3, one more for every further overlap.
+    in property <int> lane-count: 3;
 
     callback seek(time: float, final: bool);
     callback trim(start: float, end: float, final: bool);
@@ -154,16 +156,22 @@ export component Timeline inherits Rectangle {
     callback remove-cut(index: int);
     // The restore button of a removed range was entered or left (for the shared tooltip).
     callback tip-hover(string, bool, length, length, length, length);
+    // An edge of a removed range dragged to a new time.
+    callback cut-time(index: int, start: float, end: float, final: bool);
+    // A click on empty lane space (not on a markup bar).
+    callback deselect();
 
     property <length> pad: 30px;
     property <length> track-x: pad;
     property <length> track-w: max(1px, self.width - 2 * pad);
-    property <length> ruler-y: 8px;
-    property <length> strip-y: 28px;
+    // The playhead knob sits above the ruler labels so it never hides them.
+    property <length> knob-y: 2px;
+    property <length> ruler-y: 13px;
+    property <length> strip-y: 32px;
     property <length> strip-h: 56px;
     property <length> lanes-y: strip-y + strip-h + 10px;
-    property <length> lane-h: 20px;
-    property <length> lane-gap: 4px;
+    property <length> lane-h: lane-count > 5 ? 14px : 20px;
+    property <length> lane-gap: lane-count > 5 ? 3px : 4px;
     // 0 = idle, 1 = trim start, 2 = trim end, 3 = scrubbing
     property <int> drag-mode;
     // Nothing to trim while the video is loading or couldn't be opened.
@@ -181,7 +189,7 @@ export component Timeline inherits Rectangle {
         abs((x - target) / 1px) <= 9
     }
 
-    height: lanes-y + 3 * lane-h + 2 * lane-gap + 12px;
+    height: lanes-y + lane-count * lane-h + (lane-count - 1) * lane-gap + 12px;
     background: Theme.toolbar-bg;
 
     Rectangle {
@@ -198,7 +206,7 @@ export component Timeline inherits Rectangle {
         height: 16px;
         Rectangle {
             x: 0;
-            y: 10px;
+            y: 11px;
             width: 1px;
             height: 6px;
             background: Theme.text-tertiary;
@@ -208,7 +216,7 @@ export component Timeline inherits Rectangle {
             x: 4px;
             y: 0;
             text: tick.label;
-            font-size: 10px;
+            font-size: Theme.font-small;
             color: Theme.text-secondary;
         }
     }
@@ -360,32 +368,48 @@ export component Timeline inherits Rectangle {
             vertical-alignment: top;
         }
 
-        Rectangle {
-            width: 20px;
-            height: 20px;
-            border-radius: 10px;
-            background: restore.has-hover ? #ffffff : #ffffffcc;
-            accessible-role: button;
-            accessible-label: "Restore removed part";
-            accessible-action-default => { root.remove-cut(i); }
-            Image {
-                source: @image-url("icons/undo-2.svg");
-                width: 12px;
-                height: 12px;
-                colorize: #000000d9;
+        // Drag the ends to change what is removed.
+        for side in [0, 1]: TouchArea {
+            x: side == 0 ? 0 : parent.width - self.width;
+            width: min(6px, parent.width / 2);
+            enabled: root.enabled;
+            mouse-cursor: ew-resize;
+            property <float> t: root.time-at(self.absolute-position.x + self.mouse-x - root.absolute-position.x);
+            moved => {
+                if (self.pressed) {
+                    root.cut-time(i, side == 0 ? min(self.t, cut.end - 0.05) : cut.start, side == 1 ? max(self.t, cut.start + 0.05) : cut.end, false);
+                }
             }
+            pointer-event(event) => {
+                if (event.button == PointerEventButton.left && event.kind == PointerEventKind.up) {
+                    root.cut-time(i, cut.start, cut.end, true);
+                }
+            }
+        }
 
-            restore := TouchArea {
+        // Too narrow for a button: undo brings the part back.
+        if parent.width >= 26px: Rectangle {
+            width: 22px;
+            height: 22px;
+            border-radius: 11px;
+            background: Theme.control-bg;
+            drop-shadow-blur: 3px;
+            drop-shadow-color: #00000059;
+            ToolButton {
+                size: 22px;
+                icon-size: 12px;
+                icon: @image-url("icons/undo-2.svg");
+                tooltip: "Restore Removed Part";
+                external-tip: true;
                 enabled: root.enabled;
-                mouse-cursor: pointer;
                 clicked => { root.remove-cut(i); }
-                changed has-hover => { root.tip-hover("restore", self.has-hover, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                hover-changed(h) => { root.tip-hover("restore", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
             }
         }
     }
 
     // Markup lanes
-    for lane in [0, 1, 2]: Rectangle {
+    for lane in root.lane-count: Rectangle {
         x: root.track-x;
         y: root.lanes-y + lane * (root.lane-h + root.lane-gap);
         width: root.track-w;
@@ -404,9 +428,20 @@ export component Timeline inherits Rectangle {
         vertical-alignment: center;
     }
 
+    // Empty lane space: seek there and drop the selection (bars on top take their own clicks).
+    TouchArea {
+        y: root.lanes-y;
+        height: root.height - self.y;
+        enabled: root.live;
+        clicked => {
+            root.deselect();
+            root.seek(root.time-at(self.mouse-x), true);
+        }
+    }
+
     for row in root.markups: MarkupBar {
         x: root.tx(row.start);
-        y: root.lanes-y + mod(row.lane, 3) * (root.lane-h + root.lane-gap);
+        y: root.lanes-y + row.lane * (root.lane-h + root.lane-gap);
         width: max(8px, root.tx(row.end) - self.x);
         height: root.lane-h;
         markup: row;
@@ -419,16 +454,16 @@ export component Timeline inherits Rectangle {
     // Playhead
     if root.live: Rectangle {
         x: root.tx(root.position) - 1px;
-        y: root.ruler-y + 6px;
+        y: root.knob-y + 6px;
         width: 2px;
         height: root.height - self.y - 8px;
         background: Theme.red;
         Rectangle {
-            x: -5px;
+            x: -4px;
             y: -6px;
-            width: 12px;
-            height: 12px;
-            border-radius: 6px;
+            width: 10px;
+            height: 10px;
+            border-radius: 5px;
             background: Theme.red;
             border-width: 1.5px;
             border-color: #ffffff;

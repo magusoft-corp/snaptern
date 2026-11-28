@@ -4,8 +4,8 @@
 //! process that owns the selection must stay alive and answer paste requests, and encoding
 //! a large screenshot for the clipboard must not block the UI thread.
 //!
-//! CONTRACT used by other windows: `copy_image`, `copy_text`, `paste_image`, `paste`,
-//! `change_count`.
+//! CONTRACT used by other windows: `copy_image`, `copy_text`, `copy_files`, `paste_image`,
+//! `paste`, `change_count`.
 
 use std::sync::OnceLock;
 use std::sync::mpsc::{Sender, channel};
@@ -13,6 +13,7 @@ use std::sync::mpsc::{Sender, channel};
 enum Request {
     Image(image::RgbaImage),
     Text(String),
+    Files(Vec<std::path::PathBuf>),
     PasteImage(Sender<Option<image::RgbaImage>>),
     Paste(Sender<Option<Pasted>>),
 }
@@ -63,6 +64,11 @@ fn worker() -> anyhow::Result<&'static Sender<Request>> {
                                     log::warn!("copying text failed: {e}");
                                 }
                             }
+                            Request::Files(files) => {
+                                if let Err(e) = clipboard.set().file_list(&files) {
+                                    log::warn!("copying files failed: {e}");
+                                }
+                            }
                             Request::PasteImage(reply) => {
                                 let _ = reply.send(read_image(&mut clipboard));
                             }
@@ -101,6 +107,13 @@ pub fn copy_image(image: &image::RgbaImage) -> anyhow::Result<()> {
 pub fn copy_text(text: &str) -> anyhow::Result<()> {
     worker()?
         .send(Request::Text(text.to_string()))
+        .map_err(|_| anyhow::anyhow!("clipboard unavailable"))
+}
+
+/// Puts file references on the clipboard, to paste into a file manager, chat or mail.
+pub fn copy_files(files: &[std::path::PathBuf]) -> anyhow::Result<()> {
+    worker()?
+        .send(Request::Files(files.to_vec()))
         .map_err(|_| anyhow::anyhow!("clipboard unavailable"))
 }
 

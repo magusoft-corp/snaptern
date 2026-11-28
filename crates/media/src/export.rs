@@ -4,6 +4,7 @@ use crate::encoders::{H264Encoder, h264_encoder, has_encoder, webm_codec_args, w
 use crate::process::{FfmpegProcess, SpawnOptions};
 use crate::{MediaError, MediaInfo, OverlayFn, ProgressFn, probe};
 use image::RgbaImage;
+use snaptern_core::cursor::{RIPPLE_SECONDS, RIPPLE_STEPS, ripple, ripple_radius};
 use snaptern_core::video::{ExportOptions, VideoFormat, VideoProject};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
@@ -63,6 +64,9 @@ fn can_stream_copy(
     if segments.len() != 1 || !visible_markups(project, &segments).is_empty() {
         return false;
     }
+    if !visible_clicks(project).is_empty() {
+        return false;
+    }
     if options.height.is_some_and(|h| h != info.height) {
         return false;
     }
@@ -113,6 +117,124 @@ fn visible_markups(project: &VideoProject, segments: &[(f64, f64)]) -> Vec<usize
         })
         .map(|(i, _)| i)
         .collect()
+}
+
+/// Clicks that land inside the kept segments: (output time, output end of that segment, x, y).
+fn visible_clicks(project: &VideoProject) -> Vec<(f64, f64, f32, f32)> {
+    if !project.shows_clicks() {
+        return Vec::new();
+    }
+    let mut segment_ends = Vec::new();
+    let mut offset = 0.0;
+    for (s, e) in project.segments() {
+        offset += e - s;
+        segment_ends.push(offset);
+    }
+    let mut out: Vec<(f64, f64, f32, f32)> = project
+        .clicks
+        .iter()
+        .filter_map(|c| {
+            let o = project.output_time(c.t)?;
+            let end = *segment_ends.iter().find(|&&end| end > o)?;
+            Some((o, end, c.x, c.y))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
+/// One frame of the click ripple, centered in a square image, for a video `video_height` px tall.
+/// Straight alpha: a translucent dark disc inside a white ring with a thin dark edge, so it reads
+/// on light and dark content alike.
+pub fn click_ripple(progress: f64, video_height: u32) -> RgbaImage {
+    let max = ripple_radius(video_height);
+    let stroke = (max * 0.1).max(2.0);
+    let size = (2.0 * (max + stroke + 3.0)).ceil() as u32;
+    let (fraction, alpha) = ripple(progress);
+    let radius = max * fraction;
+    let c = size as f32 / 2.0;
+    let mut img = RgbaImage::new(size, size);
+    let cover = |v: f32| v.clamp(0.0, 1.0);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let d = ((x as f32 + 0.5 - c).powi(2) + (y as f32 + 0.5 - c).powi(2)).sqrt();
+        let layers = [
+            ([0.0, 0.0, 0.0], 0.2 * cover(radius - d + 0.5)),
+            (
+                [0.0, 0.0, 0.0],
+                0.35 * cover(stroke / 2.0 + 1.0 - (d - radius).abs() + 0.5),
+            ),
+            (
+                [1.0, 1.0, 1.0],
+                0.95 * cover(stroke / 2.0 - (d - radius).abs() + 0.5),
+            ),
+        ];
+        let (mut rgb, mut a) = ([0.0f32; 3], 0.0f32);
+        for (color, la) in layers {
+            let la = la * alpha;
+            let out = la + a * (1.0 - la);
+            if out > 0.0 {
+                for i in 0..3 {
+                    rgb[i] = (color[i] * la + rgb[i] * a * (1.0 - la)) / out;
+                }
+            }
+            a = out;
+        }
+        *p = image::Rgba([
+            (rgb[0] * 255.0).round() as u8,
+            (rgb[1] * 255.0).round() as u8,
+            (rgb[2] * 255.0).round() as u8,
+            (a * 255.0).round() as u8,
+        ]);
+    }
+    img
+}
+
+/// One ripple step drawn wherever a click is at that step: (start, end, x, y) in output time
+/// and top-left pixel position.
+struct ClickLayer {
+    path: PathBuf,
+    spans: Vec<(f64, f64, i64, i64)>,
+}
+
+/// Writes one PNG per ripple step and lists when and where each step shows.
+fn build_click_layers(
+    project: &VideoProject,
+    height: u32,
+    dir: &Path,
+) -> Result<Vec<ClickLayer>, MediaError> {
+    let clicks = visible_clicks(project);
+    if clicks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let step = RIPPLE_SECONDS / RIPPLE_STEPS as f64;
+    let mut layers = Vec::new();
+    for k in 0..RIPPLE_STEPS {
+        let img = click_ripple((k as f64 + 0.5) / RIPPLE_STEPS as f64, height);
+        let half = i64::from(img.width() / 2);
+        let mut spans: Vec<(f64, f64, i64, i64)> = Vec::new();
+        for &(o, end, x, y) in &clicks {
+            let a = o + k as f64 * step;
+            let b = (a + step).min(end);
+            if b - a < EPS {
+                continue;
+            }
+            // One overlay shows one position at a time: an earlier span yields to a later one.
+            if let Some(last) = spans.last_mut()
+                && last.1 > a
+            {
+                last.1 = a;
+            }
+            spans.push((a, b, x.round() as i64 - half, y.round() as i64 - half));
+        }
+        spans.retain(|s| s.1 - s.0 > EPS);
+        if spans.is_empty() {
+            continue;
+        }
+        let path = dir.join(format!("click-{k}.png"));
+        write_png(&img, &path)?;
+        layers.push(ClickLayer { path, spans });
+    }
+    Ok(layers)
 }
 
 /// A rendered markup layer and the output-time intervals where it is shown.
@@ -339,12 +461,14 @@ pub fn export(
                 (info.width, info.height),
                 dir.path(),
             )?;
+            let clicks = build_click_layers(project, info.height, dir.path())?;
             let job = Job {
                 source: &project.source,
                 info: &info,
                 options,
                 segments: &segments,
                 layers: &layers,
+                clicks: &clicks,
                 output: &part.path,
                 total,
             };
@@ -411,6 +535,7 @@ struct Job<'a> {
     options: &'a ExportOptions,
     segments: &'a [(f64, f64)],
     layers: &'a [OverlayLayer],
+    clicks: &'a [ClickLayer],
     output: &'a Path,
     total: f64,
 }
@@ -436,6 +561,13 @@ impl Job<'_> {
         for l in self.layers {
             args.extend([s("-i"), l.path.to_string_lossy().into_owned()]);
         }
+        for l in self.clicks {
+            args.extend([s("-i"), l.path.to_string_lossy().into_owned()]);
+        }
+    }
+
+    fn input_count(&self) -> usize {
+        self.segments.len() + self.layers.len() + self.clicks.len()
     }
 
     /// Filter graph up to the label `[vbase]` (cut, burned-in, resampled and scaled frames) and,
@@ -482,6 +614,27 @@ impl Job<'_> {
                 n + k,
                 l.x,
                 l.y
+            ));
+            cur = next;
+        }
+        for (k, l) in self.clicks.iter().enumerate() {
+            let when = |&(a, b, _, _): &(f64, f64, i64, i64)| {
+                format!("gte(t\\,{})*lt(t\\,{})", t(a), t(b))
+            };
+            let enable = l.spans.iter().map(when).collect::<Vec<_>>().join("+");
+            let coord = |pick: fn(&(f64, f64, i64, i64)) -> i64| {
+                l.spans
+                    .iter()
+                    .map(|span| format!("{}*({})", when(span), pick(span)))
+                    .collect::<Vec<_>>()
+                    .join("+")
+            };
+            let next = format!("click{k}");
+            g.push_str(&format!(
+                "[{cur}][{}:v]overlay=x='{}':y='{}':eof_action=repeat:enable='{enable}'[{next}];",
+                n + self.layers.len() + k,
+                coord(|s| s.2),
+                coord(|s| s.3),
             ));
             cur = next;
         }
@@ -604,7 +757,7 @@ impl Job<'_> {
         };
         let mut a = Vec::new();
         self.inputs(&mut a);
-        let pal_index = self.segments.len() + self.layers.len();
+        let pal_index = self.input_count();
         a.extend([s("-i"), palette.to_string_lossy().into_owned()]);
         a.extend([
             s("-filter_complex"),

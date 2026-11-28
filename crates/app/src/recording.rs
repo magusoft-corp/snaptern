@@ -5,7 +5,7 @@ use crate::RecordingHud;
 use crate::app::App;
 use crate::window_flags::{Flags, with_flags};
 use slint::ComponentHandle;
-use snaptern_capture::{RecordConfig, RecordTarget, Recorder};
+use snaptern_capture::{DisplayInfo, RecordConfig, RecordCursor, RecordTarget, Recorder};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -53,8 +53,10 @@ pub fn start(app: &Rc<App>, target: RecordTarget) {
         fps: settings.record_fps.clamp(1, 120),
         microphone: settings.record_microphone,
         system_audio: settings.record_system_audio,
-        show_cursor: true,
-        cursor: None,
+        // Until the recorder honours `cursor`, `show_cursor` keeps the pointer in the frames for
+        // Editable too (no recording without a cursor before the editor can draw one).
+        show_cursor: settings.record_cursor != RecordCursor::Hidden,
+        cursor: Some(settings.record_cursor),
         output,
     };
     let recorder = match Recorder::start(config) {
@@ -70,7 +72,9 @@ pub fn start(app: &Rc<App>, target: RecordTarget) {
     let Ok(hud) = with_flags(Flags::HUD, RecordingHud::new) else {
         return;
     };
-    place_hud(&hud, &target);
+    let audio_failed = recorder.warnings().iter().any(|w| w.contains("audio"));
+    hud.set_mic(settings.record_microphone && !audio_failed);
+    let spot = hud_spot(&target);
     {
         let app = app.clone();
         hud.on_stop(move || {
@@ -80,8 +84,13 @@ pub fn start(app: &Rc<App>, target: RecordTarget) {
     }
     hud.on_discard(|| slint::Timer::single_shot(Duration::ZERO, discard));
     hud.on_toggle_pause(toggle_pause);
-    if let Err(e) = with_flags(Flags::HUD, || hud.show()) {
-        log::warn!("recording HUD: {e}");
+    // Without a spot outside the recording, the HUD stays hidden; the tray and the record
+    // shortcut stop it (the countdown said so).
+    if let Some((x, y)) = spot {
+        hud.window().set_position(slint::LogicalPosition::new(x, y));
+        if let Err(e) = with_flags(Flags::HUD, || hud.show()) {
+            log::warn!("recording HUD: {e}");
+        }
     }
 
     let blink = Rc::new(Cell::new(true));
@@ -111,42 +120,134 @@ pub fn start(app: &Rc<App>, target: RecordTarget) {
     crate::tray::set_recording(true);
 }
 
-/// Top center of the recorded display, or just outside a recorded region.
-fn place_hud(hud: &RecordingHud, target: &RecordTarget) {
-    let displays = snaptern_capture::displays().unwrap_or_default();
-    let _ = hud;
-    let (w, h) = (HUD_SIZE.0, HUD_SIZE.1);
-    let pos = match target {
+/// A rectangle in logical desktop coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Area {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+impl Area {
+    fn of(d: &DisplayInfo) -> Area {
+        Area {
+            x: d.x as f32,
+            y: d.y as f32,
+            w: d.width as f32,
+            h: d.height as f32,
+        }
+    }
+
+    fn contains_center_of(&self, o: &Area) -> bool {
+        let (cx, cy) = (o.x + o.w / 2.0, o.y + o.h / 2.0);
+        cx >= self.x && cx < self.x + self.w && cy >= self.y && cy < self.y + self.h
+    }
+
+    fn overlaps(&self, o: &Area) -> bool {
+        self.x < o.x + o.w && o.x < self.x + self.w && self.y < o.y + o.h && o.y < self.y + self.h
+    }
+}
+
+/// Screen recordings include our own windows unless the OS can exclude them.
+fn hud_excluded_from_capture() -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
+/// Where the HUD goes for `target`, or `None` when it would end up in the recording.
+fn hud_spot(target: &RecordTarget) -> Option<(f32, f32)> {
+    // Wayland compositors place windows themselves: the HUD could land anywhere.
+    if snaptern_capture::is_wayland() {
+        return None;
+    }
+    let displays: Vec<Area> = snaptern_capture::displays()
+        .unwrap_or_default()
+        .iter()
+        .map(Area::of)
+        .collect();
+    let area = match target {
         RecordTarget::Region {
-            display,
             x,
             y,
             width,
             height,
-        } => {
-            let d = displays.iter().find(|d| d.id == *display);
-            let bottom = d.map_or(f32::MAX, |d| (d.y + d.height as i32) as f32);
-            let top = d.map_or(0.0, |d| d.y as f32);
-            let cx = *x as f32 + *width as f32 / 2.0 - w / 2.0;
-            let below = (*y + *height as i32) as f32 + 6.0;
-            if below + h <= bottom {
-                Some((cx, below))
-            } else if *y as f32 - h - 6.0 >= top {
-                Some((cx, *y as f32 - h - 6.0))
-            } else {
-                Some((cx, below.min(bottom - h - 12.0)))
-            }
-        }
-        RecordTarget::Display(id) => displays
+            ..
+        } => Area {
+            x: *x as f32,
+            y: *y as f32,
+            w: *width as f32,
+            h: *height as f32,
+        },
+        RecordTarget::Display(id) => snaptern_capture::displays()
+            .unwrap_or_default()
             .iter()
             .find(|d| d.id == *id)
-            .map(|d| (d.x as f32 + (d.width as f32 - w) / 2.0, d.y as f32 + 36.0)),
-        RecordTarget::Window(_) => crate::capture_flow::primary_display()
-            .map(|d| (d.x as f32 + (d.width as f32 - w) / 2.0, d.y as f32 + 36.0)),
+            .map(Area::of)?,
+        RecordTarget::Window(id) => snaptern_capture::windows()
+            .unwrap_or_default()
+            .iter()
+            .find(|w| w.id == *id)
+            .map(|w| Area {
+                x: w.x as f32,
+                y: w.y as f32,
+                w: w.width as f32,
+                h: w.height as f32,
+            })
+            .or_else(|| crate::capture_flow::primary_display().map(|d| Area::of(&d)))?,
     };
-    if let Some((x, y)) = pos {
-        hud.window().set_position(slint::LogicalPosition::new(x, y));
+    place(&displays, area, HUD_SIZE, hud_excluded_from_capture())
+}
+
+/// Just below or above the recorded `area` on its display; else, when the HUD is excluded from
+/// capture, top center of that display; else top center of a display that isn't recorded.
+fn place(displays: &[Area], area: Area, size: (f32, f32), excluded: bool) -> Option<(f32, f32)> {
+    let (w, h) = size;
+    let display = displays
+        .iter()
+        .find(|d| d.contains_center_of(&area))
+        .or(displays.first())
+        .copied()?;
+    let margin = 8.0;
+    let cx = (area.x + (area.w - w) / 2.0)
+        .min(display.x + display.w - w - margin)
+        .max(display.x + margin);
+    let below = area.y + area.h + 6.0;
+    if below + h <= display.y + display.h - margin {
+        return Some((cx, below));
     }
+    let above = area.y - h - 6.0;
+    if above >= display.y + margin {
+        return Some((cx, above));
+    }
+    let top_center = |d: &Area| (d.x + (d.w - w) / 2.0, d.y + 36.0);
+    if excluded {
+        return Some(top_center(&display));
+    }
+    displays.iter().find(|d| !d.overlaps(&area)).map(top_center)
+}
+
+/// Shown in the countdown when the HUD will stay hidden: how to stop without it.
+pub fn hidden_hud_hint(app: &Rc<App>, target: &RecordTarget) -> Option<String> {
+    if hud_spot(target).is_some() {
+        return None;
+    }
+    let shortcut = app.settings.borrow().hotkeys.record_screen.replace(
+        "CmdOrCtrl",
+        if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl"
+        },
+    );
+    Some(if shortcut.is_empty() {
+        "The recording controls stay hidden so they aren't recorded. Stop from the tray icon."
+            .into()
+    } else {
+        format!(
+            "The recording controls stay hidden so they aren't recorded. \
+             Press {shortcut} or use the tray icon to stop."
+        )
+    })
 }
 
 pub fn format_elapsed(d: Duration) -> String {
@@ -214,15 +315,57 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
         w.set_backdrop(crate::imaging::to_slint(&crate::shots::demo_image(
             640, 160,
         )));
+        w.set_mic(true);
         shot("recording-hud", w.window(), 320, 80);
         w.set_paused(true);
         shot("recording-hud-paused", w.window(), 320, 80);
+        w.set_paused(false);
+        w.set_confirm_discard(true);
+        shot("recording-hud-discard", w.window(), 320, 80);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn area(x: f32, y: f32, w: f32, h: f32) -> Area {
+        Area { x, y, w, h }
+    }
+
+    #[test]
+    fn hud_goes_below_or_above_a_region() {
+        let screen = [area(0.0, 0.0, 1920.0, 1080.0)];
+        let size = (262.0, 72.0);
+        let below = place(&screen, area(100.0, 100.0, 400.0, 300.0), size, false).unwrap();
+        assert_eq!(below, (169.0, 406.0));
+        let above = place(&screen, area(100.0, 700.0, 400.0, 370.0), size, false).unwrap();
+        assert_eq!(above.1, 700.0 - 72.0 - 6.0);
+    }
+
+    #[test]
+    fn full_screen_hud_moves_to_another_display_or_hides() {
+        let left = area(0.0, 0.0, 1920.0, 1080.0);
+        let right = area(1920.0, 0.0, 1280.0, 1024.0);
+        let size = (262.0, 72.0);
+        // Excluded from capture (macOS, Windows): top center of the recorded display.
+        assert_eq!(place(&[left], left, size, true), Some((829.0, 36.0)));
+        // Linux: the other display, or nowhere.
+        assert_eq!(
+            place(&[left, right], left, size, false),
+            Some((2429.0, 36.0))
+        );
+        assert_eq!(place(&[left], left, size, false), None);
+    }
+
+    #[test]
+    fn a_window_uses_its_own_display() {
+        let left = area(0.0, 0.0, 1920.0, 1080.0);
+        let right = area(1920.0, 0.0, 1280.0, 1024.0);
+        let window = area(2000.0, 50.0, 800.0, 600.0);
+        let (x, y) = place(&[left, right], window, (262.0, 72.0), true).unwrap();
+        assert!(x >= 1920.0 && y > 650.0, "{x} {y}");
+    }
 
     #[test]
     fn elapsed_format() {

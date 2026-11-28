@@ -22,6 +22,11 @@ pub fn is_running() -> bool {
 /// Shows a `seconds` countdown (1–10) centered on the display under the cursor, then runs
 /// `then`. Esc or a click cancels.
 pub fn run(seconds: u32, then: impl FnOnce() + 'static) {
+    run_with_hint(seconds, None, then);
+}
+
+/// Like [`run`], with a line of advice under the number (e.g. how to stop a recording).
+pub fn run_with_hint(seconds: u32, hint: Option<String>, then: impl FnOnce() + 'static) {
     let seconds = seconds.clamp(1, 10);
     cancel();
     let Ok(window) = with_flags(Flags::HUD, CountdownWindow::new) else {
@@ -30,10 +35,16 @@ pub fn run(seconds: u32, then: impl FnOnce() + 'static) {
     };
     window.set_seconds(seconds as i32);
     window.set_total(seconds as i32);
+    let (w, h) = if hint.is_some() {
+        (300.0, 300.0)
+    } else {
+        (220.0, 220.0)
+    };
+    window.set_hint(hint.unwrap_or_default().into());
     if let Some(d) = crate::capture_flow::display_under_cursor() {
         window.window().set_position(slint::LogicalPosition::new(
-            d.x as f32 + (d.width as f32 - 220.0) / 2.0,
-            d.y as f32 + (d.height as f32 - 220.0) / 2.0,
+            d.x as f32 + (d.width as f32 - w) / 2.0,
+            d.y as f32 + (d.height as f32 - h) / 2.0,
         ));
     }
     window.on_cancel(cancel);
@@ -84,5 +95,11 @@ pub fn shots(shot: crate::shots::Shot) {
             640, 640,
         )));
         shot("countdown", w.window(), 320, 320);
+        w.set_hint(
+            "The recording controls stay hidden so they aren't recorded. \
+             Press Ctrl+Shift+5 or use the tray icon to stop."
+                .into(),
+        );
+        shot("countdown-hint", w.window(), 320, 320);
     }
 }

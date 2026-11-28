@@ -480,12 +480,13 @@ pub fn start_recording(app: &Rc<App>, delay: Option<u32>) {
 
 /// Countdown (as chosen in `start_recording`), then recording of `target`.
 pub fn record(app: &Rc<App>, target: RecordTarget) {
+    let hint = crate::recording::hidden_hud_hint(app, &target);
     let app = app.clone();
     let delay = record_countdown(RECORD_DELAY.with(|d| d.take()));
     if delay == 0 {
         crate::recording::start(&app, target);
     } else {
-        crate::countdown::run(delay, move || crate::recording::start(&app, target));
+        crate::countdown::run_with_hint(delay, hint, move || crate::recording::start(&app, target));
     }
 }
 

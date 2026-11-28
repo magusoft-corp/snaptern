@@ -37,7 +37,9 @@ mod probe;
 pub mod process;
 
 pub use encoders::{H264Encoder, h264_encoder, webm_encoder};
-pub use export::{ExportMethod, GIF_DEFAULT_FPS, GIF_DEFAULT_MAX_WIDTH, export_method};
+pub use export::{
+    ExportMethod, GIF_DEFAULT_FPS, GIF_DEFAULT_MAX_WIDTH, click_ripple, export_method,
+};
 pub use frames::{AudioReader, FrameReader, FrameReaderOptions, extract_keyframe};
 pub use probe::keyframes;
 
