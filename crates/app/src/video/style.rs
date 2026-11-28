@@ -509,13 +509,39 @@ fn even(v: f32) -> u32 {
     v + v % 2
 }
 
-/// Output canvas of a styled export: the backdrop canvas of the cropped source, scaled
-/// uniformly to `height` when that is smaller (never up), with even sides for H.264.
+/// Output canvas of a styled export: the backdrop canvas of the cropped source (with a fixed
+/// aspect no longer than the recording's longer side: 9:16 of a 1600×1000 recording is
+/// 900×1600, not 1728×3072), scaled uniformly to `height` when that is smaller (never up), with even
+/// sides for H.264.
 pub fn canvas_size(project: &VideoProject, height: Option<u32>) -> (u32, u32) {
     let (cw, ch) = crop_size(project);
     let (w, h) = backdrop_canvas(&project.backdrop, cw, ch);
-    let s = height.map_or(1.0, |target| (target as f32 / h).min(1.0));
+    let longest = project.width.max(project.height).max(2) as f32;
+    let fixed = project.backdrop.enabled && project.backdrop.aspect.is_some();
+    let mut s = if fixed {
+        (longest / w.max(h)).min(1.0)
+    } else {
+        1.0
+    };
+    if let Some(target) = height {
+        s = s.min(target as f32 / h);
+    }
     (even(w * s), even(h * s))
+}
+
+/// [`canvas_size`] for an export: GIFs without a chosen height stay within the usual GIF
+/// width ([`snaptern_media::GIF_DEFAULT_MAX_WIDTH`]).
+pub fn export_canvas(project: &VideoProject, options: &ExportOptions) -> (u32, u32) {
+    let (w, h) = canvas_size(project, options.height);
+    let max_w = snaptern_media::GIF_DEFAULT_MAX_WIDTH;
+    if options.format == snaptern_core::video::VideoFormat::Gif
+        && options.height.is_none()
+        && w > max_w
+    {
+        let s = max_w as f32 / w as f32;
+        return (even(w as f32 * s), even(h as f32 * s));
+    }
+    (w, h)
 }
 
 /// Canvas aspect presets of the export sheet, as indices into `backdrop_ui::ASPECTS`.
@@ -902,7 +928,7 @@ pub fn export_styled(
 ) -> Result<(), MediaError> {
     let track = load_track(&project.source);
     let timelines = Timelines::build(project, track.as_ref());
-    let canvas = canvas_size(project, options.height);
+    let canvas = export_canvas(project, options);
     let mut cursor = project.cursor;
     if !can_style_cursor(track.as_ref()) {
         cursor.mode = CursorMode::Recorded;
@@ -1031,6 +1057,9 @@ pub struct Styling {
     pub persist: bool,
     /// The project as last loaded or saved.
     saved: Option<VideoProject>,
+    /// The saved project when the window opened (`Some(None)`: there was none), so
+    /// "Don't Save" can put it back.
+    opened: Option<Option<VideoProject>>,
     track: Option<CursorTrack>,
     selected_zoom: Option<u64>,
     /// Progress text while captions are generated.
@@ -1063,10 +1092,12 @@ impl Editor {
         match saved {
             Some(project) => {
                 st.next_id = project.markups.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+                sty.opened = Some(Some(project.clone()));
                 st.project = project;
                 sty.saved = Some(st.project.clone());
             }
             None => {
+                sty.opened = Some(None);
                 // A webcam or shortcuts recorded with the screen show from the start.
                 st.project.camera.enabled = snaptern_core::video::camera_path(&source).is_file();
                 st.project.camera.offset = snaptern_core::video::camera_offset(&source);
@@ -1096,6 +1127,29 @@ impl Editor {
             }
         }
         sty.track = track;
+    }
+
+    /// "Don't Save": the saved project goes back to how it was when the window opened
+    /// (edits are autosaved as they happen).
+    pub(super) fn discard_edits(&self) {
+        let mut sty = self.style.borrow_mut();
+        if !sty.persist {
+            return;
+        }
+        // Nothing may autosave over the restored project while the window closes.
+        sty.persist = false;
+        let source = self.state.borrow().project.source.clone();
+        match &sty.opened {
+            Some(Some(project)) => {
+                if let Err(e) = save_sidecar(project) {
+                    log::warn!("restoring the video project: {e}");
+                }
+            }
+            Some(None) => {
+                let _ = std::fs::remove_file(project_sidecar_path(&source));
+            }
+            None => {}
+        }
     }
 
     /// Writes the sidecar when the project differs from the saved one.
@@ -1694,7 +1748,7 @@ impl Editor {
         if !st.project.is_styled() {
             return None;
         }
-        let size = canvas_size(&st.project, options.height);
+        let size = export_canvas(&st.project, options);
         let note = "The video is re-encoded with its backdrop, zooms and cursor style.";
         Some((size, note.to_string()))
     }
@@ -2075,9 +2129,16 @@ mod tests {
         assert_eq!(canvas_preset(&p.backdrop), 2);
         let (w, h) = canvas_size(&p, None);
         assert!((w as f32 / h as f32 - 9.0 / 16.0).abs() < 0.01, "{w}x{h}");
-        assert!(w >= 1920 && w % 2 == 0 && h % 2 == 0);
+        assert!(h == 1920 && w % 2 == 0 && h % 2 == 0, "{w}x{h}");
         assert!(set_canvas_preset(&mut p.backdrop, 0));
         assert_eq!(p.backdrop.aspect, None);
+        // GIFs keep the usual GIF width.
+        p.backdrop.enabled = false;
+        let gif = ExportOptions {
+            format: snaptern_core::video::VideoFormat::Gif,
+            ..ExportOptions::default()
+        };
+        assert_eq!(export_canvas(&p, &gif), (960, 540));
     }
 
     #[test]

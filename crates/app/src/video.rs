@@ -2036,6 +2036,7 @@ impl Editor {
                 }
             }
             1 => {
+                self.discard_edits();
                 if let Some(done) = self.close_pending.take() {
                     done(true);
                 }

@@ -559,7 +559,15 @@ impl VideoProject {
             .layout(crop.width as u32, crop.height as u32)
             .canvas;
         let (cw, ch) = (canvas.width.max(1) as f64, canvas.height.max(1) as f64);
-        let scale = height.filter(|h| *h > 0).map_or(1.0, |h| f64::from(h) / ch);
+        // Without a height, a fixed-aspect canvas is no longer than the recording's longer
+        // side (9:16 of a landscape recording shrinks instead of growing past it).
+        let longest = f64::from(self.width.max(self.height).max(2));
+        let fit = if self.backdrop.enabled && self.backdrop.aspect.is_some() {
+            (longest / cw.max(ch)).min(1.0)
+        } else {
+            1.0
+        };
+        let scale = height.filter(|h| *h > 0).map_or(fit, |h| f64::from(h) / ch);
         let even = |v: f64| (((v / 2.0).round() as u32) * 2).max(2);
         (even(cw * scale), even(ch * scale))
     }
@@ -657,7 +665,7 @@ mod tests {
         p.backdrop.enabled = true;
         p.backdrop.padding = 60.0;
         p.backdrop.aspect = Some(1.0);
-        assert_eq!(p.composed_size(None), (2040, 2040));
+        assert_eq!(p.composed_size(None), (1920, 1920));
         assert_eq!(p.composed_size(Some(1080)), (1080, 1080));
     }
 
