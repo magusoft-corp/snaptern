@@ -5,6 +5,8 @@
 //! * macOS, Windows, and Linux without a notification server: a floating card in the
 //!   bottom-right screen corner (like the macOS screenshot thumbnail).
 //!
+//! The same channels announce a new Snaptern release ([`update_available`]).
+//!
 //! The newest capture stays in memory so a click opens it instantly; every capture that
 //! isn't saved yet is also written to the cache folder so older notifications still work.
 
@@ -19,6 +21,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 const CARD_VISIBLE_FOR: Duration = Duration::from_secs(6);
+const UPDATE_CARD_VISIBLE_FOR: Duration = Duration::from_secs(15);
 const KEEP_PENDING: usize = 20;
 const CACHE_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
 
@@ -39,6 +42,7 @@ struct State {
     next_id: u32,
     pending: VecDeque<Pending>,
     card: Option<(CaptureNotice, slint::Timer)>,
+    update_card: Option<(CaptureNotice, slint::Timer)>,
 }
 
 thread_local! {
@@ -192,33 +196,110 @@ fn show_card(id: u32) {
             activate(id, "save");
         });
         w.on_dismiss(hide_card);
-        w.set_shown(true);
-        if let Err(e) = with_flags(Flags::TOAST, || w.show()) {
-            log::warn!("capture notice: {e}");
+        show_in_corner(w, timer, CARD_VISIBLE_FOR, hide_card);
+    });
+}
+
+/// Shows a card in the bottom-right corner of the primary display and hides it after
+/// `visible_for` unless the pointer rests on it.
+fn show_in_corner(w: &CaptureNotice, timer: &slint::Timer, visible_for: Duration, hide: fn()) {
+    w.set_shown(true);
+    if let Err(e) = with_flags(Flags::TOAST, || w.show()) {
+        log::warn!("notice card: {e}");
+        return;
+    }
+    if let Some(d) = crate::capture_flow::primary_display() {
+        let win = w.window();
+        let size = win.size().to_logical(win.scale_factor());
+        let (x, y) = (
+            d.x as f32 + d.width as f32 - size.width - 12.0,
+            d.y as f32 + d.height as f32 - size.height - 56.0,
+        );
+        win.set_position(slint::LogicalPosition::new(x, y));
+        log::info!(
+            "notice card shown at {x},{y} size {}x{} scale {}",
+            size.width,
+            size.height,
+            win.scale_factor()
+        );
+    }
+    let weak = w.as_weak();
+    timer.start(slint::TimerMode::Repeated, visible_for, move || {
+        if weak.upgrade().is_some_and(|w| !w.get_hovered()) {
+            hide();
+        }
+    });
+}
+
+/// Announces a new release: a desktop notification on Linux, the corner card elsewhere.
+/// Clicking it opens the release page; "Skip this version" hides the Home banner.
+pub fn update_available(version: &str) {
+    let heading = crate::update::available_text(version);
+    std::thread::spawn(move || {
+        #[cfg(target_os = "linux")]
+        let shown = linux::notify_update(&heading);
+        #[cfg(not(target_os = "linux"))]
+        let shown = false;
+        if !shown {
+            let _ = slint::invoke_from_event_loop(move || show_update_card(&heading));
+        }
+    });
+}
+
+fn update_card(heading: &str) -> Option<CaptureNotice> {
+    let w = with_flags(Flags::TOAST, CaptureNotice::new)
+        .map_err(|e| log::warn!("update notice: {e}"))
+        .ok()?;
+    w.set_heading(heading.into());
+    w.set_detail("Click to open the download page".into());
+    w.set_thumbnail(app_icon());
+    w.set_badge(false);
+    w.set_action_text("Skip".into());
+    w.set_action_icon(slint::Image::default());
+    w.set_open_label("Open the Snaptern download page".into());
+    Some(w)
+}
+
+fn app_icon() -> slint::Image {
+    image::load_from_memory(include_bytes!("../../../assets/icons/snaptern-128.png"))
+        .map(|i| crate::imaging::to_slint(&i.to_rgba8()))
+        .unwrap_or_default()
+}
+
+fn show_update_card(heading: &str) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.update_card.is_none() {
+            s.update_card = update_card(heading).map(|w| (w, slint::Timer::default()));
+        }
+        let Some((w, timer)) = s.update_card.as_ref() else {
             return;
-        }
-        if let Some(d) = crate::capture_flow::primary_display() {
-            let win = w.window();
-            let size = win.size().to_logical(win.scale_factor());
-            let (x, y) = (
-                d.x as f32 + d.width as f32 - size.width - 12.0,
-                d.y as f32 + d.height as f32 - size.height - 56.0,
-            );
-            win.set_position(slint::LogicalPosition::new(x, y));
-            log::info!(
-                "capture card shown at {x},{y} size {}x{} scale {}",
-                size.width,
-                size.height,
-                win.scale_factor()
-            );
-        }
-        let weak = w.as_weak();
-        timer.start(slint::TimerMode::Repeated, CARD_VISIBLE_FOR, move || {
-            // Keep it up while the pointer rests on it.
-            if weak.upgrade().is_some_and(|w| !w.get_hovered()) {
-                hide_card();
-            }
+        };
+        w.set_heading(heading.into());
+        w.on_open(|| {
+            hide_update_card();
+            crate::update::download();
         });
+        w.on_save(|| {
+            hide_update_card();
+            crate::update::skip();
+        });
+        w.on_dismiss(hide_update_card);
+        show_in_corner(w, timer, UPDATE_CARD_VISIBLE_FOR, hide_update_card);
+    });
+}
+
+fn hide_update_card() {
+    STATE.with(|s| {
+        if let Some((w, timer)) = s.borrow().update_card.as_ref() {
+            timer.stop();
+            let _ = w.hide();
+        }
+    });
+    // Shown at most once per release: free it, outside of its own callback.
+    slint::Timer::single_shot(Duration::ZERO, || {
+        let card = STATE.with(|s| s.borrow_mut().update_card.take());
+        drop(card);
     });
 }
 
@@ -294,6 +375,14 @@ pub fn shots(shot: crate::shots::Shot) {
         w.set_thumbnail(crate::imaging::to_slint(&thumbnail(&demo, 360)));
         shot("capture-notice", w.window(), 440, 130);
     }
+    if let Some(w) = update_card(&crate::update::available_text("0.4.0")) {
+        w.set_stage_width(440.0);
+        w.set_stage_height(130.0);
+        w.set_backdrop(crate::imaging::to_slint(&crate::shots::demo_image(
+            880, 260,
+        )));
+        shot("update-notice", w.window(), 440, 130);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -311,8 +400,14 @@ mod linux {
 
     struct Bus {
         conn: Connection,
-        /// Server notification id → our capture id.
-        ids: Mutex<HashMap<u32, u32>>,
+        /// Server notification id → what it is about.
+        ids: Mutex<HashMap<u32, Target>>,
+    }
+
+    #[derive(Clone, Copy)]
+    enum Target {
+        Capture(u32),
+        Update,
     }
 
     static BUS: OnceLock<Option<Bus>> = OnceLock::new();
@@ -353,13 +448,23 @@ mod linux {
             let Ok((nid, action)) = msg.body().deserialize::<(u32, String)>() else {
                 continue;
             };
-            let capture = BUS
+            let target = BUS
                 .get()
                 .and_then(|b| b.as_ref())
                 .and_then(|b| b.ids.lock().ok()?.get(&nid).copied());
-            if let Some(id) = capture {
-                let _ = slint::invoke_from_event_loop(move || super::activate(id, &action));
-            }
+            let _ = match target {
+                Some(Target::Capture(id)) => {
+                    slint::invoke_from_event_loop(move || super::activate(id, &action))
+                }
+                Some(Target::Update) => slint::invoke_from_event_loop(move || {
+                    if action == "skip" {
+                        crate::update::skip();
+                    } else {
+                        crate::update::download();
+                    }
+                }),
+                None => Ok(()),
+            };
         }
     }
 
@@ -387,6 +492,43 @@ mod linux {
             uri = format!("file://{}", t.display());
             hints.insert("image-path", Value::from(uri.as_str()));
         }
+        send(bus, summary, body, actions, hints, Target::Capture(id))
+    }
+
+    /// "Snaptern X is available" with Download / Skip this version.
+    pub fn notify_update(summary: &str) -> bool {
+        let Some(bus) = bus() else {
+            return false;
+        };
+        let actions = vec![
+            "default",
+            "Download",
+            "download",
+            "Download",
+            "skip",
+            "Skip This Version",
+        ];
+        let mut hints: HashMap<&str, Value> = HashMap::new();
+        hints.insert("desktop-entry", Value::from("com.magusoft.snaptern"));
+        hints.insert("urgency", Value::U8(1));
+        send(
+            bus,
+            summary,
+            "A new version of Snaptern is ready to download.",
+            actions,
+            hints,
+            Target::Update,
+        )
+    }
+
+    fn send(
+        bus: &Bus,
+        summary: &str,
+        body: &str,
+        actions: Vec<&str>,
+        hints: HashMap<&str, Value>,
+        target: Target,
+    ) -> bool {
         let Ok(proxy) = Proxy::new(&bus.conn, DEST, PATH, DEST) else {
             return false;
         };
@@ -405,9 +547,9 @@ mod linux {
         );
         match reply {
             Ok(nid) => {
-                log::info!("desktop notification {nid} sent for capture {id}");
+                log::info!("desktop notification {nid} sent");
                 if let Ok(mut ids) = bus.ids.lock() {
-                    ids.insert(nid, id);
+                    ids.insert(nid, target);
                     if ids.len() > 64 {
                         let min = ids.keys().min().copied();
                         if let Some(min) = min {

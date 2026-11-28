@@ -65,6 +65,6 @@ Trims without markups are saved instantly without losing quality.
 
 ## Settings
 
-Settings (from the Home window or the tray) set the save folder, file-name template, image format, what happens after a capture, delay, cursor, window shadow, shortcuts, recording options and text-recognition languages.
+Settings (Home window or tray) set folders, file names, image format, what happens after a capture, delay, cursor, shadow, shortcuts, recording, OCR languages and the daily check for a new version (never installed automatically).
 Extra recognition models go into the `models` folder shown there.
 Snaptern is free software under the GNU GPL v3.

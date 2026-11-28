@@ -39,6 +39,7 @@ mod scrolling;
 mod selection;
 mod shortcut_conflicts;
 mod toast;
+mod update;
 mod welcome;
 mod window_flags;
 #[cfg(target_os = "linux")]

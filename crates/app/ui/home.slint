@@ -273,6 +273,10 @@ export component HomeWindow inherits Window {
     in property <image> clip-image;
     in property <string> clip-detail;
     callback close-requested();
+    // A newer release ("" = none): banner with Download / Skip this version.
+    in property <string> update-version;
+    callback update-download();
+    callback update-skip();
 
     property <length> margin: 20px;
     property <length> gap: 10px;
@@ -382,6 +386,61 @@ export component HomeWindow inherits Window {
                     y: parent.height - 1px;
                     height: 1px;
                     background: Theme.separator;
+                }
+            }
+
+            // New release
+            if update-version != "": Rectangle {
+                height: 52px;
+                Rectangle {
+                    x: margin;
+                    y: 12px;
+                    width: parent.width - 2 * margin;
+                    height: 40px;
+                    border-radius: Theme.radius + 2px;
+                    background: Theme.accent.with-alpha(Theme.dark ? 0.18 : 0.09);
+                    border-width: 0.5px;
+                    border-color: Theme.accent.with-alpha(0.3);
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 6px;
+                        spacing: 10px;
+                        Image {
+                            source: @image-url("icons/sparkles.svg");
+                            width: 16px;
+                            height: 16px;
+                            y: (parent.height - self.height) / 2;
+                            colorize: Theme.accent;
+                        }
+
+                        Text {
+                            text: "Snaptern " + root.update-version + " is available";
+                            font-size: Theme.font-body;
+                            font-weight: 500;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            LinkButton {
+                                text: "Skip this version";
+                                clicked => { root.update-skip(); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            PillButton {
+                                primary: true;
+                                icon: @image-url("icons/download.svg");
+                                text: "Download";
+                                clicked => { root.update-download(); }
+                            }
+                        }
+                    }
                 }
             }
 

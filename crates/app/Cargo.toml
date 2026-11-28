@@ -32,6 +32,11 @@ mouse_position = "0.1"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 open = "5"
 auto-launch = "0.6"
+# Update check: small blocking HTTPS client with rustls (no OpenSSL).
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "global_shortcuts"] }
