@@ -1,6 +1,6 @@
 //! Demo states of the video editor for `--screenshots` (see shots.rs).
 
-use super::{Editor, decoder, model};
+use super::{Editor, decoder, model, style};
 use image::RgbaImage;
 use slint::ComponentHandle;
 use slint::LogicalPosition;
@@ -238,6 +238,22 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     shot("video-save-prompt-dark", w.window(), 1200, 760);
     w.global::<crate::Theme>().invoke_set_appearance(1);
     editor.save_prompt_answered(2);
+
+    // Styling: backdrop, zoom lane and cursor inspector (video/style.rs).
+    style::demo(&editor);
+    w.set_inspector_tab(0);
+    editor.sync_all();
+    editor.render_preview();
+    shot("video-backdrop", w.window(), 1200, 760);
+    w.set_inspector_tab(1);
+    style::demo_select_zoom(&editor, Some(2));
+    editor.render_preview();
+    shot("video-zoom", w.window(), 1200, 760);
+    w.set_inspector_tab(2);
+    style::demo_select_zoom(&editor, None);
+    editor.render_preview();
+    shot("video-cursor", w.window(), 1200, 760);
+    w.set_inspector_tab(0);
 
     let missing = Editor::new(
         app,

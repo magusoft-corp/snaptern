@@ -13,6 +13,21 @@ default-run = "snaptern"
 name = "snaptern"
 path = "src/main.rs"
 
+# Engines of the styled-video work packages. Each is a stub until its package lands; the app
+# checks these flags (`video::style::engines`) and keeps the plain preview and export while off.
+[features]
+default = []
+# WP1: Backdrop::layout, camera and cursor timelines, auto zoom.
+engine-motion = []
+# WP2 + WP3: backgrounds, backdrop layer and the video compositor.
+engine-compose = []
+# WP4: media::export_composed.
+engine-export = []
+# WP6: backdrop_ui mapping, thumbnails and desktop wallpaper.
+engine-backdrop-ui = []
+# Everything above.
+engines = ["engine-motion", "engine-compose", "engine-export", "engine-backdrop-ui"]
+
 [dependencies]
 snaptern-core.workspace = true
 snaptern-render.workspace = true

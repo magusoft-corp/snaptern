@@ -124,6 +124,16 @@ pub fn content(key: &str) -> Option<TipContent> {
             "?",
             "Show every key the video editor understands.",
         ),
+        "inspector" => (
+            "Style",
+            "",
+            "Show or hide the backdrop, zoom and cursor settings.",
+        ),
+        "auto-zoom" => (
+            "Add Zooms from Clicks",
+            "",
+            "Creates a zoom around each burst of clicks in the recording.",
+        ),
         "restore" => return Some(TipContent::label("Restore removed part")),
         _ => return None,
     };
@@ -168,6 +178,8 @@ mod tests {
             "rate",
             "clicks",
             "shortcuts",
+            "inspector",
+            "auto-zoom",
             "restore",
         ] {
             assert!(content(key).is_some(), "{key}");

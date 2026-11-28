@@ -1,6 +1,10 @@
 import { Theme, ToolButton, PillButton, Segmented, ColorSwatch, VSeparator, Sheet, Toggle, Toast, SaveChangesSheet } from "theme.slint";
 import { VideoMarkup, VideoCut, VideoTick, Timeline } from "video-timeline.slint";
 import { EdTip, TipCard } from "editor-widgets.slint";
+// Styling (video/style.rs): inspector, zoom lane, fixed zoom focus.
+import { VideoInspector, VideoZoomModel, VideoCursorModel, ZoomFocus } from "video-inspector.slint";
+import { ZoomLane, VideoZoomRow } from "video-zoom-lane.slint";
+import { BackdropModel, BackdropTile } from "backdrop-panel.slint";
 
 export struct VideoHandle {
     x: float,
@@ -130,6 +134,48 @@ export component VideoWindow inherits Window {
     // Shared tooltip, drawn last so nothing covers or clips it (see tooltip.rs).
     in property <EdTip> tip;
     in property <image> tip-frame;
+    // ----- Styling (video/style.rs) -----
+    in-out property <bool> inspector-open: true;
+    // 0 Backdrop, 1 Zoom, 2 Cursor
+    in-out property <int> inspector-tab;
+    in property <BackdropModel> backdrop;
+    in property <[BackdropTile]> wallpapers;
+    in property <[BackdropTile]> gradients;
+    in property <[BackdropTile]> backdrop-images;
+    in property <[color]> mesh-colors;
+    in property <VideoZoomModel> zoom;
+    in property <VideoCursorModel> cursor-style;
+    in property <[VideoZoomRow]> zooms;
+    in property <bool> can-auto-zoom;
+    in property <bool> zoom-dot-visible;
+    in property <float> zoom-dot-x;
+    in property <float> zoom-dot-y;
+    in property <float> zoom-frame-x;
+    in property <float> zoom-frame-y;
+    in property <float> zoom-frame-width;
+    in property <float> zoom-frame-height;
+    // Export canvas preset (Auto, 16:9, 9:16, 1:1, 4:3, 4:5; -1 = other) for styled projects.
+    in property <int> export-canvas;
+    in property <bool> export-styled;
+    callback inspector-changed();
+    callback backdrop-edit(key: string, value: float);
+    callback backdrop-pick(tab: int, index: int);
+    callback backdrop-pick-color(color: color);
+    callback backdrop-choose-image();
+    callback backdrop-desktop-wallpaper();
+    callback backdrop-shuffle();
+    callback zoom-edit(key: string, value: float);
+    callback zoom-delete();
+    callback auto-zoom();
+    callback cursor-edit(key: string, value: float);
+    callback zoom-add(time: float);
+    callback zoom-selected(id: int);
+    callback zoom-open(id: int);
+    // mode: 1 move, 2 start edge, 3 end edge
+    callback zoom-time(id: int, start: float, end: float, mode: int, final: bool);
+    callback zoom-point(x: float, y: float, final: bool);
+    callback export-canvas-changed(preset: int);
+    // ----- end styling -----
 
     callback tool-selected(tool: int);
     callback color-selected(index: int);
@@ -335,7 +381,7 @@ export component VideoWindow inherits Window {
                 }
 
                 ToolButton {
-                    x: parent.width - export-button.width - self.width - 22px;
+                    x: inspector-button.x - self.width - 4px;
                     y: (parent.height - self.height) / 2;
                     icon: @image-url("icons/keyboard.svg");
                     tooltip: "Keyboard Shortcuts";
@@ -358,6 +404,22 @@ export component VideoWindow inherits Window {
                     }
                 }
 
+                // Styling: show or hide the inspector.
+                inspector-button := ToolButton {
+                    x: export-button.x - self.width - 8px;
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/panel-right.svg");
+                    tooltip: "Backdrop, zoom and cursor";
+                    external-tip: true;
+                    hover-changed(h) => { root.tip-hover("inspector", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                    checked: root.inspector-open;
+                    enabled: root.ready;
+                    clicked => {
+                        root.inspector-open = !root.inspector-open;
+                        root.inspector-changed();
+                    }
+                }
+
                 Rectangle {
                     y: parent.height - 1px;
                     height: 1px;
@@ -365,7 +427,9 @@ export component VideoWindow inherits Window {
                 }
             }
 
-            // Player
+            // Player, with the styling inspector on the right.
+            HorizontalLayout {
+            vertical-stretch: 1;
             canvas := Rectangle {
                 vertical-stretch: 1;
                 background: Theme.canvas-bg;
@@ -410,6 +474,18 @@ export component VideoWindow inherits Window {
                                 root.canvas-pointer(1, self.mouse-x / self.width, self.mouse-y / self.height, self.width / 1px);
                             }
                         }
+                    }
+
+                    if root.zoom-dot-visible: ZoomFocus {
+                        width: parent.width;
+                        height: parent.height;
+                        dot-x: root.zoom-dot-x;
+                        dot-y: root.zoom-dot-y;
+                        frame-x: root.zoom-frame-x;
+                        frame-y: root.zoom-frame-y;
+                        frame-width: root.zoom-frame-width;
+                        frame-height: root.zoom-frame-height;
+                        moved(x, y, final) => { root.zoom-point(x, y, final); }
                     }
 
                     if root.selection-visible: Rectangle {
@@ -533,6 +609,29 @@ export component VideoWindow inherits Window {
                         }
                     }
                 }
+            }
+
+            if root.inspector-open && root.ready: VideoInspector {
+                tab <=> root.inspector-tab;
+                backdrop: root.backdrop;
+                wallpapers: root.wallpapers;
+                gradients: root.gradients;
+                images: root.backdrop-images;
+                mesh-colors: root.mesh-colors;
+                zoom: root.zoom;
+                cursor: root.cursor-style;
+                tab-changed => { root.inspector-changed(); }
+                backdrop-edit(key, value) => { root.backdrop-edit(key, value); }
+                backdrop-pick(tab, index) => { root.backdrop-pick(tab, index); }
+                backdrop-pick-color(c) => { root.backdrop-pick-color(c); }
+                backdrop-choose-image => { root.backdrop-choose-image(); }
+                backdrop-desktop-wallpaper => { root.backdrop-desktop-wallpaper(); }
+                backdrop-shuffle => { root.backdrop-shuffle(); }
+                zoom-edit(key, value) => { root.zoom-edit(key, value); }
+                zoom-delete => { root.zoom-delete(); }
+                auto-zoom => { root.auto-zoom(); }
+                cursor-edit(key, value) => { root.cursor-edit(key, value); }
+            }
             }
 
             // Transport
@@ -778,6 +877,20 @@ export component VideoWindow inherits Window {
                 tip-hover(key, on, x, y, w, h) => { root.tip-hover(key, on, x, y, w, h); }
                 cut-time(index, start, end, final) => { root.cut-time(index, start, end, final); }
             }
+
+            ZoomLane {
+                enabled: root.ready;
+                duration: root.duration;
+                position: root.position;
+                zooms: root.zooms;
+                can-auto: root.can-auto-zoom;
+                add(time) => { root.zoom-add(time); }
+                selected(id) => { root.zoom-selected(id); }
+                open(id) => { root.zoom-open(id); }
+                time-changed(id, start, end, mode, final) => { root.zoom-time(id, start, end, mode, final); }
+                auto-zoom => { root.auto-zoom(); }
+                tip-hover(key, on, x, y, w, h) => { root.tip-hover(key, on, x, y, w, h); }
+            }
         }
     }
 
@@ -837,6 +950,16 @@ export component VideoWindow inherits Window {
                         items: root.export-fps-items;
                         current <=> root.export-fps;
                         changed => { root.export-options-changed(); }
+                    }
+                }
+
+                if root.export-styled: SheetRow {
+                    label: "Canvas";
+                    Segmented {
+                        width: 330px;
+                        items: ["Auto", "16:9", "9:16", "1:1", "4:3", "4:5"];
+                        current: root.export-canvas;
+                        changed(i) => { root.export-canvas-changed(i); }
                     }
                 }
 
