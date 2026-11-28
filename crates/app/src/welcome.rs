@@ -163,6 +163,8 @@ fn request_screen(w: &WelcomeWindow) {
     set_state(w, PENDING);
     let weak = w.as_weak();
     std::thread::spawn(move || {
+        #[cfg(target_os = "linux")]
+        snaptern_capture::reset_denied_screenshot_permission(crate::desktop_entry::APP_ID);
         let ok = snaptern_capture::capture_all_displays().is_ok();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(w) = weak.upgrade() {

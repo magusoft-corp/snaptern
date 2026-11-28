@@ -19,6 +19,9 @@ fn request_while_in_front(w: &PermissionWindow) {
     w.set_body("Waiting for your desktop's permission dialog…".into());
     let weak = w.as_weak();
     std::thread::spawn(move || {
+        // The user asked for it here: let the desktop ask again even after an earlier Deny.
+        #[cfg(target_os = "linux")]
+        snaptern_capture::reset_denied_screenshot_permission(crate::desktop_entry::APP_ID);
         let ok = snaptern_capture::capture_all_displays().is_ok();
         let _ = slint::invoke_from_event_loop(move || {
             let Some(w) = weak.upgrade() else { return };

@@ -124,6 +124,45 @@ pub fn screenshot_permission(app_id: &str) -> Option<bool> {
     })
 }
 
+/// Forgets a stored "deny" for `app_id`'s screenshots so the desktop asks again on the
+/// next request (used when the user explicitly chooses Allow Screenshots in Snaptern).
+pub fn reset_denied_screenshot_permission(app_id: &str) {
+    let result = pollster::block_on(async {
+        let conn = ashpd::zbus::Connection::session().await?;
+        let reply = conn
+            .call_method(
+                Some("org.freedesktop.impl.portal.PermissionStore"),
+                "/org/freedesktop/impl/portal/PermissionStore",
+                Some("org.freedesktop.impl.portal.PermissionStore"),
+                "Lookup",
+                &("screenshot", "screenshot"),
+            )
+            .await?;
+        let (apps, _): (
+            std::collections::HashMap<String, Vec<String>>,
+            ashpd::zbus::zvariant::OwnedVariant,
+        ) = reply.body().deserialize()?;
+        if apps
+            .get(app_id)
+            .is_some_and(|v| v.iter().any(|p| p == "no"))
+        {
+            conn.call_method(
+                Some("org.freedesktop.impl.portal.PermissionStore"),
+                "/org/freedesktop/impl/portal/PermissionStore",
+                Some("org.freedesktop.impl.portal.PermissionStore"),
+                "DeletePermission",
+                &("screenshot", "screenshot", app_id),
+            )
+            .await?;
+            log::info!("cleared the denied screenshot permission for {app_id}");
+        }
+        Ok::<_, ashpd::zbus::Error>(())
+    });
+    if let Err(e) = result {
+        log::debug!("screenshot permission reset: {e}");
+    }
+}
+
 /// One full-desktop screenshot via the Screenshot portal (may show a permission prompt once).
 fn portal_screenshot() -> Result<RgbaImage, CaptureError> {
     use ashpd::desktop::screenshot::Screenshot;
