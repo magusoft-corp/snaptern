@@ -312,8 +312,9 @@ pub struct Editor {
     pub ruler: Option<(Point, Point)>,
     /// File this document was opened from or last saved to.
     pub path: Option<PathBuf>,
-    /// Unsaved changes since open/save.
-    pub modified: bool,
+    /// The document as it was when opened or last saved, to tell whether it has
+    /// unsaved changes (undoing back to it counts as unchanged).
+    saved: (DocState, Arc<RgbaImage>),
 }
 
 pub fn default_style(tool: Tool) -> Style {
@@ -424,6 +425,7 @@ fn move_crop_handle(r: Rect, index: usize, p: Point) -> Rect {
 
 impl Editor {
     pub fn new(doc: Document) -> Self {
+        let saved = (doc.state.clone(), doc.base.clone());
         let styles = Tool::ALL.iter().map(|t| (*t, default_style(*t))).collect();
         let amounts = Tool::ALL.iter().map(|t| (*t, default_amount(*t))).collect();
         Self {
@@ -450,7 +452,7 @@ impl Editor {
             color: ColorProbe::default(),
             ruler: None,
             path: None,
-            modified: false,
+            saved,
         }
     }
 
@@ -481,7 +483,6 @@ impl Editor {
 
     fn touch(&mut self) {
         self.generation += 1;
-        self.modified = true;
     }
 
     fn push_history(&mut self, before: &DocState, base: Option<Arc<RgbaImage>>) {
@@ -542,7 +543,6 @@ impl Editor {
             && before != self.doc.state
         {
             self.push_history(&before, None);
-            self.modified = true;
         }
     }
 
@@ -1489,11 +1489,19 @@ impl Editor {
         self.edit_style("line-style", move |s| s.line_style = ls);
     }
 
+    /// Records that the document as it is now was written to disk (`path`, when given,
+    /// becomes the file it is saved to from now on).
     pub fn mark_saved(&mut self, path: Option<PathBuf>) {
         if path.is_some() {
             self.path = path;
         }
-        self.modified = false;
+        self.saved = (self.doc.state.clone(), self.doc.base.clone());
+    }
+
+    /// Whether the document differs from how it was opened or last saved. Text being
+    /// typed counts; an edit that was undone does not.
+    pub fn is_modified(&self) -> bool {
+        self.doc.state != self.saved.0 || !Arc::ptr_eq(&self.doc.base, &self.saved.1)
     }
 }
 
@@ -1706,6 +1714,69 @@ mod tests {
         assert!(Arc::ptr_eq(&original, &e.doc.base));
         e.redo();
         assert_eq!(e.doc.base.get_pixel(0, 0).0, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_fresh_document_is_unmodified() {
+        let mut e = editor();
+        assert!(!e.is_modified());
+        // Looking around changes nothing.
+        e.set_tool(Tool::Crop);
+        e.set_tool(Tool::Arrow);
+        e.pointer_down(Point::new(10.0, 10.0), 4.0, M);
+        e.pointer_up(Point::new(11.0, 10.0), M);
+        assert!(!e.is_modified());
+    }
+
+    #[test]
+    fn edits_mark_the_document_until_saved() {
+        let mut e = editor();
+        e.set_tool(Tool::Rect);
+        drag(&mut e, (10.0, 10.0), (80.0, 80.0), M);
+        assert!(e.is_modified());
+        e.mark_saved(Some(PathBuf::from("/tmp/shot.png")));
+        assert!(!e.is_modified());
+        assert_eq!(e.path, Some(PathBuf::from("/tmp/shot.png")));
+        e.edit_style("width", |s| s.width = 9.0);
+        assert!(e.is_modified());
+        // Saving without a new path keeps the file.
+        e.mark_saved(None);
+        assert!(!e.is_modified());
+        assert_eq!(e.path, Some(PathBuf::from("/tmp/shot.png")));
+    }
+
+    #[test]
+    fn undoing_back_to_the_saved_state_is_unmodified() {
+        let mut e = editor();
+        e.set_tool(Tool::Arrow);
+        drag(&mut e, (10.0, 10.0), (100.0, 40.0), M);
+        e.mark_saved(None);
+        drag(&mut e, (10.0, 100.0), (100.0, 140.0), M);
+        assert!(e.is_modified());
+        e.undo();
+        assert!(!e.is_modified());
+        e.undo();
+        assert!(e.is_modified(), "the saved file has the first arrow");
+        e.redo();
+        assert!(!e.is_modified());
+    }
+
+    #[test]
+    fn typing_and_pixel_edits_count_as_changes() {
+        let mut e = editor();
+        e.set_tool(Tool::Text);
+        e.pointer_down(Point::new(50.0, 50.0), 4.0, M);
+        e.pointer_up(Point::new(50.0, 50.0), M);
+        e.update_text("Hi");
+        assert!(e.is_modified(), "text still being typed is a change");
+        e.update_text("");
+        e.commit_text();
+        assert!(!e.is_modified(), "an abandoned empty text box is not");
+
+        e.replace_base(RgbaImage::new(400, 300));
+        assert!(e.is_modified());
+        e.undo();
+        assert!(!e.is_modified());
     }
 
     #[test]

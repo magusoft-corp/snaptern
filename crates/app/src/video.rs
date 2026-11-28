@@ -15,6 +15,7 @@ use crate::{VideoCut, VideoHandle, VideoMarkup, VideoTick, VideoWindow};
 use decoder::{Decoder, Event, Job};
 use image::RgbaImage;
 use slint::platform::Key;
+use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use snaptern_core::video::{ExportOptions, VideoFormat, VideoProject};
 use snaptern_core::{Annotation, AnnotationId, Color, Point, Rect, Shape, Style, TimeRange};
@@ -76,6 +77,8 @@ enum Drag {
 struct ExportJob {
     cancel: Arc<AtomicBool>,
     output: PathBuf,
+    /// The edits being exported; they count as saved once the export succeeds.
+    project: VideoProject,
 }
 
 struct State {
@@ -105,6 +108,45 @@ struct State {
     next_id: AnnotationId,
     export: Option<ExportJob>,
     exported: Option<PathBuf>,
+    /// The project as loaded or last exported (None until the video is loaded).
+    saved: Option<VideoProject>,
+}
+
+impl State {
+    fn new(source: PathBuf) -> Self {
+        Self {
+            project: VideoProject::new(source, 0.0, 16, 9),
+            info: MediaInfo::default(),
+            loaded: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            gesture: None,
+            position: 0.0,
+            playing: false,
+            speed: 1.0,
+            serial: 0,
+            frame: None,
+            tool: Tool::Select,
+            color: COLORS[0],
+            selected: None,
+            drag: None,
+            lanes: HashMap::new(),
+            mark_in: None,
+            mark_out: None,
+            text_at: None,
+            next_id: 1,
+            export: None,
+            exported: None,
+            saved: None,
+        }
+    }
+
+    /// Edits (trim, cuts, markups…) not yet exported since the video was opened.
+    fn is_modified(&self) -> bool {
+        self.saved
+            .as_ref()
+            .is_some_and(|saved| *saved != self.project)
+    }
 }
 
 struct Editor {
@@ -117,6 +159,10 @@ struct Editor {
     decoder: Option<Decoder>,
     reverse_timer: slint::Timer,
     toast_timer: slint::Timer,
+    /// What to do once closing with unsaved edits is settled: called with true when the
+    /// window may close (exported or discarded), false when the user kept it. Stays set
+    /// while the export started by "Save…" runs.
+    close_pending: RefCell<Option<crate::app::CloseDecision>>,
 }
 
 thread_local! {
@@ -158,6 +204,38 @@ pub fn open(app: &Rc<App>, path: &Path) {
             Err(e) => editor.fail(&e),
         });
     });
+}
+
+/// Asks every video window with unsaved edits, one after another, whether to export
+/// them (closing each one that was settled). `done(false)` when the user cancelled.
+pub fn confirm_close_all(done: crate::app::CloseDecision) {
+    let windows: Vec<Rc<Editor>> = EDITORS.with(|e| {
+        e.borrow()
+            .iter()
+            .filter(|e| e.is_modified())
+            .cloned()
+            .collect()
+    });
+    confirm_in_turn(windows, done);
+}
+
+fn confirm_in_turn(mut windows: Vec<Rc<Editor>>, done: crate::app::CloseDecision) {
+    if windows.is_empty() {
+        done(true);
+        return;
+    }
+    let editor = windows.remove(0);
+    let weak = Rc::downgrade(&editor);
+    editor.confirm_close(Box::new(move |close| {
+        if !close {
+            done(false);
+            return;
+        }
+        if let Some(editor) = weak.upgrade() {
+            editor.close_now();
+        }
+        confirm_in_turn(windows, done);
+    }));
 }
 
 fn friendly_error(error: &MediaError) -> (String, String) {
@@ -212,33 +290,11 @@ impl Editor {
             window,
             markups,
             cuts,
-            state: RefCell::new(State {
-                project: VideoProject::new(path.to_path_buf(), 0.0, 16, 9),
-                info: MediaInfo::default(),
-                loaded: false,
-                undo: Vec::new(),
-                redo: Vec::new(),
-                gesture: None,
-                position: 0.0,
-                playing: false,
-                speed: 1.0,
-                serial: 0,
-                frame: None,
-                tool: Tool::Select,
-                color: COLORS[0],
-                selected: None,
-                drag: None,
-                lanes: HashMap::new(),
-                mark_in: None,
-                mark_out: None,
-                text_at: None,
-                next_id: 1,
-                export: None,
-                exported: None,
-            }),
+            state: RefCell::new(State::new(path.to_path_buf())),
             decoder,
             reverse_timer: slint::Timer::default(),
             toast_timer: slint::Timer::default(),
+            close_pending: RefCell::new(None),
         })
     }
 
@@ -258,6 +314,7 @@ impl Editor {
             st.project = VideoProject::new(source.clone(), info.duration, info.width, info.height);
             st.info = info;
             st.loaded = true;
+            st.saved = Some(st.project.clone());
             source
         };
         self.show_project_info();
@@ -1177,6 +1234,7 @@ impl Editor {
                 && self.window.get_export_state() != 1
             {
                 self.window.set_export_open(false);
+                self.abandon_close();
             }
             return true;
         }
@@ -1374,6 +1432,7 @@ impl Editor {
         self.state.borrow_mut().export = Some(ExportJob {
             cancel: cancel.clone(),
             output: output.clone(),
+            project: project.clone(),
         });
         self.window.set_export_progress(0.0);
         self.window.set_export_message(display_path(&output).into());
@@ -1406,7 +1465,15 @@ impl Editor {
                 w.set_export_state(2);
                 self.app.add_recent(job.output.clone());
                 crate::home::refresh(&self.app);
-                self.state.borrow_mut().exported = Some(job.output);
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.exported = Some(job.output);
+                    st.saved = Some(job.project);
+                }
+                // "Save…" when closing: exported, so the window may close now.
+                if let Some(done) = self.close_pending.take() {
+                    done(true);
+                }
             }
             Err(error) => {
                 let _ = std::fs::remove_file(&job.output);
@@ -1421,6 +1488,9 @@ impl Editor {
                     w.set_export_message(message.into());
                     w.set_export_state(3);
                 }
+                if let Some(done) = self.close_pending.take() {
+                    done(false);
+                }
             }
         }
     }
@@ -1433,9 +1503,76 @@ impl Editor {
 
     // ----- closing -----------------------------------------------------------------------
 
-    fn close(&self) {
+    /// Closes the window, asking first when there are unsaved edits.
+    fn close(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.confirm_close(Box::new(move |close| {
+            if close && let Some(editor) = weak.upgrade() {
+                editor.close_now();
+            }
+        }));
+    }
+
+    fn close_now(&self) {
         let _ = self.window.hide();
         self.closed();
+    }
+
+    fn is_modified(&self) -> bool {
+        self.state.borrow().is_modified()
+    }
+
+    /// Asks whether to export unsaved edits (Save… / Don't Save / Cancel) and calls `done`
+    /// with true when the window may close. Without unsaved edits it closes right away.
+    fn confirm_close(&self, done: crate::app::CloseDecision) {
+        if !self.is_modified() {
+            done(true);
+            return;
+        }
+        // A newer request (e.g. Quit while the sheet is up) takes over.
+        if let Some(previous) = self.close_pending.replace(Some(done)) {
+            previous(false);
+        }
+        self.pause();
+        let name = self.window.get_file_name();
+        self.window.set_save_prompt_title(
+            format!("Do you want to save the changes you made to \u{201c}{name}\u{201d}?").into(),
+        );
+        self.window.set_save_prompt_open(true);
+        let _ = self.window.show();
+        self.window.window().with_winit_window(|w| {
+            w.set_minimized(false);
+            w.focus_window();
+        });
+    }
+
+    /// 0 = Save… (export, then close), 1 = Don't Save, 2 = Cancel.
+    fn save_prompt_answered(&self, choice: i32) {
+        self.window.set_save_prompt_open(false);
+        match choice {
+            0 => {
+                // `close_pending` stays set until the export finishes or is abandoned.
+                if self.state.borrow().export.is_some() {
+                    self.window.set_export_open(true);
+                } else {
+                    self.open_export();
+                }
+            }
+            1 => {
+                if let Some(done) = self.close_pending.take() {
+                    done(true);
+                }
+            }
+            _ => self.abandon_close(),
+        }
+    }
+
+    /// The user kept the window (Cancel, or left the export sheet without exporting).
+    fn abandon_close(&self) {
+        self.window.invoke_focus_keys();
+        if let Some(done) = self.close_pending.take() {
+            done(false);
+        }
     }
 
     /// Stops background work and frees the window after the current event.
@@ -1559,6 +1696,9 @@ fn connect(editor: &Rc<Editor>) {
         }
     });
     on!(on_close_requested, |e| e.close());
+    on!(on_export_dismissed, |e| e.abandon_close());
+    on!(on_save_prompt_answered, |e, choice| e
+        .save_prompt_answered(choice));
 
     let weak = Rc::downgrade(editor);
     w.on_key(move |text, command, shift| {
@@ -1567,16 +1707,57 @@ fn connect(editor: &Rc<Editor>) {
 
     let weak = Rc::downgrade(editor);
     w.window().on_close_requested(move || {
-        if let Some(e) = weak.upgrade() {
+        let Some(e) = weak.upgrade() else {
+            return slint::CloseRequestResponse::HideWindow;
+        };
+        if e.is_modified() {
+            e.close();
+            slint::CloseRequestResponse::KeepWindowShown
+        } else {
             e.closed();
+            slint::CloseRequestResponse::HideWindow
         }
-        slint::CloseRequestResponse::HideWindow
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edits_are_unsaved_until_exported() {
+        let mut st = State::new(PathBuf::from("clip.mp4"));
+        st.project.add_cut(1.0, 2.0);
+        assert!(
+            !st.is_modified(),
+            "nothing to lose before the video is loaded"
+        );
+
+        st.project = VideoProject::new(PathBuf::from("clip.mp4"), 10.0, 640, 360);
+        st.saved = Some(st.project.clone());
+        assert!(!st.is_modified());
+        st.project.set_trim(1.0, 9.0);
+        assert!(st.is_modified());
+        // Undoing back to the loaded project leaves nothing to save.
+        st.project.set_trim(0.0, 10.0);
+        assert!(!st.is_modified());
+        st.project.add_cut(3.0, 4.0);
+        assert!(st.is_modified());
+        st.saved = Some(st.project.clone());
+        st.project.markups.push(Annotation::new(
+            1,
+            Shape::Counter {
+                center: Point::new(20.0, 20.0),
+                number: 1,
+                radius: 12.0,
+            },
+            Style::default(),
+        ));
+        assert!(st.is_modified());
+        // A finished export counts as saved.
+        st.saved = Some(st.project.clone());
+        assert!(!st.is_modified());
+    }
 
     #[test]
     fn models_are_updated_in_place_when_rows_match() {

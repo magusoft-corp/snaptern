@@ -95,13 +95,24 @@ fn open_gallery(app: &Rc<App>, mut gallery: gallery::Gallery) {
 
 /// Opens a fresh capture in the editor.
 pub fn open_image(app: &Rc<App>, image: image::RgbaImage, scale_factor: f32) {
+    open_capture(app, image, scale_factor, None);
+}
+
+/// Opens a fresh capture that was already saved to `saved` (auto-save): the window shows
+/// its name, and saving changes when closing writes back to that file.
+pub fn open_capture(
+    app: &Rc<App>,
+    image: image::RgbaImage,
+    scale_factor: f32,
+    saved: Option<PathBuf>,
+) {
     let mut doc = Document::new(image);
     doc.state.scale_factor = if scale_factor > 0.0 {
         scale_factor
     } else {
         1.0
     };
-    if let Some(w) = EditorWin::create(app, doc, None) {
+    if let Some(w) = EditorWin::create(app, doc, saved) {
         w.show();
     }
 }
@@ -125,6 +136,94 @@ pub fn reopen_last(app: &Rc<App>) -> bool {
             false
         }
     }
+}
+
+/// Asks every editor window with unsaved changes, one after another, whether to save
+/// them (closing each one that was answered). `done(false)` when the user cancelled.
+pub fn confirm_close_all(done: crate::app::CloseDecision) {
+    let windows: Vec<Rc<EditorWin>> = EDITORS.with(|e| {
+        e.borrow()
+            .iter()
+            .filter(|w| w.has_unsaved_changes())
+            .cloned()
+            .collect()
+    });
+    confirm_in_turn(windows, done);
+}
+
+fn confirm_in_turn(mut windows: Vec<Rc<EditorWin>>, done: crate::app::CloseDecision) {
+    if windows.is_empty() {
+        done(true);
+        return;
+    }
+    let w = windows.remove(0);
+    let weak = Rc::downgrade(&w);
+    w.confirm_close(Box::new(move |close| {
+        if !close {
+            done(false);
+            return;
+        }
+        if let Some(w) = weak.upgrade() {
+            w.close_now();
+        }
+        confirm_in_turn(windows, done);
+    }));
+}
+
+/// Where "Save" in the save-changes sheet writes a document.
+#[derive(Debug, PartialEq)]
+enum SaveTarget {
+    /// Back into the `.snaptern` project it came from.
+    Project(PathBuf),
+    /// Over the image file it came from (or was last saved to), flattened.
+    Image(PathBuf, snaptern_core::settings::ImageFormat),
+    /// A new file in the screenshots folder, like the toolbar's Save.
+    NewFile,
+}
+
+fn save_target(path: Option<&Path>) -> SaveTarget {
+    use snaptern_core::settings::ImageFormat;
+    let Some(path) = path else {
+        return SaveTarget::NewFile;
+    };
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        e if e == snaptern_core::project::PROJECT_EXTENSION => {
+            SaveTarget::Project(path.to_path_buf())
+        }
+        "png" => SaveTarget::Image(path.to_path_buf(), ImageFormat::Png),
+        "jpg" | "jpeg" => SaveTarget::Image(path.to_path_buf(), ImageFormat::Jpeg),
+        "webp" => SaveTarget::Image(path.to_path_buf(), ImageFormat::Webp),
+        // Formats Snaptern doesn't write (GIF, TIFF, BMP…).
+        _ => SaveTarget::NewFile,
+    }
+}
+
+/// Saves a document to its own file (see [`SaveTarget`]) and marks it saved.
+fn save_in_place(app: &Rc<App>, ed: &mut Editor) -> anyhow::Result<PathBuf> {
+    ed.finish_interaction();
+    let path = match save_target(ed.path.as_deref()) {
+        SaveTarget::Project(path) => {
+            snaptern_core::project::save_project(&ed.doc, &path)?;
+            app.add_recent(path.clone());
+            path
+        }
+        SaveTarget::Image(path, format) => {
+            let quality = app.settings.borrow().jpeg_quality;
+            crate::capture_flow::encode(&snaptern_render::export(&ed.doc), format, quality, &path)?;
+            app.add_recent(path.clone());
+            path
+        }
+        SaveTarget::NewFile => {
+            crate::capture_flow::save_image(app, &snaptern_render::export(&ed.doc))?
+        }
+    };
+    ed.mark_saved(Some(path.clone()));
+    Ok(path)
 }
 
 /// Where the last closed document is kept (`<data_dir>/last.snaptern`).
@@ -241,6 +340,10 @@ struct EditorWin {
     tip_show_timer: Timer,
     tip_expand_timer: Timer,
     tip_anim_timer: Timer,
+    // ----- closing -----
+    /// What to do once the "save changes" sheet is answered: called with true when the
+    /// window may close (saved or discarded), false when the user kept it.
+    close_pending: RefCell<Option<crate::app::CloseDecision>>,
 }
 
 #[derive(Default)]
@@ -303,6 +406,7 @@ impl EditorWin {
             tip_show_timer: Timer::default(),
             tip_expand_timer: Timer::default(),
             tip_anim_timer: Timer::default(),
+            close_pending: RefCell::new(None),
         });
         win.init_static();
         win.install_callbacks();
@@ -576,13 +680,27 @@ impl EditorWin {
                 }
             });
         }
+        w.on_save_prompt_answered({
+            let weak = weak();
+            move |choice| {
+                if let Some(this) = weak.upgrade() {
+                    this.save_prompt_answered(choice);
+                }
+            }
+        });
         w.window().on_close_requested({
             let weak = weak();
             move || {
-                if let Some(this) = weak.upgrade() {
+                let Some(this) = weak.upgrade() else {
+                    return slint::CloseRequestResponse::HideWindow;
+                };
+                if this.has_unsaved_changes() {
+                    this.request_close();
+                    slint::CloseRequestResponse::KeepWindowShown
+                } else {
                     this.on_close();
+                    slint::CloseRequestResponse::HideWindow
                 }
-                slint::CloseRequestResponse::HideWindow
             }
         });
     }
@@ -1011,7 +1129,7 @@ impl EditorWin {
         w.set_tool(ed.tool.index() as i32);
         w.set_can_undo(ed.can_undo());
         w.set_can_redo(ed.can_redo());
-        w.set_modified(ed.modified);
+        w.set_modified(ed.is_modified());
         w.set_has_file(ed.path.is_some());
         let title = ed
             .path
@@ -1437,8 +1555,7 @@ impl EditorWin {
                 't' if shift => self.action("ocr"),
                 'p' if shift => self.action("pin"),
                 'w' => {
-                    let _ = self.window.hide();
-                    self.on_close();
+                    self.request_close();
                     true
                 }
                 _ => false,
@@ -1954,7 +2071,7 @@ impl EditorWin {
                     }
                     let old = std::mem::replace(&mut *self.ed.borrow_mut(), next);
                     let leaving = self.gallery.borrow().current().map(Path::to_path_buf);
-                    if let Some(leaving) = leaving.filter(|_| old.modified || old.can_undo()) {
+                    if let Some(leaving) = leaving.filter(|_| old.is_modified() || old.can_undo()) {
                         self.parked.borrow_mut().insert(leaving, old);
                     }
                     self.gallery.borrow_mut().index = target;
@@ -2131,6 +2248,120 @@ impl EditorWin {
         }
     }
 
+    // ----- closing --------------------------------------------------------------------
+
+    /// Documents with unsaved changes: the one shown and edited images stepped away from.
+    fn unsaved_count(&self) -> usize {
+        self.ed.borrow_mut().finish_interaction();
+        let parked = self
+            .parked
+            .borrow()
+            .values()
+            .filter(|ed| ed.is_modified())
+            .count();
+        parked + usize::from(self.ed.borrow().is_modified())
+    }
+
+    fn has_unsaved_changes(&self) -> bool {
+        self.unsaved_count() > 0
+    }
+
+    /// Closes the window, asking first when there are unsaved changes.
+    fn request_close(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.confirm_close(Box::new(move |close| {
+            if close && let Some(this) = weak.upgrade() {
+                this.close_now();
+            }
+        }));
+    }
+
+    /// Asks whether to save unsaved changes (Save / Don't Save / Cancel) and calls `done`
+    /// with true when the window may close. Without unsaved changes it closes right away.
+    fn confirm_close(self: &Rc<Self>, done: crate::app::CloseDecision) {
+        let count = self.unsaved_count();
+        if count == 0 {
+            done(true);
+            return;
+        }
+        // A newer request (e.g. Quit while the sheet is up) takes over the open sheet.
+        if let Some(previous) = self.close_pending.replace(Some(done)) {
+            previous(false);
+        }
+        self.tip_hide();
+        if self.ocr.borrow().visible {
+            self.close_ocr();
+        }
+        let title = if count == 1 && !self.ed.borrow().is_modified() {
+            "Do you want to save the changes you made to another image?".to_string()
+        } else if count == 1 {
+            format!(
+                "Do you want to save the changes you made to \u{201c}{}\u{201d}?",
+                self.window.get_doc_title()
+            )
+        } else {
+            format!("Do you want to save the changes you made to {count} images?")
+        };
+        self.window.set_save_prompt_title(title.into());
+        self.window.set_save_prompt_open(true);
+        let _ = self.window.show();
+        {
+            use slint::winit_030::WinitWindowAccessor;
+            self.window.window().with_winit_window(|w| {
+                w.set_minimized(false);
+                w.focus_window();
+            });
+        }
+    }
+
+    /// 0 = Save, 1 = Don't Save, 2 = Cancel.
+    fn save_prompt_answered(self: &Rc<Self>, choice: i32) {
+        self.window.set_save_prompt_open(false);
+        let Some(done) = self.close_pending.take() else {
+            return;
+        };
+        match choice {
+            0 => {
+                let saved = self.save_all_in_place();
+                if !saved {
+                    self.window.invoke_focus_canvas();
+                }
+                self.schedule();
+                done(saved);
+            }
+            1 => done(true),
+            _ => {
+                self.window.invoke_focus_canvas();
+                done(false);
+            }
+        }
+    }
+
+    /// Saves every document with unsaved changes to its own file (see
+    /// [`save_in_place`]). Stops at the first failure, which is shown as a toast.
+    fn save_all_in_place(&self) -> bool {
+        let result = {
+            let mut parked = self.parked.borrow_mut();
+            let mut ed = self.ed.borrow_mut();
+            std::iter::once(&mut *ed)
+                .chain(parked.values_mut())
+                .filter(|ed| ed.is_modified())
+                .try_for_each(|ed| save_in_place(&self.app, ed).map(drop))
+        };
+        match result {
+            Ok(()) => true,
+            Err(e) => {
+                self.toast(&format!("Couldn't save: {e:#}"));
+                false
+            }
+        }
+    }
+
+    fn close_now(&self) {
+        let _ = self.window.hide();
+        self.on_close();
+    }
+
     fn on_close(&self) {
         self.tip_hide();
         let doc = {
@@ -2164,5 +2395,40 @@ fn apca_level(lc: f32) -> &'static str {
         l if l >= 45.0 => "Large text",
         l if l >= 30.0 => "Spot text only",
         _ => "Too low",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use snaptern_core::settings::ImageFormat;
+
+    #[test]
+    fn save_writes_back_to_the_file_the_document_came_from() {
+        assert_eq!(save_target(None), SaveTarget::NewFile);
+        assert_eq!(
+            save_target(Some(Path::new("/a/b.snaptern"))),
+            SaveTarget::Project(PathBuf::from("/a/b.snaptern"))
+        );
+        assert_eq!(
+            save_target(Some(Path::new("/a/Shot.PNG"))),
+            SaveTarget::Image(PathBuf::from("/a/Shot.PNG"), ImageFormat::Png)
+        );
+        assert_eq!(
+            save_target(Some(Path::new("/a/photo.jpeg"))),
+            SaveTarget::Image(PathBuf::from("/a/photo.jpeg"), ImageFormat::Jpeg)
+        );
+        assert_eq!(
+            save_target(Some(Path::new("/a/b.webp"))),
+            SaveTarget::Image(PathBuf::from("/a/b.webp"), ImageFormat::Webp)
+        );
+        assert_eq!(
+            save_target(Some(Path::new("/a/anim.gif"))),
+            SaveTarget::NewFile
+        );
+        assert_eq!(
+            save_target(Some(Path::new("/a/noext"))),
+            SaveTarget::NewFile
+        );
     }
 }

@@ -1,4 +1,4 @@
-import { Theme, ToolButton, PillButton, Segmented, ColorSwatch, VSeparator, Sheet, Toggle, Toast } from "theme.slint";
+import { Theme, ToolButton, PillButton, Segmented, ColorSwatch, VSeparator, Sheet, Toggle, Toast, SaveChangesSheet } from "theme.slint";
 import { VideoMarkup, VideoCut, VideoTick, Timeline } from "video-timeline.slint";
 
 export struct VideoHandle {
@@ -133,6 +133,10 @@ export component VideoWindow inherits Window {
     in property <string> toast-text;
     in property <bool> toast-shown;
 
+    // Save changes sheet (closing with unsaved edits)
+    in property <bool> save-prompt-open;
+    in property <string> save-prompt-title;
+
     callback tool-selected(tool: int);
     callback color-selected(index: int);
     callback undo();
@@ -159,6 +163,10 @@ export component VideoWindow inherits Window {
     callback export-reveal();
     callback export-copy-path();
     callback close-requested();
+    // The export sheet was closed without exporting (Cancel, Done).
+    callback export-dismissed();
+    // 0 = Save, 1 = Don't Save, 2 = Cancel.
+    callback save-prompt-answered(int);
 
     public function focus-keys() {
         keys.focus();
@@ -760,6 +768,7 @@ export component VideoWindow inherits Window {
                         clicked => {
                             root.export-open = false;
                             keys.focus();
+                            root.export-dismissed();
                         }
                     }
 
@@ -855,10 +864,21 @@ export component VideoWindow inherits Window {
                         clicked => {
                             root.export-open = false;
                             keys.focus();
+                            root.export-dismissed();
                         }
                     }
                 }
             }
         }
+    }
+
+    SaveChangesSheet {
+        open: root.save-prompt-open;
+        title: root.save-prompt-title;
+        message: "Your changes will be lost if you don't export them.";
+        save-label: "Save…";
+        save() => { root.save-prompt-answered(0); }
+        discard() => { root.save-prompt-answered(1); }
+        cancel() => { root.save-prompt-answered(2); }
     }
 }

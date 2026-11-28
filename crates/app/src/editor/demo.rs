@@ -355,4 +355,21 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     prepare(&win);
     shot("editor-dark", win.window.window(), W, H);
     win.window.invoke_set_dark(false);
+
+    // Closing with unsaved edits: the save-changes sheet, light and dark.
+    {
+        let mut ed = win.ed.borrow_mut();
+        ed.set_tool(Tool::Select);
+        ed.selected = None;
+        ed.path = Some("Screenshot 2026-11-28 at 10.24.31.png".into());
+    }
+    prepare(&win);
+    assert!(win.has_unsaved_changes(), "demo document has edits");
+    win.confirm_close(Box::new(|_| {}));
+    shot("editor-save-prompt", win.window.window(), W, H);
+    win.window.invoke_set_dark(true);
+    shot("editor-save-prompt-dark", win.window.window(), W, H);
+    win.window.invoke_set_dark(false);
+    win.save_prompt_answered(2);
+    win.ed.borrow_mut().path = None;
 }

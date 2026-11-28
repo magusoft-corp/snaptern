@@ -129,7 +129,7 @@ fn handle(id: &str) {
         "open" | "home" => Command::Home,
         "settings" => Command::Settings,
         "quit" => {
-            let _ = slint::quit_event_loop();
+            crate::app::request_quit();
             return;
         }
         _ => return,

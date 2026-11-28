@@ -178,7 +178,7 @@ pub fn after_capture(app: &Rc<App>, image: image::RgbaImage, scale_factor: f32) 
         // Quick markup happens inside the overlay; captures that never showed the
         // overlay (screen, window, repeat) open the editor instead.
         AfterCapture::OpenEditor | AfterCapture::QuickMarkup => {
-            crate::editor::open_image(app, image, scale_factor)
+            crate::editor::open_capture(app, image, scale_factor, saved)
         }
         AfterCapture::CopyOnly | AfterCapture::SaveOnly => {
             crate::toast::show(&confirmation(copy, saved.as_deref()))
