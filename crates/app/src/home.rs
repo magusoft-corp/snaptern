@@ -27,7 +27,6 @@ struct Home {
 
 thread_local! {
     static HOME: RefCell<Option<Rc<Home>>> = const { RefCell::new(None) };
-    static DELAY_INDEX: Cell<Option<i32>> = const { Cell::new(None) };
 }
 
 /// Bumped on every refresh so that older thumbnail workers stop early.
@@ -289,11 +288,11 @@ fn new_window(app: &Rc<App>) -> Rc<Home> {
     window.set_recents(ModelRc::from(recents.clone()));
     window.set_shortcuts(ModelRc::from(shortcut_hints(app).as_slice()));
     window.set_reveal_label(reveal_label().into());
-    // The delay picked earlier in this session wins over the default from Settings.
-    let delay_index = DELAY_INDEX.with(|d| d.get()).unwrap_or_else(|| {
+    // The same setting as Settings › Capture › Delay: one delay for every capture.
+    let delay_index = {
         let delay = app.settings.borrow().delay_seconds;
         DELAYS.iter().position(|d| *d >= delay).unwrap_or(3) as i32
-    });
+    };
     window.set_delay_index(delay_index);
     set_update(&window);
     Rc::new(Home {
@@ -344,7 +343,14 @@ fn create(app: &Rc<App>) -> Rc<Home> {
             };
             // Get the launcher off screen before the screen is frozen, and free it: the
             // app may now sit in the tray for hours.
-            DELAY_INDEX.with(|d| d.set(Some(window.get_delay_index())));
+            {
+                let mut s = app.settings.borrow_mut();
+                if s.delay_seconds != delay {
+                    s.delay_seconds = delay;
+                    drop(s);
+                    app.save_settings();
+                }
+            }
             let _ = window.hide();
             release_later();
             let app = app.clone();

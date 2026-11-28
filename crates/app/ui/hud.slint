@@ -404,7 +404,7 @@ export component CaptureNotice inherits Window {
                             visible: !root.update-mode;
                             width: root.update-mode ? 0px : self.preferred-width;
                             icon: @image-url("icons/copy.svg");
-                            tooltip: "Copy";
+                            accessible-label: "Copy";
                             clicked => { root.copy(); }
                         }
                     }
@@ -414,7 +414,7 @@ export component CaptureNotice inherits Window {
                             visible: !root.update-mode;
                             width: root.update-mode ? 0px : self.preferred-width;
                             icon: @image-url("icons/pin.svg");
-                            tooltip: "Pin to screen";
+                            accessible-label: "Pin to screen";
                             clicked => { root.pin(); }
                         }
                     }
@@ -424,7 +424,8 @@ export component CaptureNotice inherits Window {
                             visible: !root.update-mode;
                             width: root.update-mode ? 0px : self.preferred-width;
                             icon: @image-url("icons/download.svg");
-                            tooltip: root.can-save ? "Save" : "Saved";
+                            // The card is too small for tooltips; the icons speak for themselves.
+                            accessible-label: root.can-save ? "Save" : "Saved";
                             enabled: root.can-save;
                             clicked => { root.save(); }
                         }

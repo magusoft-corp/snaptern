@@ -401,6 +401,10 @@ impl Session {
         s.sel.borrow_mut().set_rect(local);
         s.hud.set(true);
         self.sync(idx);
+        s.ui.set_hint(
+            "Return captures the last area  ·  Drag inside to move it, outside for a new one  ·  Esc to cancel"
+                .into(),
+        );
     }
 
     fn quick_markup(&self) -> bool {

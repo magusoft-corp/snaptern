@@ -2363,7 +2363,7 @@ impl EditorWin {
                 self.window.get_doc_title()
             )
         } else {
-            format!("Do you want to save the changes you made to {count} images?")
+            format!("Save the changes to {count} images?")
         };
         self.window.set_save_prompt_title(title.into());
         self.window.set_save_prompt_open(true);
@@ -2494,7 +2494,7 @@ fn save_image_over(img: &image::RgbaImage, path: &Path, jpeg_quality: u8) -> any
 /// editor.slint). The viewer's ‹ 2/5 › group needs about 112 px more.
 fn toolbar_level(width: f32, viewer: bool) -> i32 {
     let w = width - if viewer { 112.0 } else { 0.0 };
-    if w >= 1180.0 {
+    if w >= 1100.0 {
         0
     } else if w >= 990.0 {
         1
@@ -2559,7 +2559,8 @@ mod tests {
     #[test]
     fn toolbar_collapses_step_by_step() {
         assert_eq!(toolbar_level(1280.0, false), 0);
-        assert_eq!(toolbar_level(1280.0, true), 1);
+        assert_eq!(toolbar_level(1280.0, true), 0);
+        assert_eq!(toolbar_level(1180.0, true), 1);
         assert_eq!(toolbar_level(1024.0, false), 1);
         assert_eq!(toolbar_level(900.0, false), 2);
         assert_eq!(toolbar_level(760.0, false), 3);
