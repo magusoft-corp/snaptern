@@ -1,4 +1,4 @@
-# Presses a button (by accessible name) in Snaptern via AT-SPI.
+# Presses a button or tab (by accessible name) in Snaptern via AT-SPI.
 import sys, time, gi
 gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi
@@ -7,7 +7,7 @@ def walk(node, depth=0):
     if node is None or depth > 40:
         return None
     try:
-        if node.get_name() == name and node.get_role() in (Atspi.Role.PUSH_BUTTON, Atspi.Role.BUTTON):
+        if node.get_name() == name and node.get_role() in (Atspi.Role.PUSH_BUTTON, Atspi.Role.BUTTON, Atspi.Role.PAGE_TAB):
             return node
         for i in range(node.get_child_count()):
             found = walk(node.get_child_at_index(i), depth + 1)
