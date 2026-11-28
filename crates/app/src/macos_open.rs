@@ -38,6 +38,7 @@ unsafe extern "C-unwind" fn open_urls(
         return;
     }
     RECEIVED.with(|r| r.set(true));
+    log::info!("Finder asked to open {} file(s)", paths.len());
     // Leave the AppKit callback before creating windows.
     slint::Timer::single_shot(std::time::Duration::ZERO, move || {
         if let Some(app) = APP.with(|a| a.borrow().upgrade()) {

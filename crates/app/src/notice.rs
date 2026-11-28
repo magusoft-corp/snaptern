@@ -200,10 +200,17 @@ fn show_card(id: u32) {
         if let Some(d) = crate::capture_flow::primary_display() {
             let win = w.window();
             let size = win.size().to_logical(win.scale_factor());
-            win.set_position(slint::LogicalPosition::new(
+            let (x, y) = (
                 d.x as f32 + d.width as f32 - size.width - 12.0,
                 d.y as f32 + d.height as f32 - size.height - 56.0,
-            ));
+            );
+            win.set_position(slint::LogicalPosition::new(x, y));
+            log::info!(
+                "capture card shown at {x},{y} size {}x{} scale {}",
+                size.width,
+                size.height,
+                win.scale_factor()
+            );
         }
         let weak = w.as_weak();
         timer.start(slint::TimerMode::Repeated, CARD_VISIBLE_FOR, move || {
@@ -227,6 +234,7 @@ fn hide_card() {
 /// Handles a click on notification `id`: `"default"`/`"edit"` opens the editor, `"save"`
 /// saves the capture.
 fn activate(id: u32, action: &str) {
+    log::info!("notification {id} activated: {action}");
     let found = STATE.with(|s| {
         let s = s.borrow();
         let app = s.app.upgrade()?;
@@ -397,6 +405,7 @@ mod linux {
         );
         match reply {
             Ok(nid) => {
+                log::info!("desktop notification {nid} sent for capture {id}");
                 if let Ok(mut ids) = bus.ids.lock() {
                     ids.insert(nid, id);
                     if ids.len() > 64 {

@@ -24,6 +24,7 @@ mod tray;
 // Capture UX helpers (capture-ux agent).
 mod countdown;
 mod ipc;
+mod logging;
 #[cfg(target_os = "macos")]
 mod macos_open;
 mod notice;
@@ -45,6 +46,7 @@ fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("--startup-probe") {
         return probe::run(started);
     }
+    logging::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = cli::parse(args.iter().cloned())?;
     if let cli::Command::Screenshots(dir) = &command {

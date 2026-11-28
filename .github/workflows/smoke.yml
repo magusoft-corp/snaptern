@@ -1,0 +1,60 @@
+name: Smoke test packages
+
+# Installs the published packages of a release (or draft) on real macOS and Windows
+# runners and drives them: first launch, launch at login, capture → clipboard → card →
+# editor, and opening images from Finder / the Windows file association.
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release tag or draft name whose packages to test (for example v0.2.1)
+        required: true
+        type: string
+
+permissions:
+  contents: write  # read draft releases
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download the MSI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "${{ inputs.release }}" -R "${{ github.repository }}" -p '*windows-x64.msi' -D pkg
+      - name: Install
+        run: |
+          $msi = (Get-ChildItem pkg\*.msi).FullName
+          $p = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn /l*v `"$env:RUNNER_TEMP\install.log`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\install.log" -Tail 50; exit 1 }
+      - name: Smoke test
+        run: scripts/smoke/windows.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: smoke-windows
+          path: ${{ runner.temp }}/smoke
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download the disk image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "${{ inputs.release }}" -R "${{ github.repository }}" -p '*macos-arm64.dmg' -D pkg
+      - name: Install
+        run: |
+          hdiutil attach pkg/*.dmg -mountpoint /Volumes/Snaptern -nobrowse
+          cp -R /Volumes/Snaptern/Snaptern.app /Applications/
+          hdiutil detach /Volumes/Snaptern
+          xattr -dr com.apple.quarantine /Applications/Snaptern.app || true
+          brew install cliclick
+      - name: Smoke test
+        run: scripts/smoke/macos.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: smoke-macos
+          path: ${{ runner.temp }}/smoke

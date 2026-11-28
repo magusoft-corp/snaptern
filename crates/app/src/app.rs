@@ -115,6 +115,7 @@ impl App {
     /// Opens several files: all still images go into one editor window that steps
     /// through them in the given order; videos and projects open their own windows.
     pub fn open_paths(self: &Rc<Self>, paths: &[PathBuf]) {
+        log::info!("opening {} file(s): {paths:?}", paths.len());
         let (images, others): (Vec<PathBuf>, Vec<PathBuf>) = paths
             .iter()
             .cloned()

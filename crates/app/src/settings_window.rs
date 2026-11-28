@@ -844,8 +844,12 @@ pub(crate) fn set_launch_at_login(enabled: bool) -> bool {
     } else {
         auto.disable()
     };
-    if let Err(e) = &result {
-        log::warn!("changing the login item failed: {e}");
+    match &result {
+        Ok(()) => log::info!(
+            "login item {}",
+            if enabled { "registered" } else { "removed" }
+        ),
+        Err(e) => log::warn!("changing the login item failed: {e}"),
     }
     result.is_ok() || auto.is_enabled().is_ok_and(|on| on == enabled)
 }

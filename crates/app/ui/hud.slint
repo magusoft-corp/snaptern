@@ -294,6 +294,10 @@ export component CaptureNotice inherits Window {
         opacity: shown ? 1 : 0;
         animate opacity { duration: 200ms; }
 
+        accessible-role: button;
+        accessible-label: "Open screenshot in editor";
+        accessible-action-default => { root.open(); }
+
         card-touch := TouchArea {
             mouse-cursor: pointer;
             clicked => { root.open(); }

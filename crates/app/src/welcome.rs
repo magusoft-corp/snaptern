@@ -123,6 +123,15 @@ pub fn open(app: &Rc<App>) {
             slint::CloseRequestResponse::HideWindow
         });
         let _ = w.show();
+        let pos = w.window().position().to_logical(w.window().scale_factor());
+        let size = w.window().size().to_logical(w.window().scale_factor());
+        log::info!(
+            "welcome window shown at {},{} size {}x{}",
+            pos.x,
+            pos.y,
+            size.width,
+            size.height
+        );
         *cell.borrow_mut() = Some(w);
     });
 }
@@ -161,6 +170,7 @@ fn finish(app: &Rc<App>, launch_at_login: bool) {
         s.onboarded = true;
         s.launch_at_login = launch_at_login;
     }
+    log::info!("welcome finished: launch at login = {launch_at_login}");
     if !crate::settings_window::set_launch_at_login(launch_at_login) {
         log::warn!("could not change the login item");
     }
