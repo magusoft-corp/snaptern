@@ -14,26 +14,27 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-/// Starts a capture in `mode`, after `delay` seconds (0 = the delay from settings).
-pub fn start(app: &Rc<App>, mode: CaptureMode, delay: u32) {
+/// Starts a capture in `mode` after `delay` seconds; `None` uses the default delay from
+/// Settings, `Some(0)` captures right away.
+pub fn start(app: &Rc<App>, mode: CaptureMode, delay: Option<u32>) {
     if crate::overlay::is_open() || crate::countdown::is_running() {
         return;
     }
-    let delay = if delay > 0 {
-        delay
-    } else {
-        app.settings.borrow().delay_seconds
-    };
-    // The color picker and OCR are interactive; a countdown makes no sense there.
-    let delay = match mode {
-        CaptureMode::ColorPicker | CaptureMode::Ocr => 0,
-        _ => delay.min(10),
-    };
+    let delay = effective_delay(mode, delay, app.settings.borrow().delay_seconds);
     if delay == 0 {
         begin(app, mode);
     } else {
         let app = app.clone();
         crate::countdown::run(delay, move || begin(&app, mode));
+    }
+}
+
+/// Seconds to count down before capturing in `mode`.
+fn effective_delay(mode: CaptureMode, requested: Option<u32>, default: u32) -> u32 {
+    match mode {
+        // The color picker and OCR are interactive; a countdown makes no sense there.
+        CaptureMode::ColorPicker | CaptureMode::Ocr => 0,
+        _ => requested.unwrap_or(default).min(crate::cli::MAX_DELAY),
     }
 }
 
@@ -351,9 +352,18 @@ pub fn encode(
 
 // -------------------------------------------------------------- recording
 
-/// Starts the record flow: pick an area, window or screen in the overlay. When a
-/// recording is already running, this stops it (same hotkey / tray item toggles).
-pub fn start_recording(app: &Rc<App>) {
+/// Countdown before a recording when none was chosen.
+const RECORD_COUNTDOWN: u32 = 3;
+
+thread_local! {
+    /// Countdown chosen for the recording whose target is being picked in the overlay.
+    static RECORD_DELAY: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Starts the record flow: pick an area, window or screen in the overlay, then count down
+/// `delay` seconds (`None` = 3 s, `Some(0)` = start right away). When a recording is
+/// already running, this stops it (same hotkey / tray item toggles).
+pub fn start_recording(app: &Rc<App>, delay: Option<u32>) {
     if crate::recording::is_active() {
         crate::recording::stop(app);
         return;
@@ -361,13 +371,25 @@ pub fn start_recording(app: &Rc<App>) {
     if crate::overlay::is_open() || crate::countdown::is_running() {
         return;
     }
+    RECORD_DELAY.with(|d| d.set(delay));
     crate::overlay::open(app, Mode::Record);
 }
 
-/// 3-2-1 countdown, then recording of `target`.
+/// Countdown (as chosen in `start_recording`), then recording of `target`.
 pub fn record(app: &Rc<App>, target: RecordTarget) {
     let app = app.clone();
-    crate::countdown::run(3, move || crate::recording::start(&app, target));
+    let delay = record_countdown(RECORD_DELAY.with(|d| d.take()));
+    if delay == 0 {
+        crate::recording::start(&app, target);
+    } else {
+        crate::countdown::run(delay, move || crate::recording::start(&app, target));
+    }
+}
+
+fn record_countdown(requested: Option<u32>) -> u32 {
+    requested
+        .unwrap_or(RECORD_COUNTDOWN)
+        .min(crate::cli::MAX_DELAY)
 }
 
 // -------------------------------------------------------- scrolling capture
@@ -471,6 +493,19 @@ mod tests {
             assert_eq!((back.width(), back.height()), (8, 6));
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn delay_none_uses_settings_and_zero_means_now() {
+        assert_eq!(effective_delay(CaptureMode::Area, None, 5), 5);
+        assert_eq!(effective_delay(CaptureMode::Area, Some(0), 5), 0);
+        assert_eq!(effective_delay(CaptureMode::Screen, Some(3), 5), 3);
+        assert_eq!(effective_delay(CaptureMode::Window, Some(60), 0), 10);
+        assert_eq!(effective_delay(CaptureMode::Ocr, Some(5), 5), 0);
+        assert_eq!(effective_delay(CaptureMode::ColorPicker, None, 5), 0);
+        assert_eq!(record_countdown(None), 3);
+        assert_eq!(record_countdown(Some(0)), 0);
+        assert_eq!(record_countdown(Some(5)), 5);
     }
 
     #[test]

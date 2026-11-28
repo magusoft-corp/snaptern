@@ -38,7 +38,7 @@ fn request_while_in_front(w: &PermissionWindow) {
                 let mode = mode.unwrap_or(crate::cli::CaptureMode::Area);
                 // Give the window time to disappear before the screen is frozen.
                 slint::Timer::single_shot(std::time::Duration::from_millis(250), move || {
-                    crate::capture_flow::start(&app, mode, 0);
+                    crate::capture_flow::start(&app, mode, Some(0));
                 });
             }
         });
@@ -132,7 +132,7 @@ pub fn show(app: &Rc<App>, retry: Option<crate::cli::CaptureMode>) {
                 let _ = w.hide();
             }
             let mode = retry.unwrap_or(crate::cli::CaptureMode::Area);
-            crate::capture_flow::start(&app, mode, 0);
+            crate::capture_flow::start(&app, mode, Some(0));
         });
         fill(w);
         let _ = w.show();

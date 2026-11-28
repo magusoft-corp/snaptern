@@ -296,8 +296,8 @@ fn create(app: &Rc<App>) -> Rc<Home> {
             release_later();
             let app = app.clone();
             slint::Timer::single_shot(Duration::from_millis(180), move || match mode {
-                Some(mode) => crate::capture_flow::start(&app, mode, delay),
-                None => crate::capture_flow::start_recording(&app),
+                Some(mode) => crate::capture_flow::start(&app, mode, Some(delay)),
+                None => crate::capture_flow::start_recording(&app, Some(delay)),
             });
         }
     });

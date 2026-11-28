@@ -17,8 +17,10 @@ pub enum CaptureMode {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Home,
-    Capture(CaptureMode, u32),
-    Record,
+    /// Capture after a delay in seconds; `None` uses the default delay from Settings.
+    Capture(CaptureMode, Option<u32>),
+    /// Start (or stop) recording; the countdown is `None` = the default 3 s.
+    Record(Option<u32>),
     /// Open the clipboard's image in the editor.
     Paste,
     /// Files to open; several images open in one editor that steps through them.
@@ -30,7 +32,7 @@ pub enum Command {
 }
 
 pub fn parse(args: impl Iterator<Item = String>) -> anyhow::Result<Command> {
-    let mut delay = 0u32;
+    let mut delay: Option<u32> = None;
     let mut cmd: Option<Command> = None;
     let mut files: Vec<PathBuf> = Vec::new();
     let mut args = args.peekable();
@@ -46,11 +48,11 @@ pub fn parse(args: impl Iterator<Item = String>) -> anyhow::Result<Command> {
             _ => None,
         };
         if let Some(mode) = mode {
-            cmd = Some(Command::Capture(mode, 0));
+            cmd = Some(Command::Capture(mode, None));
             continue;
         }
         match arg.as_str() {
-            "record" => cmd = Some(Command::Record),
+            "record" => cmd = Some(Command::Record(None)),
             "paste" => cmd = Some(Command::Paste),
             "settings" => cmd = Some(Command::Settings),
             "--background" => cmd = Some(Command::Background),
@@ -61,10 +63,13 @@ pub fn parse(args: impl Iterator<Item = String>) -> anyhow::Result<Command> {
                     files.push(next.into());
                 }
                 if files.len() == before {
-                    anyhow::bail!("open needs a file");
+                    match args.next() {
+                        Some(missing) => anyhow::bail!("File not found: {missing}"),
+                        None => anyhow::bail!("open needs a file"),
+                    }
                 }
             }
-            "--delay" | "-d" => delay = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            "--delay" | "-d" => delay = Some(parse_delay(args.next())?),
             "--screenshots" => {
                 cmd = Some(Command::Screenshots(
                     args.next()
@@ -81,6 +86,7 @@ pub fn parse(args: impl Iterator<Item = String>) -> anyhow::Result<Command> {
                 std::process::exit(0);
             }
             other if is_file(other) => files.push(other.into()),
+            other if looks_like_path(other) => anyhow::bail!("File not found: {other}"),
             other => anyhow::bail!("unknown argument: {other}\n\n{HELP}"),
         }
     }
@@ -89,8 +95,29 @@ pub fn parse(args: impl Iterator<Item = String>) -> anyhow::Result<Command> {
     }
     Ok(match cmd.unwrap_or(Command::Home) {
         Command::Capture(mode, _) => Command::Capture(mode, delay),
+        Command::Record(_) => Command::Record(delay),
         c => c,
     })
+}
+
+/// Longest delay the countdown supports.
+pub const MAX_DELAY: u32 = 10;
+
+fn parse_delay(value: Option<String>) -> anyhow::Result<u32> {
+    let value = value.ok_or_else(|| anyhow::anyhow!("--delay needs a number of seconds"))?;
+    match value.parse::<u32>() {
+        Ok(n) if n <= MAX_DELAY => Ok(n),
+        Ok(_) => anyhow::bail!("--delay can be at most {MAX_DELAY} seconds"),
+        Err(_) => anyhow::bail!("--delay needs a number of seconds, not \"{value}\""),
+    }
+}
+
+/// An argument meant as a file: it has a path separator or an extension.
+fn looks_like_path(arg: &str) -> bool {
+    !arg.starts_with('-')
+        && (arg.contains('/')
+            || arg.contains(std::path::MAIN_SEPARATOR)
+            || std::path::Path::new(arg).extension().is_some())
 }
 
 fn is_file(arg: &str) -> bool {
@@ -110,13 +137,13 @@ Commands:
   repeat     Capture the last selected area again
   ocr        Copy text from a selected area
   color      Pick a color from the screen
-  record     Record the screen
+  record     Start or stop a screen recording
   paste      Edit the image on the clipboard
   open FILE… Open images, projects or videos (several images: use ← → to browse)
   settings   Open settings
 
 Options:
-  --delay N      Wait N seconds before capturing
+  --delay N      Wait N seconds (0–10) before capturing or recording
   --background   Start in the menu bar / tray only
 ";
 
@@ -131,12 +158,47 @@ mod tests {
     #[test]
     fn parses_commands() {
         assert_eq!(p(""), Command::Home);
-        assert_eq!(p("area --delay 3"), Command::Capture(CaptureMode::Area, 3));
+        assert_eq!(
+            p("area --delay 3"),
+            Command::Capture(CaptureMode::Area, Some(3))
+        );
         assert_eq!(
             p("capture screen"),
-            Command::Capture(CaptureMode::Screen, 0)
+            Command::Capture(CaptureMode::Screen, None)
         );
-        assert_eq!(p("record"), Command::Record);
+        assert_eq!(p("record"), Command::Record(None));
+        assert_eq!(p("record --delay 5"), Command::Record(Some(5)));
+    }
+
+    #[test]
+    fn delay_zero_is_explicit_and_bad_delays_are_errors() {
+        assert_eq!(
+            p("area --delay 0"),
+            Command::Capture(CaptureMode::Area, Some(0))
+        );
+        let err = |s: &str| {
+            parse(s.split_whitespace().map(String::from))
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(err("area --delay x").contains("number of seconds"));
+        assert!(err("area --delay 30").contains("at most 10"));
+        assert!(err("area --delay").contains("number of seconds"));
+    }
+
+    #[test]
+    fn missing_files_are_reported_as_such() {
+        let err = |s: &str| {
+            parse(s.split_whitespace().map(String::from))
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(err("nope-missing.png"), "File not found: nope-missing.png");
+        assert_eq!(
+            err("open nope-missing.png"),
+            "File not found: nope-missing.png"
+        );
+        assert!(err("frobnicate").starts_with("unknown argument: frobnicate"));
     }
 
     #[test]

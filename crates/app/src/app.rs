@@ -110,7 +110,7 @@ impl App {
         // The same shortcut may arrive twice (portal + a custom desktop keybinding).
         if matches!(
             command,
-            Command::Capture(..) | Command::Record | Command::Paste
+            Command::Capture(..) | Command::Record(_) | Command::Paste
         ) {
             thread_local! {
                 static LAST: std::cell::RefCell<Option<(Command, std::time::Instant)>> =
@@ -132,7 +132,7 @@ impl App {
             Command::Home if crate::welcome::needed(self) => crate::welcome::open(self),
             Command::Home => crate::home::open(self),
             Command::Capture(mode, delay) => crate::capture_flow::start(self, mode, delay),
-            Command::Record => crate::capture_flow::start_recording(self),
+            Command::Record(delay) => crate::capture_flow::start_recording(self, delay),
             Command::Paste => {
                 crate::capture_flow::open_clipboard(self);
             }

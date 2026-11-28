@@ -117,14 +117,14 @@ fn handle(id: &str) {
         return;
     };
     let cmd = match id {
-        "area" => Command::Capture(CaptureMode::Area, 0),
-        "screen" => Command::Capture(CaptureMode::Screen, 0),
-        "window" => Command::Capture(CaptureMode::Window, 0),
-        "scroll" => Command::Capture(CaptureMode::Scrolling, 0),
-        "record" => Command::Record,
+        "area" => Command::Capture(CaptureMode::Area, None),
+        "screen" => Command::Capture(CaptureMode::Screen, None),
+        "window" => Command::Capture(CaptureMode::Window, None),
+        "scroll" => Command::Capture(CaptureMode::Scrolling, None),
+        "record" => Command::Record(None),
         "paste" => Command::Paste,
-        "ocr" => Command::Capture(CaptureMode::Ocr, 0),
-        "color" => Command::Capture(CaptureMode::ColorPicker, 0),
+        "ocr" => Command::Capture(CaptureMode::Ocr, None),
+        "color" => Command::Capture(CaptureMode::ColorPicker, None),
         // The home window has the file picker.
         "open" | "home" => Command::Home,
         "settings" => Command::Settings,
