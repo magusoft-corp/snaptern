@@ -49,7 +49,8 @@ use image::{RgbaImage, imageops};
 use snaptern_core::{Annotation, AnnotationId, Document, Point, Rect, Rotation, Shape};
 
 pub use background::{
-    Images, backdrop_layer, background_thumbnail, render_background, wallpaper_names,
+    Images, backdrop_layer, background_thumbnail, edge_color, frame_content, render_background,
+    wallpaper_names,
 };
 pub use compose::{ComposeSpec, Compositor, FrameState, apply_markups};
 pub use cursor::{CursorSprite, cursor_sprite};
@@ -230,7 +231,7 @@ pub fn export(doc: &Document) -> RgbaImage {
         {
             premultiply(&mut flat);
         }
-        flat = backdrop::apply(flat, &doc.state.backdrop);
+        flat = backdrop::apply(flat, &doc.state.backdrop, &doc.images);
         pixels::straighten(&mut flat);
     } else if has_annotations
         || doc.state.base_offset != Point::default()
