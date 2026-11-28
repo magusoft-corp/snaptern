@@ -81,25 +81,50 @@ impl App {
             Command::Home => crate::home::open(self),
             Command::Capture(mode, delay) => crate::capture_flow::start(self, mode, delay),
             Command::Record => crate::capture_flow::start_recording(self),
-            Command::Open(path) => self.open_path(&path),
+            Command::Open(paths) => self.open_paths(&paths),
             Command::Settings => crate::settings_window::open(self),
             Command::Background | Command::Screenshots(_) => {}
         }
     }
 
-    /// Opens an image, `.snaptern` project or video in the matching editor.
+    /// Opens an image, `.snaptern` project or video in the matching editor. A single
+    /// image opens in viewer mode with the other images of its folder (← → to browse).
     pub fn open_path(self: &Rc<Self>, path: &std::path::Path) {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        match ext.as_str() {
-            "mp4" | "mov" | "webm" | "mkv" | "m4v" | "gif" if ext != "gif" || is_animated(path) => {
-                crate::video::open(self, path)
-            }
-            _ => crate::editor::open_file(self, path),
+        if is_video(path) {
+            crate::video::open(self, path)
+        } else {
+            crate::editor::open_file(self, path)
         }
+    }
+
+    /// Opens several files: all still images go into one editor window that steps
+    /// through them in the given order; videos and projects open their own windows.
+    pub fn open_paths(self: &Rc<Self>, paths: &[PathBuf]) {
+        let (images, others): (Vec<PathBuf>, Vec<PathBuf>) = paths
+            .iter()
+            .cloned()
+            .partition(|p| crate::editor::is_viewer_image(p) && !is_video(p));
+        for p in &others {
+            self.open_path(p);
+        }
+        match images.len() {
+            0 => {}
+            1 => crate::editor::open_file(self, &images[0]),
+            _ => crate::editor::open_files(self, images),
+        }
+    }
+}
+
+fn is_video(path: &std::path::Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "mp4" | "mov" | "webm" | "mkv" | "m4v" => true,
+        "gif" => is_animated(path),
+        _ => false,
     }
 }
 

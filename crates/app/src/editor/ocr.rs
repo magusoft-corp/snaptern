@@ -44,6 +44,35 @@ pub struct OcrResult {
     pub sensitive: Vec<SensitiveMatch>,
 }
 
+/// A successful recognition, kept by the editor for Live Text and the Copy Text sheet.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Recognized {
+    pub lines: Vec<TextLine>,
+    pub qr: Vec<QrCode>,
+    pub sensitive: Vec<SensitiveMatch>,
+}
+
+impl OcrResult {
+    pub fn recognized(&self) -> Option<Recognized> {
+        let lines = self.lines.as_ref().ok()?;
+        Some(Recognized {
+            lines: lines.clone(),
+            qr: self.qr.clone(),
+            sensitive: self.sensitive.clone(),
+        })
+    }
+}
+
+impl From<Recognized> for OcrResult {
+    fn from(r: Recognized) -> Self {
+        OcrResult {
+            lines: Ok(r.lines),
+            qr: r.qr,
+            sensitive: r.sensitive,
+        }
+    }
+}
+
 pub fn run(image: &image::RgbaImage) -> OcrResult {
     let lines = snaptern_ml::recognize_text(image);
     let qr = snaptern_ml::decode_qr(image);

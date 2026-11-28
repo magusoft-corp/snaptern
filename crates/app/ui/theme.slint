@@ -74,14 +74,31 @@ export global Theme {
 }
 
 // Square icon button used in toolbars. `checked` shows the selected tool.
+// Hovering shows a tooltip after a short delay (like macOS). Windows with many controls can
+// set `external-tip` and draw one shared tooltip above everything from `hover-changed`.
 export component ToolButton inherits Rectangle {
     in property <image> icon;
     in property <string> tooltip;
+    // Optional second line of the inline tooltip.
+    in property <string> description;
+    in property <bool> external-tip: false;
     in property <bool> checked: false;
     in property <bool> enabled: true;
     in property <length> size: 30px;
     in property <length> icon-size: 17px;
+    // Hovered and not clicked since the pointer arrived (tooltips stay away after a click).
+    out property <bool> hovered: touch.has-hover && armed;
     callback clicked();
+    callback hover-changed(bool);
+
+    property <bool> armed: true;
+    property <bool> tip-due: false;
+    changed hovered => {
+        if !self.hovered {
+            self.tip-due = false;
+        }
+        self.hover-changed(self.hovered);
+    }
 
     width: size;
     height: size;
@@ -89,6 +106,7 @@ export component ToolButton inherits Rectangle {
     background: checked ? Theme.accent : touch.pressed ? Theme.control-pressed : touch.has-hover && enabled ? Theme.control-hover : transparent;
     accessible-role: button;
     accessible-label: tooltip;
+    accessible-description: description;
     accessible-checked: checked;
     accessible-action-default => { self.clicked(); }
 
@@ -103,22 +121,52 @@ export component ToolButton inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+        changed pressed => {
+            if self.pressed {
+                root.armed = false;
+            }
+        }
+        changed has-hover => {
+            if !self.has-hover {
+                root.armed = true;
+            }
+        }
     }
 
-    if touch.has-hover && tooltip != "" && !touch.pressed: Rectangle {
+    Timer {
+        interval: 500ms;
+        running: root.hovered && !root.external-tip && root.tooltip != "" && !root.tip-due;
+        triggered => { root.tip-due = true; }
+    }
+
+    if root.tip-due && root.hovered && !root.external-tip: Rectangle {
         y: parent.height + 6px;
-        width: tip-text.preferred-width + 14px;
-        height: 22px;
+        z: 100;
+        width: min(tip-layout.preferred-width, 260px);
+        height: tip-layout.preferred-height;
         border-radius: 5px;
         background: Theme.dark ? #3c3c3c : #ffffff;
         border-width: 0.5px;
         border-color: Theme.border;
         drop-shadow-blur: 6px;
         drop-shadow-color: #00000030;
-        tip-text := Text {
-            text: tooltip;
-            font-size: Theme.font-small;
-            color: Theme.text;
+        tip-layout := VerticalLayout {
+            padding-left: 7px;
+            padding-right: 7px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            spacing: 2px;
+            Text {
+                text: tooltip;
+                font-size: Theme.font-small;
+                color: Theme.text;
+            }
+            if description != "": Text {
+                text: description;
+                font-size: Theme.font-small;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
         }
     }
 }

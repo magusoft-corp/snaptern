@@ -294,3 +294,200 @@ export component SwatchTile inherits Rectangle {
     border-width: 0.5px;
     border-color: Theme.border;
 }
+
+// Shared toolbar tooltip (drawn once at the window root so nothing covers or clips it).
+export struct EdTip {
+    visible: bool,
+    expanded: bool,
+    has-preview: bool,
+    title: string,
+    shortcut: string,
+    description: string,
+    // Hovered control in window coordinates.
+    anchor: EdRect,
+}
+
+// Tooltip card: name + shortcut + description; after a long hover it grows a looping
+// preview of the tool. Positions itself under (or above) the anchor, inside the window.
+export component TipCard inherits Rectangle {
+    in property <EdTip> tip;
+    in property <image> frame;
+    in property <length> window-width;
+    in property <length> window-height;
+
+    width: 232px;
+    height: layout.preferred-height;
+    property <length> below: tip.anchor.y + tip.anchor.h + 8px;
+    x: max(8px, min(tip.anchor.x + tip.anchor.w / 2 - self.width / 2, window-width - self.width - 8px));
+    y: below + self.height > window-height - 8px ? max(8px, tip.anchor.y - self.height - 8px) : below;
+    visible: self.opacity > 0.01;
+    opacity: tip.visible ? 1 : 0;
+    animate opacity { duration: 120ms; }
+    border-radius: 10px;
+    background: Theme.dark ? #2c2c2ef7 : #fbfbfbf7;
+    border-width: 0.5px;
+    border-color: Theme.border;
+    drop-shadow-blur: 18px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-color: #00000038;
+
+    layout := VerticalLayout {
+        padding: 12px;
+        padding-top: 9px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: tip.title;
+                font-size: Theme.font-body;
+                font-weight: 600;
+                color: Theme.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if tip.shortcut != "": Rectangle {
+                width: key-text.preferred-width + 10px;
+                height: 18px;
+                border-radius: 4px;
+                background: Theme.dark ? #ffffff1a : #0000000f;
+                border-width: 0.5px;
+                border-color: Theme.border;
+                key-text := Text {
+                    text: tip.shortcut;
+                    font-size: Theme.font-small;
+                    font-weight: 600;
+                    color: Theme.text-secondary;
+                }
+            }
+        }
+        Text {
+            text: tip.description;
+            font-size: Theme.font-small + 0.5px;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+        if tip.expanded && tip.has-preview: Rectangle {
+            height: 128px;
+            Rectangle {
+                y: 8px;
+                width: 208px;
+                height: 120px;
+                border-radius: 7px;
+                clip: true;
+                background: Theme.canvas-bg;
+                Image {
+                    width: 208px;
+                    height: 120px;
+                    source: root.frame;
+                    image-fit: cover;
+                }
+            }
+            Rectangle {
+                y: 8px;
+                width: 208px;
+                height: 120px;
+                border-radius: 7px;
+                border-width: 0.5px;
+                border-color: Theme.border;
+            }
+        }
+    }
+}
+
+// Toolbar pill (icon + label) that reports hover for the shared tooltip.
+export component ToolbarPill inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> primary: false;
+    out property <bool> hovered: touch.has-hover && armed;
+    callback clicked();
+    callback hover-changed(bool);
+    property <bool> armed: true;
+    changed hovered => { self.hover-changed(self.hovered); }
+
+    height: 28px;
+    min-width: layout.preferred-width;
+    border-radius: Theme.radius-small + 1px;
+    background: primary ? (touch.pressed ? Theme.accent-hover : Theme.accent)
+        : touch.pressed ? Theme.control-pressed : touch.has-hover ? Theme.control-hover : Theme.control-bg;
+    border-width: primary ? 0px : 0.5px;
+    border-color: Theme.border;
+    drop-shadow-blur: primary ? 0px : 1px;
+    drop-shadow-color: #0000001a;
+    drop-shadow-offset-y: 0.5px;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { self.clicked(); }
+
+    layout := HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        spacing: 6px;
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: icon;
+                width: 15px;
+                height: 15px;
+                colorize: primary ? Theme.on-accent : Theme.text;
+            }
+        }
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            font-size: Theme.font-body;
+            font-weight: primary ? 600 : 500;
+            color: primary ? Theme.on-accent : Theme.text;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        changed pressed => {
+            if self.pressed {
+                root.armed = false;
+            }
+        }
+        changed has-hover => {
+            if !self.has-hover {
+                root.armed = true;
+            }
+        }
+    }
+}
+
+// Round previous/next button shown at the canvas edges in viewer mode.
+export component ViewerChevron inherits Rectangle {
+    in property <bool> shown;
+    in property <bool> left;
+    out property <bool> hovered: touch.has-hover;
+    callback clicked();
+    width: 40px;
+    height: 40px;
+    border-radius: 20px;
+    background: touch.pressed ? Theme.control-pressed : Theme.hud-bg;
+    border-width: 0.5px;
+    border-color: Theme.border;
+    drop-shadow-blur: 10px;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-color: #00000040;
+    opacity: shown ? (touch.has-hover ? 1 : 0.92) : 0;
+    animate opacity { duration: 140ms; }
+    accessible-role: button;
+    accessible-label: left ? "Previous image" : "Next image";
+    accessible-action-default => { self.clicked(); }
+    Image {
+        x: (parent.width - self.width) / 2 + (root.left ? -1px : 1px);
+        width: 20px;
+        height: 20px;
+        source: root.left ? @image-url("icons/chevron-left.svg") : @image-url("icons/chevron-right.svg");
+        colorize: Theme.text;
+    }
+    touch := TouchArea {
+        enabled: root.shown;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

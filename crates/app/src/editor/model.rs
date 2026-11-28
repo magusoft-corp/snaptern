@@ -969,6 +969,61 @@ impl Editor {
         self.touch_view();
     }
 
+    /// Live Text: turns a recognized line (`bbox` in canvas space) into editable text.
+    /// A cover box in the background color hides the original pixels and a text
+    /// annotation with the recognized text sits on top, ready to edit. Committing the
+    /// edit records both as one undo step; clearing the text removes both again.
+    pub fn replace_text_line(
+        &mut self,
+        bbox: Rect,
+        value: &str,
+        fg: Color,
+        bg: Color,
+    ) -> Option<AnnotationId> {
+        if value.trim().is_empty() || bbox.is_empty() {
+            return None;
+        }
+        self.finish_interaction();
+        self.begin_gesture();
+        let font_size = super::livetext::fit_font_size(bbox, |fs| {
+            snaptern_render::text_size(value, fs, false).0
+        });
+        let (_, h) = snaptern_render::text_size(value, font_size, false);
+        let cover = Style {
+            stroke: bg,
+            fill: Some(bg),
+            shadow: false,
+            ..Style::default()
+        };
+        self.doc.add(
+            Shape::Redact {
+                rect: bbox.inflate(2.0),
+            },
+            cover,
+        );
+        let style = Style {
+            stroke: fg,
+            fill: None,
+            shadow: false,
+            ..self.styles[&Tool::Text].clone()
+        };
+        let id = self.doc.add(
+            Shape::Text {
+                origin: Point::new(bbox.x, bbox.center().y - h / 2.0),
+                text: value.to_string(),
+                font_size,
+                bold: false,
+                align: TextAlign::Left,
+                background: None,
+            },
+            style,
+        );
+        self.editing = Some(id);
+        self.selected = Some(id);
+        self.touch_view();
+        Some(id)
+    }
+
     // ----- pointer -------------------------------------------------------------------
 
     pub fn is_dragging(&self) -> bool {
@@ -1452,6 +1507,42 @@ mod tests {
             300,
             image::Rgba([200, 200, 200, 255]),
         )))
+    }
+
+    #[test]
+    fn replacing_a_text_line_is_one_undo_step() {
+        let mut ed = editor();
+        let bbox = Rect::new(20.0, 40.0, 160.0, 24.0);
+        let id = ed
+            .replace_text_line(bbox, "Hello world", Color::BLACK, Color::WHITE)
+            .unwrap();
+        assert_eq!(ed.editing, Some(id));
+        assert_eq!(ed.doc.state.annotations.len(), 2);
+        let cover = &ed.doc.state.annotations[0];
+        assert!(
+            matches!(cover.shape, Shape::Redact { rect } if rect.contains(Point::new(20.0, 40.0)))
+        );
+        assert_eq!(cover.style.fill, Some(Color::WHITE));
+        match &ed.doc.get(id).unwrap().shape {
+            Shape::Text {
+                text, font_size, ..
+            } => {
+                assert_eq!(text, "Hello world");
+                assert!(*font_size > 8.0 && *font_size <= 24.0, "{font_size}");
+            }
+            other => panic!("{other:?}"),
+        }
+        ed.update_text("Hello there");
+        ed.commit_text();
+        assert!(ed.can_undo());
+        ed.undo();
+        assert!(ed.doc.state.annotations.is_empty());
+        assert!(!ed.can_undo());
+        // Clearing the text drops the cover too.
+        ed.replace_text_line(bbox, "x", Color::BLACK, Color::WHITE);
+        ed.update_text("  ");
+        ed.commit_text();
+        assert!(ed.doc.state.annotations.is_empty());
     }
 
     const M: Mods = Mods {

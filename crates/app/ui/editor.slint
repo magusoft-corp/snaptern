@@ -3,7 +3,7 @@ import { Theme, ToolButton, PillButton, VSeparator, Toast, HudPanel } from "them
 import { Palette } from "std-widgets.slint";
 import {
     EdTool, EdHandle, EdRect, EdStyle, EdBackdrop, EdBackdropPreset, EdBackdropView,
-    EdColorInfo, EdRuler, EdTextEdit, EdQr, BusyDots
+    EdColorInfo, EdRuler, EdTextEdit, EdQr, BusyDots, EdTip, TipCard, ToolbarPill, ViewerChevron
 } from "editor-widgets.slint";
 import { Inspector } from "editor-inspector.slint";
 import { OcrSheet } from "editor-ocr.slint";
@@ -38,6 +38,9 @@ export component EditorWindow inherits Window {
     in property <EdRect> crop-rect;
     in property <string> crop-size;
     in property <[EdRect]> highlights;
+    // Live Text: selected spans of recognized text.
+    in property <[EdRect]> text-selection;
+    in property <bool> has-text-selection;
     in property <bool> has-color-area;
     in property <EdRect> color-area;
     in property <EdTextEdit> text-edit;
@@ -51,6 +54,15 @@ export component EditorWindow inherits Window {
     in property <string> size-text;
     in property <string> hint-text;
     in-out property <bool> inspector-visible: true;
+    // Viewer mode: stepping through several images ("3 / 12").
+    in property <bool> viewer-active;
+    in property <string> viewer-position;
+    // Keeps the edge chevrons visible without hovering (demo screenshots).
+    in property <bool> chevrons-pinned;
+
+    // ----- shared tooltip -----
+    in property <EdTip> tip;
+    in property <image> tip-frame;
 
     // ----- inspector -----
     in property <EdStyle> style;
@@ -102,6 +114,8 @@ export component EditorWindow inherits Window {
     callback qr-copy(int);
     callback qr-open(int);
     callback ocr-redact(bool);
+    // Toolbar control hovered (key, hovering, window-space rect of the control).
+    callback tip-hover(string, bool, length, length, length, length);
 
     public function focus-canvas() {
         keys.focus();
@@ -109,6 +123,10 @@ export component EditorWindow inherits Window {
 
     public function focus-text() {
         text-input.focus();
+    }
+
+    public function select-all-text() {
+        text-input.select-all();
     }
 
     public function set-dark(dark: bool) {
@@ -164,8 +182,10 @@ export component EditorWindow inherits Window {
                         ToolButton {
                             y: (parent.height - self.height) / 2;
                             icon: t.icon;
-                            tooltip: t.name + "  " + t.key;
+                            tooltip: t.name;
+                            external-tip: true;
                             checked: i == root.tool;
+                            hover-changed(h) => { root.tip-hover("tool:" + i, h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             clicked => { root.tool-clicked(i); }
                         }
                         if t.group-end: Rectangle {
@@ -184,16 +204,58 @@ export component EditorWindow inherits Window {
                     ToolButton {
                         y: (parent.height - self.height) / 2;
                         icon: @image-url("icons/undo-2.svg");
-                        tooltip: "Undo  ⌘Z";
+                        tooltip: "Undo";
+                        external-tip: true;
+                        hover-changed(h) => { root.tip-hover("undo", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                         enabled: root.can-undo;
                         clicked => { root.action("undo"); }
                     }
                     ToolButton {
                         y: (parent.height - self.height) / 2;
                         icon: @image-url("icons/redo-2.svg");
-                        tooltip: "Redo  ⇧⌘Z";
+                        tooltip: "Redo";
+                        external-tip: true;
+                        hover-changed(h) => { root.tip-hover("redo", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                         enabled: root.can-redo;
                         clicked => { root.action("redo"); }
+                    }
+                    if root.viewer-active: Rectangle {
+                        width: 13px;
+                        VSeparator {
+                            x: 6px;
+                        }
+                    }
+                    if root.viewer-active: HorizontalLayout {
+                        spacing: 0px;
+                        ToolButton {
+                            y: (parent.height - self.height) / 2;
+                            size: 26px;
+                            icon-size: 15px;
+                            icon: @image-url("icons/chevron-left.svg");
+                            tooltip: "Previous Image";
+                            external-tip: true;
+                            clicked => { root.action("prev-image"); }
+                            hover-changed(h) => { root.tip-hover("prev-image", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                        }
+                        Text {
+                            min-width: 44px;
+                            text: root.viewer-position;
+                            font-size: Theme.font-small + 1px;
+                            font-weight: 600;
+                            color: Theme.text-secondary;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        ToolButton {
+                            y: (parent.height - self.height) / 2;
+                            size: 26px;
+                            icon-size: 15px;
+                            icon: @image-url("icons/chevron-right.svg");
+                            tooltip: "Next Image";
+                            external-tip: true;
+                            clicked => { root.action("next-image"); }
+                            hover-changed(h) => { root.tip-hover("next-image", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                        }
                     }
                     Rectangle {
                         horizontal-stretch: 1;
@@ -202,41 +264,50 @@ export component EditorWindow inherits Window {
                     HorizontalLayout {
                         spacing: 8px;
                         alignment: end;
-                        PillButton {
+                        ToolbarPill {
                             y: (parent.height - self.height) / 2;
                             icon: @image-url("icons/scan-text.svg");
                             text: "Copy Text";
                             clicked => { root.action("ocr"); }
+                            hover-changed(h) => { root.tip-hover("ocr", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                         }
                         ToolButton {
                             y: (parent.height - self.height) / 2;
                             icon: @image-url("icons/pin.svg");
                             tooltip: "Pin to Screen";
+                            external-tip: true;
+                            hover-changed(h) => { root.tip-hover("pin", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             clicked => { root.action("pin"); }
                         }
-                        PillButton {
+                        ToolbarPill {
                             y: (parent.height - self.height) / 2;
                             icon: @image-url("icons/copy.svg");
                             text: "Copy";
                             primary: true;
                             clicked => { root.action("copy"); }
+                            hover-changed(h) => { root.tip-hover("copy", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                         }
-                        PillButton {
+                        ToolbarPill {
                             y: (parent.height - self.height) / 2;
                             icon: @image-url("icons/download.svg");
                             text: "Save";
                             clicked => { root.action("save"); }
+                            hover-changed(h) => { root.tip-hover("save", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                         }
                         more := ToolButton {
                             y: (parent.height - self.height) / 2;
                             icon: @image-url("icons/ellipsis.svg");
                             tooltip: "More";
+                            external-tip: true;
+                            hover-changed(h) => { root.tip-hover("more", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             clicked => { more-menu.show({ x: self.absolute-position.x - toolbar.absolute-position.x + self.width - 230px, y: self.absolute-position.y - toolbar.absolute-position.y + self.height + 6px }); }
                         }
                         ToolButton {
                             y: (parent.height - self.height) / 2;
                             icon: @image-url("icons/panel-right.svg");
-                            tooltip: "Inspector  ⌥⌘I";
+                            tooltip: "Inspector";
+                            external-tip: true;
+                            hover-changed(h) => { root.tip-hover("toggle-inspector", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             checked: root.inspector-visible;
                             clicked => { root.action("toggle-inspector"); }
                         }
@@ -354,6 +425,16 @@ export component EditorWindow inherits Window {
                         background: #ffcc0055;
                         border-width: 1.5px;
                         border-color: #ffb300;
+                    }
+
+                    // Live Text selection.
+                    for r in root.text-selection: Rectangle {
+                        x: r.x - 1px;
+                        y: r.y - 2px;
+                        width: r.w + 2px;
+                        height: r.h + 4px;
+                        border-radius: 3px;
+                        background: Theme.accent.with-alpha(0.3);
                     }
 
                     // Color picker area.
@@ -541,6 +622,10 @@ export component EditorWindow inherits Window {
                         width: 0;
                         height: 0;
                         Menu {
+                            if root.has-text-selection: MenuItem {
+                                title: "Copy Text";
+                                activated => { root.action("copy-live-text"); }
+                            }
                             MenuItem {
                                 title: "Copy Image";
                                 activated => { root.action("copy"); }
@@ -604,6 +689,24 @@ export component EditorWindow inherits Window {
                             accessible-label: "Annotation text";
                             edited => { root.text-edited(self.text); }
                         }
+                    }
+
+                    // Viewer mode: previous / next chevrons at the edges while hovering.
+                    if root.viewer-active: ViewerChevron {
+                        x: 16px;
+                        y: (parent.height - self.height) / 2;
+                        left: true;
+                        shown: !canvas-touch.pressed && !root.text-edit.active && !root.crop-active
+                            && ((canvas-touch.has-hover && canvas-touch.mouse-x < 120px) || self.hovered || root.chevrons-pinned);
+                        clicked => { root.action("prev-image"); }
+                    }
+                    if root.viewer-active: ViewerChevron {
+                        x: parent.width - self.width - 16px;
+                        y: (parent.height - self.height) / 2;
+                        left: false;
+                        shown: !canvas-touch.pressed && !root.text-edit.active && !root.crop-active
+                            && ((canvas-touch.has-hover && canvas-touch.mouse-x > canvas-touch.width - 120px) || self.hovered || root.chevrons-pinned);
+                        clicked => { root.action("next-image"); }
                     }
 
                     // Crop actions HUD.
@@ -706,6 +809,8 @@ export component EditorWindow inherits Window {
                         icon-size: 13px;
                         icon: @image-url("icons/zoom-out.svg");
                         tooltip: "Zoom Out  ⌘−";
+                        external-tip: true;
+                        hover-changed(h) => { root.tip-hover("zoom-out", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                         clicked => { root.action("zoom-out"); }
                     }
                     Rectangle {
@@ -729,6 +834,8 @@ export component EditorWindow inherits Window {
                         icon-size: 13px;
                         icon: @image-url("icons/zoom-in.svg");
                         tooltip: "Zoom In  ⌘+";
+                        external-tip: true;
+                        hover-changed(h) => { root.tip-hover("zoom-in", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                         clicked => { root.action("zoom-in"); }
                     }
                     ToolButton {
@@ -737,6 +844,8 @@ export component EditorWindow inherits Window {
                         icon-size: 13px;
                         icon: @image-url("icons/maximize.svg");
                         tooltip: "Zoom to Fit  ⌘9";
+                        external-tip: true;
+                        hover-changed(h) => { root.tip-hover("zoom-fit", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                         clicked => { root.action("zoom-fit"); }
                     }
                     Rectangle {
@@ -791,6 +900,14 @@ export component EditorWindow inherits Window {
                 redact(blur) => { root.ocr-redact(blur); }
                 open-models-dir => { root.action("open-models-dir"); }
             }
+        }
+
+        // ================= Shared tooltip (above everything) =================
+        TipCard {
+            tip: root.tip;
+            frame: root.tip-frame;
+            window-width: root.width;
+            window-height: root.height;
         }
     }
 }
