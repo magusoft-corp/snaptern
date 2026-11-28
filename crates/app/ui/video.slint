@@ -164,6 +164,7 @@ export component VideoWindow inherits Window {
     callback backdrop-choose-image();
     callback backdrop-desktop-wallpaper();
     callback backdrop-shuffle();
+    callback style-make-default();
     callback zoom-edit(key: string, value: float);
     callback zoom-delete();
     callback auto-zoom();
@@ -634,6 +635,7 @@ export component VideoWindow inherits Window {
                 backdrop-choose-image => { root.backdrop-choose-image(); }
                 backdrop-desktop-wallpaper => { root.backdrop-desktop-wallpaper(); }
                 backdrop-shuffle => { root.backdrop-shuffle(); }
+                style-make-default => { root.style-make-default(); }
                 zoom-edit(key, value) => { root.zoom-edit(key, value); }
                 zoom-delete => { root.zoom-delete(); }
                 auto-zoom => { root.auto-zoom(); }

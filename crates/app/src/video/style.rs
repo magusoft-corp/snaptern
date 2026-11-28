@@ -904,9 +904,18 @@ impl Editor {
                 sty.saved = Some(st.project.clone());
             }
             None => {
-                // A recording without the pointer in its frames shows the styled one.
+                if let Some(preset) = self.app.settings.borrow().video_style.clone() {
+                    st.project.backdrop = preset.backdrop;
+                    st.project.cursor = preset.cursor;
+                    st.project.motion = preset.motion;
+                }
+                // The pointer drawn by the editor only works without one in the frames.
                 if can_style_cursor(track.as_ref()) {
-                    st.project.cursor.mode = CursorMode::Styled;
+                    if st.project.cursor.mode == CursorMode::Recorded {
+                        st.project.cursor.mode = CursorMode::Styled;
+                    }
+                } else if st.project.cursor.mode != CursorMode::Recorded {
+                    st.project.cursor.mode = CursorMode::Recorded;
                 }
                 sty.saved = Some(st.project.clone());
                 if let Some(track) = &track {
@@ -1169,6 +1178,27 @@ impl Editor {
         });
     }
 
+    /// "Use for New Recordings": new recordings open with this backdrop, cursor and motion.
+    fn style_make_default(&self) {
+        let preset = {
+            let st = self.state.borrow();
+            snaptern_core::settings::VideoStylePreset {
+                backdrop: st.project.backdrop.clone(),
+                cursor: st.project.cursor,
+                motion: st.project.motion,
+            }
+        };
+        if matches!(preset.backdrop.background, Background::Image { .. }) {
+            self.toast(
+                "A picture background can't be the default yet; pick a wallpaper or gradient",
+            );
+            return;
+        }
+        self.app.settings.borrow_mut().video_style = Some(preset);
+        self.app.save_settings();
+        self.toast("New recordings will open with this look");
+    }
+
     fn backdrop_shuffle(&self) {
         self.style_edit("shuffle", |st| {
             backdrop_ui::shuffle(&mut st.project.backdrop)
@@ -1425,6 +1455,7 @@ pub(super) fn connect(editor: &Rc<Editor>) {
     on!(on_backdrop_desktop_wallpaper, |e| e
         .backdrop_desktop_wallpaper());
     on!(on_backdrop_shuffle, |e| e.backdrop_shuffle());
+    on!(on_style_make_default, |e| e.style_make_default());
     on!(on_zoom_edit, |e, key, value| e.zoom_edit(&key, value));
     on!(on_zoom_delete, |e| e.zoom_delete());
     on!(on_auto_zoom, |e| e.auto_zoom());

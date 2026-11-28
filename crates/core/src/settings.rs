@@ -172,6 +172,19 @@ pub struct Settings {
     pub updates: UpdateCheck,
     /// Closing Home without a tray icon explained once how to get back and quit.
     pub background_hint_shown: bool,
+    /// Backdrop new captures open with ("Use for New Screenshots"); `None` = none.
+    pub capture_backdrop: Option<crate::Backdrop>,
+    /// Look new recordings open with ("Use for New Recordings"); `None` = plain.
+    pub video_style: Option<VideoStylePreset>,
+}
+
+/// The reusable look of a recording: backdrop, cursor and motion settings.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoStylePreset {
+    pub backdrop: crate::Backdrop,
+    pub cursor: crate::video::CursorStyle,
+    pub motion: crate::video::MotionStyle,
 }
 
 impl Default for Settings {
@@ -209,6 +222,8 @@ impl Default for Settings {
             default_color: "#FF3B30".into(),
             updates: UpdateCheck::default(),
             background_hint_shown: false,
+            capture_backdrop: None,
+            video_style: None,
         }
     }
 }
@@ -450,6 +465,30 @@ mod tests {
             Settings::load_from(&path).record_cursor,
             RecordCursor::Baked
         );
+    }
+
+    #[test]
+    fn style_presets_round_trip_and_default_to_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.json");
+        std::fs::write(&path, r#"{"version": 2}"#).unwrap();
+        let s = Settings::load_from(&path);
+        assert!(s.capture_backdrop.is_none() && s.video_style.is_none());
+        let mut backdrop = crate::Backdrop::default();
+        backdrop.enabled = true;
+        backdrop.padding = 40.0;
+        let s = Settings {
+            capture_backdrop: Some(backdrop.clone()),
+            video_style: Some(VideoStylePreset {
+                backdrop,
+                ..Default::default()
+            }),
+            ..Settings::default()
+        };
+        s.save_to(&path).unwrap();
+        let back = Settings::load_from(&path);
+        assert_eq!(back.capture_backdrop, s.capture_backdrop);
+        assert_eq!(back.video_style, s.video_style);
     }
 
     #[test]

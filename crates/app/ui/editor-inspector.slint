@@ -30,6 +30,7 @@ export component Inspector inherits Rectangle {
     callback backdrop-choose-image();
     callback backdrop-desktop();
     callback backdrop-shuffle();
+    callback backdrop-make-default();
     callback color-copy(string);
     callback color-swap();
     callback ruler-units(int);
@@ -497,6 +498,8 @@ export component Inspector inherits Rectangle {
                     choose-image => { root.backdrop-choose-image(); }
                     use-desktop-wallpaper => { root.backdrop-desktop(); }
                     shuffle => { root.backdrop-shuffle(); }
+                    default-label: "Use for New Screenshots";
+                    make-default => { root.backdrop-make-default(); }
                 }
             }
         }

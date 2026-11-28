@@ -130,6 +130,7 @@ export component EditorWindow inherits Window {
     callback backdrop-choose-image();
     callback backdrop-desktop();
     callback backdrop-shuffle();
+    callback backdrop-make-default();
     callback color-copy(string);
     callback color-swap();
     callback ruler-units(int);
@@ -923,6 +924,7 @@ export component EditorWindow inherits Window {
                     backdrop-choose-image => { root.backdrop-choose-image(); }
                     backdrop-desktop => { root.backdrop-desktop(); }
                     backdrop-shuffle => { root.backdrop-shuffle(); }
+                    backdrop-make-default => { root.backdrop-make-default(); }
                     color-copy(k) => { root.color-copy(k); }
                     color-swap => { root.color-swap(); }
                     ruler-units(i) => { root.ruler-units(i); }

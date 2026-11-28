@@ -132,6 +132,9 @@ pub fn open_capture(
     } else {
         1.0
     };
+    if let Some(backdrop) = app.settings.borrow().capture_backdrop.clone() {
+        doc.state.backdrop = backdrop;
+    }
     if let Some(w) = EditorWin::create(app, doc, saved) {
         w.show();
     }

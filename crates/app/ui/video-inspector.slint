@@ -82,6 +82,7 @@ export component VideoInspector inherits Rectangle {
     callback backdrop-choose-image();
     callback backdrop-desktop-wallpaper();
     callback backdrop-shuffle();
+    callback style-make-default();
     callback zoom-edit(string, float);
     callback zoom-delete();
     callback auto-zoom();
@@ -139,6 +140,8 @@ export component VideoInspector inherits Rectangle {
                         choose-image => { root.backdrop-choose-image(); }
                         use-desktop-wallpaper => { root.backdrop-desktop-wallpaper(); }
                         shuffle => { root.backdrop-shuffle(); }
+                        default-label: "Use for New Recordings";
+                        make-default => { root.style-make-default(); }
                     }
                 }
 

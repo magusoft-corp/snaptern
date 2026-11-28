@@ -148,6 +148,9 @@ export component BackdropPanel inherits VerticalLayout {
     callback choose-image();
     callback use-desktop-wallpaper();
     callback shuffle();
+    // "Use for New Screenshots" / "Use for New Recordings"; empty hides the button.
+    in property <string> default-label;
+    callback make-default();
 
     // Tab being browsed; -1 follows the current background.
     property <int> browsing: -1;
@@ -381,6 +384,14 @@ export component BackdropPanel inherits VerticalLayout {
                 model: ["Auto", "16:9", "9:16", "1:1", "4:3", "3:4", "4:5", "3:2"];
                 current-index: root.model.aspect;
                 selected => { root.edit("aspect", self.current-index); }
+            }
+        }
+
+        if root.default-label != "": HorizontalLayout {
+            alignment: start;
+            PillButton {
+                text: root.default-label;
+                clicked => { root.make-default(); }
             }
         }
     }

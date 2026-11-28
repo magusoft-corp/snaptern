@@ -140,6 +140,14 @@ impl EditorWin {
                 }
             }
         });
+        w.on_backdrop_make_default({
+            let weak = weak();
+            move || {
+                if let Some(this) = weak.upgrade() {
+                    this.backdrop_make_default();
+                }
+            }
+        });
         w.on_backdrop_shuffle({
             let weak = weak();
             move || {
@@ -204,6 +212,20 @@ impl EditorWin {
                 });
         }
         self.schedule();
+    }
+
+    /// "Use for New Screenshots": new captures open with this backdrop.
+    fn backdrop_make_default(self: &Rc<Self>) {
+        let backdrop = self.ed.borrow().doc.state.backdrop.clone();
+        if matches!(backdrop.background, snaptern_core::Background::Image { .. }) {
+            self.toast(
+                "A picture background can't be the default yet; pick a wallpaper or gradient",
+            );
+            return;
+        }
+        self.app.settings.borrow_mut().capture_backdrop = Some(backdrop);
+        self.app.save_settings();
+        self.toast("New screenshots will open with this backdrop");
     }
 
     fn backdrop_change(self: &Rc<Self>, f: impl FnOnce(&mut Backdrop) -> bool) {
