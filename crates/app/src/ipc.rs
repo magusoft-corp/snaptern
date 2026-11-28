@@ -34,8 +34,28 @@ fn user_tag() -> String {
     }
 }
 
+/// The graphical session on Linux ("wayland-0", ":1"), so two sessions of one user (or a
+/// test display) each get their own instance; empty elsewhere.
+fn session_tag() -> String {
+    if !cfg!(target_os = "linux") {
+        return String::new();
+    }
+    let display = std::env::var("WAYLAND_DISPLAY")
+        .or_else(|_| std::env::var("DISPLAY"))
+        .unwrap_or_default();
+    let clean: String = display
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if clean.is_empty() {
+        String::new()
+    } else {
+        format!("-{clean}")
+    }
+}
+
 fn socket_name() -> std::io::Result<Name<'static>> {
-    let tag = format!("snaptern-{}.sock", user_tag());
+    let tag = format!("snaptern-{}{}.sock", user_tag(), session_tag());
     if GenericNamespaced::is_supported() {
         tag.to_ns_name::<GenericNamespaced>()
     } else {
