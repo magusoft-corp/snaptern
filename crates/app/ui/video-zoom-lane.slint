@@ -14,6 +14,9 @@ export struct VideoZoomRow {
 
 component ZoomBar inherits Rectangle {
     in property <VideoZoomRow> zoom;
+    in property <color> tint;
+    in property <image> icon;
+    in property <string> kind;
     in property <length> track-width;
     in property <float> duration;
     // mode: 1 move, 2 start edge, 3 end edge
@@ -28,11 +31,11 @@ component ZoomBar inherits Rectangle {
     property <float> delta: (touch.absolute-position.x + touch.mouse-x - press-x) / track-width * duration;
 
     border-radius: 5px;
-    background: Theme.purple.with-alpha(zoom.disabled ? 0.3 : zoom.selected ? 1.0 : 0.72);
+    background: root.tint.with-alpha(zoom.disabled ? 0.3 : zoom.selected ? 1.0 : 0.72);
     border-width: zoom.selected ? 1.5px : 0px;
     border-color: Theme.dark ? #ffffff : #000000b3;
     accessible-role: button;
-    accessible-label: "Zoom " + zoom.label;
+    accessible-label: root.kind + " " + zoom.label;
 
     HorizontalLayout {
         padding-left: 7px;
@@ -44,7 +47,7 @@ component ZoomBar inherits Rectangle {
             y: (parent.height - self.height) / 2;
             visible: root.width > 30px;
             colorize: #ffffff;
-            source: @image-url("icons/zoom-in.svg");
+            source: root.icon;
         }
 
         Text {
@@ -100,6 +103,12 @@ component ZoomBar inherits Rectangle {
 }
 
 export component ZoomLane inherits Rectangle {
+    // The same lane shows speed sections: colour, icon, names and the wand differ.
+    in property <color> tint: Theme.purple;
+    in property <image> icon: @image-url("icons/zoom-in.svg");
+    in property <string> kind: "Zoom";
+    in property <string> hint: "Click here to zoom in at that moment";
+    in property <bool> show-wand: true;
     in property <bool> enabled: true;
     in property <float> duration;
     in property <float> position;
@@ -133,10 +142,10 @@ export component ZoomLane inherits Rectangle {
         y: root.lane-y + (root.lane-h - self.height) / 2;
         width: 14px;
         height: 14px;
-        source: @image-url("icons/zoom-in.svg");
-        colorize: Theme.purple;
+        source: root.icon;
+        colorize: root.tint;
         accessible-role: text;
-        accessible-label: "Zoom lane";
+        accessible-label: root.kind + " lane";
     }
 
     Rectangle {
@@ -147,7 +156,7 @@ export component ZoomLane inherits Rectangle {
         border-radius: 5px;
         background: Theme.dark ? #ffffff0a : #0000000a;
         border-width: 1px;
-        border-color: add-area.has-hover && root.live ? Theme.purple.with-alpha(0.5) : transparent;
+        border-color: add-area.has-hover && root.live ? root.tint.with-alpha(0.5) : transparent;
 
         add-area := TouchArea {
             enabled: root.live;
@@ -157,7 +166,7 @@ export component ZoomLane inherits Rectangle {
 
         if root.zooms.length == 0 && root.live: Text {
             x: 8px;
-            text: "Click here to zoom in at that moment";
+            text: root.hint;
             font-size: Theme.font-small;
             color: Theme.text-tertiary;
             vertical-alignment: center;
@@ -170,6 +179,9 @@ export component ZoomLane inherits Rectangle {
         width: max(8px, root.tx(row.end) - self.x);
         height: root.lane-h;
         zoom: row;
+        tint: root.tint;
+        icon: root.icon;
+        kind: root.kind;
         track-width: root.track-w;
         duration: root.duration;
         time-changed(start, end, mode, final) => { root.time-changed(row.id, start, end, mode, final); }
@@ -186,7 +198,7 @@ export component ZoomLane inherits Rectangle {
         background: Theme.red;
     }
 
-    ToolButton {
+    if root.show-wand: ToolButton {
         x: root.width - root.pad + (root.pad - self.width) / 2;
         y: root.lane-y + (root.lane-h - self.height) / 2;
         size: 24px;

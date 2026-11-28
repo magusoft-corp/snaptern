@@ -175,6 +175,13 @@ export component VideoWindow inherits Window {
     callback zoom-time(id: int, start: float, end: float, mode: int, final: bool);
     callback zoom-point(x: float, y: float, final: bool);
     callback export-canvas-changed(preset: int);
+    // Speed sections: rows reuse the zoom lane's row type (`label` is the rate, e.g. "2×").
+    in property <[VideoZoomRow]> speeds;
+    callback speed-add(time: float);
+    callback speed-selected(id: int);
+    // Double-click: next rate (2×, 4×, 8×, ½×, 1.5×).
+    callback speed-cycle(id: int);
+    callback speed-time(id: int, start: float, end: float, mode: int, final: bool);
     // ----- end styling -----
 
     callback tool-selected(tool: int);
@@ -890,6 +897,23 @@ export component VideoWindow inherits Window {
                 time-changed(id, start, end, mode, final) => { root.zoom-time(id, start, end, mode, final); }
                 auto-zoom => { root.auto-zoom(); }
                 tip-hover(key, on, x, y, w, h) => { root.tip-hover(key, on, x, y, w, h); }
+            }
+
+            // Speed sections (video/speed.rs): play a stretch faster or slower.
+            ZoomLane {
+                tint: Theme.orange;
+                icon: @image-url("icons/gauge.svg");
+                kind: "Speed";
+                hint: "Click here to speed up the video from that moment";
+                show-wand: false;
+                enabled: root.ready;
+                duration: root.duration;
+                position: root.position;
+                zooms: root.speeds;
+                add(time) => { root.speed-add(time); }
+                selected(id) => { root.speed-selected(id); }
+                open(id) => { root.speed-cycle(id); }
+                time-changed(id, start, end, mode, final) => { root.speed-time(id, start, end, mode, final); }
             }
         }
     }

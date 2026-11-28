@@ -164,48 +164,53 @@ pub fn feed(
     ring: Arc<Ring>,
     generation: u64,
     path: PathBuf,
-    segments: Vec<(f64, f64)>,
+    segments: Vec<(f64, f64, f64)>,
     speed: f64,
 ) {
     let spawned = std::thread::Builder::new()
         .name("video-audio".into())
         .spawn(move || {
             let mut chunk = vec![0f32; CHUNK * ring.channels as usize];
-            for (start, end) in segments {
-                let mut reader = match AudioReader::open_at_speed(
-                    &path,
-                    start,
-                    Some(end),
-                    ring.rate,
-                    ring.channels,
-                    speed,
-                ) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        log::warn!("preview audio: {e}");
-                        return;
-                    }
-                };
+            for (start, end, rate) in segments {
+                // ffmpeg's atempo keeps up to 4×; faster ranges play as silence.
+                let speed = speed * rate.max(0.1);
+                let silent = speed > 4.0;
                 // Whole frames only, so channels never swap.
                 let frame = ring.channels as usize;
                 let mut carry: Vec<f32> = Vec::new();
                 let mut delivered = 0usize;
-                loop {
-                    let n = match reader.read(&mut chunk) {
-                        Ok(0) => break,
-                        Ok(n) => n,
+                if !silent {
+                    let mut reader = match AudioReader::open_at_speed(
+                        &path,
+                        start,
+                        Some(end),
+                        ring.rate,
+                        ring.channels,
+                        speed,
+                    ) {
+                        Ok(r) => r,
                         Err(e) => {
                             log::warn!("preview audio: {e}");
-                            break;
+                            return;
                         }
                     };
-                    carry.extend_from_slice(&chunk[..n]);
-                    let whole = carry.len() / frame * frame;
-                    if !ring.push(generation, &carry[..whole]) {
-                        return;
+                    loop {
+                        let n = match reader.read(&mut chunk) {
+                            Ok(0) => break,
+                            Ok(n) => n,
+                            Err(e) => {
+                                log::warn!("preview audio: {e}");
+                                break;
+                            }
+                        };
+                        carry.extend_from_slice(&chunk[..n]);
+                        let whole = carry.len() / frame * frame;
+                        if !ring.push(generation, &carry[..whole]) {
+                            return;
+                        }
+                        delivered += whole / frame;
+                        carry.drain(..whole);
                     }
-                    delivered += whole / frame;
-                    carry.drain(..whole);
                 }
                 // A segment with less audio than video (or none) is padded with silence, so
                 // the next segment still starts with its picture.
@@ -331,7 +336,13 @@ mod tests {
         let r = Ring::new(8000, 1);
         let epoch = Instant::now();
         let g = r.start(epoch);
-        feed(Arc::clone(&r), g, clip, vec![(0.0, 0.5), (1.0, 1.5)], 2.0);
+        feed(
+            Arc::clone(&r),
+            g,
+            clip,
+            vec![(0.0, 0.5, 1.0), (1.0, 1.5, 1.0)],
+            2.0,
+        );
         // Drain in 50 ms steps of simulated time until the feeder is done.
         let mut out = vec![0f32; 400];
         let (mut loud, mut step) = (0usize, 0u64);

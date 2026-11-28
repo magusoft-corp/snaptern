@@ -1432,6 +1432,17 @@ pub(super) fn connect(editor: &Rc<Editor>) {
     on!(on_zoom_add, |e, time| e.zoom_add(f64::from(time)));
     on!(on_zoom_selected, |e, id| e.select_zoom(Some(id as u64)));
     on!(on_zoom_open, |e, id| e.open_zoom_settings(id as u64));
+    on!(on_speed_add, |e, time| e.speed_add(f64::from(time)));
+    on!(on_speed_selected, |e, id| e
+        .select_speed(usize::try_from(id - 1).ok()));
+    on!(on_speed_cycle, |e, id| e.speed_cycle(id));
+    on!(on_speed_time, |e, id, start, end, mode, done| e.speed_time(
+        id,
+        f64::from(start),
+        f64::from(end),
+        mode,
+        done
+    ));
     on!(on_zoom_time, |e, id, start, end, mode, done| e.zoom_time(
         id as u64,
         f64::from(start),
@@ -1475,6 +1486,11 @@ pub(super) fn demo(editor: &Editor) {
         p.cursor.mode = CursorMode::Styled;
         p.cursor.click_effect = ClickEffect::Ripple;
         p.cursor.size = 1.4;
+        p.speeds = vec![snaptern_core::video::SpeedSegment {
+            start: 7.5,
+            end: 11.0,
+            rate: 4.0,
+        }];
     }
     let mut sty = editor.style.borrow_mut();
     sty.track = Some(CursorTrack {

@@ -78,13 +78,13 @@ pub fn ticks(duration: f64) -> Vec<(f64, String)> {
 
 /// The kept segments still ahead of `position`; playback restarts from the beginning when
 /// the playhead is at (or past) the end.
-pub fn segments_from(project: &VideoProject, position: f64) -> Vec<(f64, f64)> {
+pub fn segments_from(project: &VideoProject, position: f64) -> Vec<(f64, f64, f64)> {
     const NEAR_END: f64 = 0.04;
-    let all = project.segments();
-    let ahead: Vec<(f64, f64)> = all
+    let all = snaptern_core::motion::rated_segments(project);
+    let ahead: Vec<(f64, f64, f64)> = all
         .iter()
-        .filter(|(_, end)| *end > position + NEAR_END)
-        .map(|&(start, end)| (start.max(position), end))
+        .filter(|(_, end, _)| *end > position + NEAR_END)
+        .map(|&(start, end, rate)| (start.max(position), end, rate))
         .collect();
     if ahead.is_empty() { all } else { ahead }
 }
@@ -396,10 +396,29 @@ mod tests {
         let mut p = VideoProject::new("a.mp4".into(), 20.0, 1920, 1080);
         p.set_trim(2.0, 18.0);
         p.add_cut(8.0, 10.0);
-        assert_eq!(segments_from(&p, 0.0), vec![(2.0, 8.0), (10.0, 18.0)]);
-        assert_eq!(segments_from(&p, 5.0), vec![(5.0, 8.0), (10.0, 18.0)]);
-        assert_eq!(segments_from(&p, 9.0), vec![(10.0, 18.0)]);
-        assert_eq!(segments_from(&p, 18.0), vec![(2.0, 8.0), (10.0, 18.0)]);
+        assert_eq!(
+            segments_from(&p, 0.0),
+            vec![(2.0, 8.0, 1.0), (10.0, 18.0, 1.0)]
+        );
+        assert_eq!(
+            segments_from(&p, 5.0),
+            vec![(5.0, 8.0, 1.0), (10.0, 18.0, 1.0)]
+        );
+        assert_eq!(segments_from(&p, 9.0), vec![(10.0, 18.0, 1.0)]);
+        assert_eq!(
+            segments_from(&p, 18.0),
+            vec![(2.0, 8.0, 1.0), (10.0, 18.0, 1.0)]
+        );
+        // A speed segment splits the kept range it overlaps.
+        p.speeds.push(snaptern_core::video::SpeedSegment {
+            start: 12.0,
+            end: 14.0,
+            rate: 4.0,
+        });
+        assert_eq!(
+            segments_from(&p, 11.0),
+            vec![(11.0, 12.0, 1.0), (12.0, 14.0, 4.0), (14.0, 18.0, 1.0)]
+        );
     }
 
     #[test]

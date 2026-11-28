@@ -5,6 +5,7 @@ mod audio;
 mod decoder;
 mod demo;
 mod model;
+mod speed;
 mod style;
 mod tips;
 
@@ -25,7 +26,7 @@ use snaptern_core::cursor::{self, Click, CursorTrack};
 use snaptern_core::video::{ClickEffect, ExportOptions, VideoFormat, VideoProject};
 use snaptern_core::{Annotation, AnnotationId, Color, Point, Rect, Shape, Style, TimeRange};
 use snaptern_media::{ExportMethod, MediaError, MediaInfo};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -183,6 +184,8 @@ struct Editor {
     /// Backdrop, zoom and cursor styling (video/style.rs).
     style: RefCell<style::Styling>,
     zoom_rows: Rc<VecModel<VideoZoomRow>>,
+    speed_rows: Rc<VecModel<VideoZoomRow>>,
+    selected_speed: Cell<Option<usize>>,
     decoder: Option<Decoder>,
     /// Opened on the first play with sound.
     audio: RefCell<Option<audio::Output>>,
@@ -320,6 +323,8 @@ impl Editor {
         window.set_markups(ModelRc::from(markups.clone()));
         let zoom_rows = Rc::new(VecModel::<VideoZoomRow>::default());
         window.set_zooms(ModelRc::from(zoom_rows.clone()));
+        let speed_rows = Rc::new(VecModel::<VideoZoomRow>::default());
+        window.set_speeds(ModelRc::from(speed_rows.clone()));
         window.set_cuts(ModelRc::from(cuts.clone()));
         window.set_file_name(
             path.file_name()
@@ -360,6 +365,8 @@ impl Editor {
             state: RefCell::new(State::new(path.to_path_buf())),
             style: RefCell::new(style::Styling::new(decode)),
             zoom_rows,
+            speed_rows,
+            selected_speed: Cell::new(None),
             decoder,
             audio: RefCell::new(None),
             reverse_timer: slint::Timer::default(),
@@ -552,7 +559,7 @@ impl Editor {
             }
             model::segments_from(&st.project, st.position)
         };
-        let Some(&(start, _)) = segments.first() else {
+        let Some(&(start, _, _)) = segments.first() else {
             return;
         };
         let start_at = self.start_audio(&segments, speed);
@@ -574,7 +581,7 @@ impl Editor {
     }
 
     /// Starts the sound for a forward play of `segments`; returns when the first frame is due.
-    fn start_audio(&self, segments: &[(f64, f64)], speed: f64) -> Instant {
+    fn start_audio(&self, segments: &[(f64, f64, f64)], speed: f64) -> Instant {
         let (wanted, source) = {
             let st = self.state.borrow();
             (
@@ -787,6 +794,7 @@ impl Editor {
         self.sync_markups();
         self.sync_history();
         self.sync_style();
+        self.sync_speeds();
     }
 
     fn sync_position(&self) {
@@ -1590,7 +1598,7 @@ impl Editor {
             }
             return true;
         }
-        if let Some(handled) = self.style_key(text) {
+        if let Some(handled) = self.speed_key(text).or_else(|| self.style_key(text)) {
             return handled;
         }
         let is = |key: Key| text == SharedString::from(key).as_str();

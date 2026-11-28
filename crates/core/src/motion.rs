@@ -156,6 +156,15 @@ fn pieces(project: &VideoProject) -> Vec<Piece> {
     out
 }
 
+/// Kept source ranges `(start, end, rate)` in play order: trim and cuts applied, split
+/// wherever a speed segment starts or ends.
+pub fn rated_segments(project: &VideoProject) -> Vec<(f64, f64, f64)> {
+    pieces(project)
+        .into_iter()
+        .map(|p| (p.src_start, p.src_end, p.rate))
+        .collect()
+}
+
 /// Length of the exported video in seconds (trim, cuts and speed segments applied).
 pub fn output_duration(project: &VideoProject) -> f64 {
     pieces(project).last().map_or(0.0, Piece::out_end)

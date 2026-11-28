@@ -20,8 +20,9 @@ pub enum Job {
     Still { time: f64 },
     /// Plays the kept segments in order, `speed` times faster than real time; the first frame
     /// is due at `start_at` (shared with the audio, so both follow one clock).
+    /// `(start, end, rate)`: each kept range plays `rate` times faster than `speed`.
     Play {
-        segments: Vec<(f64, f64)>,
+        segments: Vec<(f64, f64, f64)>,
         fps: f64,
         speed: f64,
         start_at: Instant,
@@ -187,7 +188,7 @@ fn play(
     shared: &Shared,
     path: &Path,
     serial: u64,
-    segments: &[(f64, f64)],
+    segments: &[(f64, f64, f64)],
     fps: f64,
     speed: f64,
     started: Instant,
@@ -195,22 +196,24 @@ fn play(
 ) -> Result<(), MediaError> {
     let fps = if fps > 1.0 { fps.min(60.0) } else { 30.0 };
     let speed = speed.max(0.1);
-    let frame = Duration::from_secs_f64(1.0 / fps / speed);
-    // Source seconds played before the current segment.
+    // Playback seconds (at speed 1) before the current segment.
     let mut played = 0.0;
-    for &(start, end) in segments {
+    for &(start, end, rate) in segments {
+        let rate = rate.max(0.1);
+        let frame = Duration::from_secs_f64(1.0 / fps / speed);
         let mut reader = FrameReader::open(
             path,
             &FrameReaderOptions {
                 start,
                 end: Some(end),
-                fps,
+                // Sped-up ranges need fewer source frames for the same display rate.
+                fps: fps / rate.max(1.0),
                 max_width: PREVIEW_MAX.0,
                 max_height: PREVIEW_MAX.1,
             },
         )?;
         for (time, image) in reader.by_ref() {
-            let due = started + Duration::from_secs_f64((played + time - start) / speed);
+            let due = started + Duration::from_secs_f64((played + (time - start) / rate) / speed);
             if !wait_until(shared, serial, due) {
                 return Ok(());
             }
@@ -229,7 +232,7 @@ fn play(
         if let Some(e) = reader.error() {
             return Err(MediaError::Ffmpeg(e.to_string()));
         }
-        played += end - start;
+        played += (end - start) / rate;
     }
     let end = started + Duration::from_secs_f64(played / speed);
     if wait_until(shared, serial, end) {
@@ -287,7 +290,7 @@ pub(crate) mod tests {
 
         // Two kept segments (a cut in the middle), played four times faster.
         let serial = decoder.request(Job::Play {
-            segments: vec![(0.0, 0.4), (1.2, 1.6)],
+            segments: vec![(0.0, 0.4, 1.0), (1.2, 1.6, 1.0)],
             fps: 30.0,
             // Real time: at higher speeds a slow CI machine may drop every late frame.
             speed: 1.0,
@@ -332,7 +335,7 @@ pub(crate) mod tests {
             let _ = tx.send(event);
         });
         decoder.request(Job::Play {
-            segments: vec![(0.0, 2.0)],
+            segments: vec![(0.0, 2.0, 1.0)],
             fps: 30.0,
             speed: 1.0,
             start_at: Instant::now(),
