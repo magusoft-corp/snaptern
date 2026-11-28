@@ -2,10 +2,11 @@
 import { Theme, ToolButton, PillButton, VSeparator, Toast, HudPanel } from "theme.slint";
 import { Palette } from "std-widgets.slint";
 import {
-    EdTool, EdHandle, EdRect, EdStyle, EdBackdrop, EdBackdropPreset, EdBackdropView,
+    EdTool, EdHandle, EdRect, EdStyle, EdBackdropView,
     EdColorInfo, EdRuler, EdTextEdit, EdQr, BusyDots, EdTip, TipCard, ToolbarPill, ViewerChevron
 } from "editor-widgets.slint";
 import { Inspector } from "editor-inspector.slint";
+import { BackdropModel, BackdropTile } from "backdrop-panel.slint";
 import { OcrSheet } from "editor-ocr.slint";
 
 export component EditorWindow inherits Window {
@@ -67,8 +68,11 @@ export component EditorWindow inherits Window {
     // ----- inspector -----
     in property <EdStyle> style;
     in property <[color]> palette;
-    in property <EdBackdrop> backdrop;
-    in property <[EdBackdropPreset]> presets;
+    in property <BackdropModel> backdrop-model;
+    in property <[BackdropTile]> backdrop-wallpapers;
+    in property <[BackdropTile]> backdrop-gradients;
+    in property <[BackdropTile]> backdrop-images;
+    in property <[color]> backdrop-mesh-colors;
     in property <EdColorInfo> color-info;
     in property <bool> show-color;
     in property <EdRuler> ruler;
@@ -105,6 +109,11 @@ export component EditorWindow inherits Window {
     callback hex-edit(string);
     callback palette-pick(int);
     callback backdrop-edit(string, float);
+    callback backdrop-pick(int, int);
+    callback backdrop-pick-color(color);
+    callback backdrop-choose-image();
+    callback backdrop-desktop();
+    callback backdrop-shuffle();
     callback color-copy(string);
     callback color-swap();
     callback ruler-units(int);
@@ -373,29 +382,27 @@ export component EditorWindow inherits Window {
                     changed width => { root.canvas-resized(); }
                     changed height => { root.canvas-resized(); }
 
-                    // Backdrop preview (exported output is rendered by snaptern-render).
-                    if root.backdrop-view.enabled: Rectangle {
+                    // Backdrop preview, rendered by snaptern-render exactly as exported: the layer
+                    // under the canvas and the card cap (corners, inset, border) above it.
+                    if root.backdrop-view.enabled: Image {
                         x: root.backdrop-view.rect.x;
                         y: root.backdrop-view.rect.y;
                         width: root.backdrop-view.rect.w;
                         height: root.backdrop-view.rect.h;
-                        background: @linear-gradient(root.backdrop-view.angle * 1deg, root.backdrop-view.a 0%, root.backdrop-view.b 100%);
-                        drop-shadow-blur: 18px;
-                        drop-shadow-color: #00000040;
-                        drop-shadow-offset-y: 4px;
+                        source: root.backdrop-view.image;
+                        image-fit: fill;
                     }
 
                     // Paper under the image: drop shadow on the neutral canvas.
-                    Rectangle {
+                    if !root.backdrop-view.enabled: Rectangle {
                         x: root.frame-rect.x;
                         y: root.frame-rect.y;
                         width: root.frame-rect.w;
                         height: root.frame-rect.h;
-                        border-radius: root.backdrop-view.enabled ? root.backdrop-view.radius : 0;
                         background: #ffffff;
-                        drop-shadow-blur: root.backdrop-view.enabled ? 40px * root.backdrop-view.shadow : (root.frame-shadow ? 22px : 0);
-                        drop-shadow-offset-y: root.backdrop-view.enabled ? 14px * root.backdrop-view.shadow : 4px;
-                        drop-shadow-color: root.backdrop-view.enabled ? #00000080 : (Theme.dark ? #00000099 : #00000040);
+                        drop-shadow-blur: root.frame-shadow ? 22px : 0;
+                        drop-shadow-offset-y: 4px;
+                        drop-shadow-color: Theme.dark ? #00000099 : #00000040;
                     }
 
                     Rectangle {
@@ -403,8 +410,6 @@ export component EditorWindow inherits Window {
                         y: root.frame-rect.y;
                         width: root.frame-rect.w;
                         height: root.frame-rect.h;
-                        border-radius: root.backdrop-view.enabled ? root.backdrop-view.radius : 0;
-                        clip: root.backdrop-view.enabled && root.backdrop-view.radius > 0;
                         Image {
                             x: root.image-rect.x - parent.x;
                             y: root.image-rect.y - parent.y;
@@ -413,6 +418,15 @@ export component EditorWindow inherits Window {
                             source: root.canvas-image;
                             image-fit: fill;
                         }
+                    }
+
+                    if root.backdrop-view.enabled: Image {
+                        x: root.backdrop-view.cap-rect.x;
+                        y: root.backdrop-view.cap-rect.y;
+                        width: root.backdrop-view.cap-rect.w;
+                        height: root.backdrop-view.cap-rect.h;
+                        source: root.backdrop-view.cap;
+                        image-fit: fill;
                     }
 
                     // OCR search matches.
@@ -775,8 +789,11 @@ export component EditorWindow inherits Window {
                     width: 264px;
                     style: root.style;
                     palette: root.palette;
-                    backdrop: root.backdrop;
-                    presets: root.presets;
+                    backdrop: root.backdrop-model;
+                    backdrop-wallpapers: root.backdrop-wallpapers;
+                    backdrop-gradients: root.backdrop-gradients;
+                    backdrop-images: root.backdrop-images;
+                    backdrop-mesh-colors: root.backdrop-mesh-colors;
                     color-info: root.color-info;
                     show-color: root.show-color;
                     ruler: root.ruler;
@@ -784,6 +801,11 @@ export component EditorWindow inherits Window {
                     hex-edit(t) => { root.hex-edit(t); }
                     palette-pick(i) => { root.palette-pick(i); }
                     backdrop-edit(k, v) => { root.backdrop-edit(k, v); }
+                    backdrop-pick(t, i) => { root.backdrop-pick(t, i); }
+                    backdrop-pick-color(c) => { root.backdrop-pick-color(c); }
+                    backdrop-choose-image => { root.backdrop-choose-image(); }
+                    backdrop-desktop => { root.backdrop-desktop(); }
+                    backdrop-shuffle => { root.backdrop-shuffle(); }
                     color-copy(k) => { root.color-copy(k); }
                     color-swap => { root.color-swap(); }
                     ruler-units(i) => { root.ruler-units(i); }

@@ -3,10 +3,15 @@
 use super::model::{Editor, Mods, Tool};
 use super::{EditorWin, ocr};
 use crate::app::App;
+use crate::backdrop_ui::PictureSource;
 use slint::ComponentHandle;
-use snaptern_core::{Color, Document, Point, Rect, Shape, Style, TextAlign};
+use snaptern_core::{
+    Background, Border, Color, CornerStyle, Document, Point, Rect, ShadowStyle, Shape, Style,
+    TextAlign,
+};
 use snaptern_ml::{QrCode, SensitiveKind, SensitiveMatch, TextLine};
 use std::rc::Rc;
+use std::sync::Arc;
 
 const W: u32 = 1280;
 const H: u32 = 800;
@@ -189,17 +194,85 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     shot("editor-text", win.window.window(), W, H);
     win.ed.borrow_mut().commit_text();
 
-    // Backdrop.
+    // Backdrop: wallpaper, picture with blur, inset with a border and continuous corners.
     {
         let mut ed = win.ed.borrow_mut();
         ed.set_tool(Tool::Select);
         ed.selected = None;
-        ed.doc.state.backdrop.enabled = true;
-        ed.doc.state.backdrop.padding = 96.0;
-        ed.doc.state.backdrop.corner_radius = 16.0;
+        let b = &mut ed.doc.state.backdrop;
+        b.enabled = true;
+        b.background = Background::Wallpaper {
+            name: "dusk".into(),
+        };
+        b.padding = 96.0;
+        b.corner_radius = 16.0;
     }
     prepare(&win);
+    shot("editor-backdrop-wallpaper", win.window.window(), W, H);
+    // Kept for the README.
     shot("editor-backdrop", win.window.window(), W, H);
+
+    {
+        let picture = |name: &str| {
+            Arc::new(snaptern_render::render_background(
+                &Background::Wallpaper { name: name.into() },
+                0.0,
+                1600,
+                1000,
+                &snaptern_render::Images::new(),
+            ))
+        };
+        let (main, other) = (picture("canyon"), picture("tide"));
+        let thumbs = [("Canyon", &main), ("Tide", &other)]
+            .into_iter()
+            .map(|(label, p)| {
+                (
+                    PictureSource {
+                        path: label.into(),
+                        label: label.into(),
+                    },
+                    Arc::new(crate::backdrop_ui::picture_thumbnail(p)),
+                )
+            })
+            .collect();
+        let mut ed = win.ed.borrow_mut();
+        ed.doc.images.insert(900, main);
+        let b = &mut ed.doc.state.backdrop;
+        b.background = Background::Image { image: 900 };
+        b.background_blur = 18.0;
+        drop(ed);
+        win.backdrop_demo_pictures(thumbs);
+    }
+    prepare(&win);
+    shot("editor-backdrop-image", win.window.window(), W, H);
+
+    {
+        let mut ed = win.ed.borrow_mut();
+        let b = &mut ed.doc.state.backdrop;
+        b.background = Background::Mesh {
+            colors: ["#43CBFF", "#9708CC", "#5B8CFF", "#7DE2FC"]
+                .iter()
+                .filter_map(|c| Color::from_hex(c))
+                .collect(),
+            seed: 8,
+        };
+        b.background_blur = 0.0;
+        b.inset = 18.0;
+        b.corner_radius = 28.0;
+        b.corner_style = CornerStyle::Continuous;
+        b.border = Some(Border {
+            width: 2.0,
+            color: Color::rgba(255, 255, 255, 140),
+        });
+        b.shadow_style = Some(ShadowStyle {
+            opacity: 0.45,
+            blur: 40.0,
+            distance: 24.0,
+            angle: 90.0,
+        });
+    }
+    prepare(&win);
+    shot("editor-backdrop-inset", win.window.window(), W, H);
     win.ed.borrow_mut().doc.state.backdrop.enabled = false;
 
     // Color picker with an area probe and contrast check.

@@ -9,6 +9,7 @@
 //! Live Text: text is recognized in the background and can be selected on the canvas,
 //! see [`livetext`].
 
+mod backdrop;
 mod demo;
 mod gallery;
 mod livetext;
@@ -19,12 +20,11 @@ mod view;
 
 use crate::app::App;
 use crate::{
-    EdBackdrop, EdBackdropPreset, EdBackdropView, EdColorInfo, EdHandle, EdQr, EdRect, EdRuler,
-    EdStyle, EdTextEdit, EdTip, EditorWindow,
+    EdColorInfo, EdHandle, EdQr, EdRect, EdRuler, EdStyle, EdTextEdit, EdTip, EditorWindow,
 };
 use model::{Capabilities, Editor, Mods, Outcome, Tool};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
-use snaptern_core::{Annotation, Background, Color, Document, Point, Rect, Shape};
+use snaptern_core::{Annotation, Color, Document, Point, Rect, Shape};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -221,7 +221,7 @@ struct EditorWin {
     ocr: RefCell<ocr::Ocr>,
     toast_serial: Cell<u64>,
     was_editing: Cell<bool>,
-    presets: Vec<Background>,
+    backdrop: backdrop::State,
     // ----- viewer mode -----
     gallery: RefCell<gallery::Gallery>,
     /// Edited images the user stepped away from, by gallery path.
@@ -290,7 +290,7 @@ impl EditorWin {
             ocr: RefCell::new(ocr::Ocr::default()),
             toast_serial: Cell::new(0),
             was_editing: Cell::new(false),
-            presets: Background::presets(),
+            backdrop: backdrop::State::default(),
             gallery: RefCell::new(gallery::Gallery::default()),
             parked: RefCell::new(HashMap::new()),
             doc_serial: Cell::new(0),
@@ -326,29 +326,6 @@ impl EditorWin {
         let w = &self.window;
         let palette: Vec<slint::Color> = Color::PALETTE.iter().map(|c| sc(*c)).collect();
         w.set_palette(ModelRc::new(VecModel::from(palette)));
-        let presets: Vec<EdBackdropPreset> = self
-            .presets
-            .iter()
-            .map(|b| match b {
-                Background::Solid { color } => EdBackdropPreset {
-                    a: sc(*color),
-                    b: sc(*color),
-                    angle: 0.0,
-                },
-                Background::Gradient { from, to, angle } => EdBackdropPreset {
-                    a: sc(*from),
-                    b: sc(*to),
-                    angle: *angle,
-                },
-                // Replaced by the shared backdrop panel (WP6).
-                _ => EdBackdropPreset {
-                    a: sc(Color::WHITE),
-                    b: sc(Color::WHITE),
-                    angle: 0.0,
-                },
-            })
-            .collect();
-        w.set_presets(ModelRc::new(VecModel::from(presets)));
         w.set_models_dir(user_models_dir().display().to_string().into());
         w.set_remove_bg_available(snaptern_ml::background_removal_available());
         crate::settings_window::track_appearance(&self.app, w);
@@ -472,6 +449,7 @@ impl EditorWin {
                 }
             }
         });
+        self.backdrop_install();
         w.on_color_copy({
             let weak = weak();
             move |k| {
@@ -619,13 +597,7 @@ impl EditorWin {
                 view.set_area(cw, ch);
             }
             view.set_frame(ed.frame(), ed.doc.state.rotation);
-            let bd = &ed.doc.state.backdrop;
-            let pad = if bd.enabled && ed.tool != Tool::Crop {
-                bd.padding
-            } else {
-                0.0
-            };
-            view.set_padding(pad);
+            view.set_padding(self.backdrop_fit_padding());
         }
         self.render_canvas();
         self.sync_overlays();
@@ -670,34 +642,8 @@ impl EditorWin {
         w.set_frame_rect(er(frame));
 
         // Backdrop preview around the frame.
-        let bd = &ed.doc.state.backdrop;
         let cropping = ed.tool == Tool::Crop;
-        let mut outer = frame.inflate(bd.padding * view.zoom);
-        if let Some(aspect) = bd.aspect.filter(|a| *a > 0.0) {
-            let (ow, oh) = (outer.width, outer.height);
-            let (nw, nh) = if ow / oh < aspect {
-                (oh * aspect, oh)
-            } else {
-                (ow, ow / aspect)
-            };
-            let c = outer.center();
-            outer = Rect::new(c.x - nw / 2.0, c.y - nh / 2.0, nw, nh);
-        }
-        let (a, b, angle) = match &bd.background {
-            Background::Solid { color } => (*color, *color, 0.0),
-            Background::Gradient { from, to, angle } => (*from, *to, *angle),
-            // The preview switches to `backdrop_layer` in WP6.
-            _ => (Color::WHITE, Color::WHITE, 0.0),
-        };
-        w.set_backdrop_view(EdBackdropView {
-            enabled: bd.enabled && !cropping,
-            rect: er(outer),
-            a: sc(a),
-            b: sc(b),
-            angle,
-            radius: bd.corner_radius * view.zoom,
-            shadow: bd.shadow,
-        });
+        self.backdrop_sync_preview(&view, frame, cropping);
 
         // Selection.
         let selected = ed
@@ -900,25 +846,7 @@ impl EditorWin {
             text_bg: txt.background.is_some(),
         });
 
-        let bd = &ed.doc.state.backdrop;
-        w.set_backdrop(EdBackdrop {
-            enabled: bd.enabled,
-            preset: self
-                .presets
-                .iter()
-                .position(|p| *p == bd.background)
-                .map(|i| i as i32)
-                .unwrap_or(-1),
-            padding: bd.padding,
-            radius: bd.corner_radius,
-            shadow: bd.shadow,
-            aspect: match bd.aspect {
-                None => 0,
-                Some(a) if (a - 16.0 / 9.0).abs() < 0.01 => 1,
-                Some(a) if (a - 4.0 / 3.0).abs() < 0.01 => 2,
-                Some(_) => 3,
-            },
-        });
+        self.backdrop_sync_panel();
 
         // Color tools.
         let probe = &ed.color;
@@ -1585,38 +1513,6 @@ impl EditorWin {
                 s.fill = Some(c.with_alpha(f.a));
             }
         });
-        self.schedule();
-    }
-
-    fn backdrop_edit(self: &Rc<Self>, key: &str, v: f32) {
-        {
-            let presets = &self.presets;
-            let mut ed = self.ed.borrow_mut();
-            let key_name = format!("backdrop-{key}");
-            ed.mutate_coalesced(&key_name, |doc| {
-                let bd = &mut doc.state.backdrop;
-                match key {
-                    "enabled" => bd.enabled = v > 0.5,
-                    "preset" => {
-                        if let Some(p) = presets.get(v as usize) {
-                            bd.background = p.clone();
-                        }
-                    }
-                    "padding" => bd.padding = v.round(),
-                    "radius" => bd.corner_radius = v.round(),
-                    "shadow" => bd.shadow = v,
-                    "aspect" => {
-                        bd.aspect = match v as i32 {
-                            1 => Some(16.0 / 9.0),
-                            2 => Some(4.0 / 3.0),
-                            3 => Some(1.0),
-                            _ => None,
-                        }
-                    }
-                    _ => {}
-                }
-            });
-        }
         self.schedule();
     }
 

@@ -3,14 +3,18 @@ import { Theme, ColorSwatch, Segmented, ToolButton, PillButton } from "theme.sli
 import { ScrollView, LineEdit, Switch } from "std-widgets.slint";
 import {
     InspectorSection, InspectorRow, SliderRow, ToggleRow, ColorValueRow, Badge, SwatchTile,
-    EdStyle, EdBackdrop, EdBackdropPreset, EdColorInfo, EdRuler
+    EdStyle, EdColorInfo, EdRuler
 } from "editor-widgets.slint";
+import { BackdropPanel, BackdropModel, BackdropTile } from "backdrop-panel.slint";
 
 export component Inspector inherits Rectangle {
     in property <EdStyle> style;
     in property <[color]> palette;
-    in property <EdBackdrop> backdrop;
-    in property <[EdBackdropPreset]> presets;
+    in property <BackdropModel> backdrop;
+    in property <[BackdropTile]> backdrop-wallpapers;
+    in property <[BackdropTile]> backdrop-gradients;
+    in property <[BackdropTile]> backdrop-images;
+    in property <[color]> backdrop-mesh-colors;
     in property <EdColorInfo> color-info;
     in property <bool> show-color;
     in property <EdRuler> ruler;
@@ -19,6 +23,11 @@ export component Inspector inherits Rectangle {
     callback hex-edit(string);
     callback palette-pick(int);
     callback backdrop-edit(string, float);
+    callback backdrop-pick(int, int);
+    callback backdrop-pick-color(color);
+    callback backdrop-choose-image();
+    callback backdrop-desktop();
+    callback backdrop-shuffle();
     callback color-copy(string);
     callback color-swap();
     callback ruler-units(int);
@@ -386,92 +395,18 @@ export component Inspector inherits Rectangle {
             InspectorSection {
                 title: "";
                 separator: false;
-                HorizontalLayout {
-                    Text {
-                        horizontal-stretch: 1;
-                        text: "Backdrop";
-                        font-size: Theme.font-body;
-                        font-weight: 600;
-                        color: Theme.text;
-                        vertical-alignment: center;
-                    }
-                    Switch {
-                        checked: root.backdrop.enabled;
-                        accessible-label: "Backdrop";
-                        toggled => { root.backdrop-edit("enabled", self.checked ? 1 : 0); }
-                    }
-                }
-                if backdrop.enabled: VerticalLayout {
-                    spacing: 12px;
-                    // 5 × 2 preset grid.
-                    VerticalLayout {
-                        spacing: 8px;
-                        for row in 2: HorizontalLayout {
-                            spacing: 8px;
-                            for col in 5: Rectangle {
-                                property <int> index: row * 5 + col;
-                                property <EdBackdropPreset> p: index < root.presets.length ? root.presets[index] : { a: transparent, b: transparent, angle: 0 };
-                                height: 30px;
-                                border-radius: 7px;
-                                background: @linear-gradient(p.angle * 1deg, p.a 0%, p.b 100%);
-                                border-width: index == root.backdrop.preset ? 2px : 0.5px;
-                                border-color: index == root.backdrop.preset ? Theme.accent : Theme.border;
-                                accessible-role: button;
-                                accessible-label: "Backdrop " + (index + 1);
-                                accessible-checked: index == root.backdrop.preset;
-                                if index == root.backdrop.preset: Rectangle {
-                                    width: parent.width - 6px;
-                                    height: parent.height - 6px;
-                                    border-radius: 5px;
-                                    border-width: 1.5px;
-                                    border-color: Theme.content-bg;
-                                }
-                                TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.backdrop-edit("preset", index); }
-                                }
-                            }
-                        }
-                    }
-                    SliderRow {
-                        label: "Padding";
-                        minimum: 0;
-                        maximum: 256;
-                        value: root.backdrop.padding;
-                        value-text: Math.round(root.backdrop.padding) + " px";
-                        changed(v) => { root.backdrop-edit("padding", v); }
-                    }
-                    SliderRow {
-                        label: "Corners";
-                        minimum: 0;
-                        maximum: 48;
-                        value: root.backdrop.radius;
-                        value-text: Math.round(root.backdrop.radius) + " px";
-                        changed(v) => { root.backdrop-edit("radius", v); }
-                    }
-                    SliderRow {
-                        label: "Shadow";
-                        minimum: 0;
-                        maximum: 100;
-                        value: root.backdrop.shadow * 100;
-                        value-text: Math.round(root.backdrop.shadow * 100) + "%";
-                        changed(v) => { root.backdrop-edit("shadow", v / 100); }
-                    }
-                    InspectorRow {
-                        label: "Aspect";
-                        Segmented {
-                            horizontal-stretch: 1;
-                            items: ["Auto", "16:9", "4:3", "1:1"];
-                            current: root.backdrop.aspect;
-                            changed(i) => { root.backdrop-edit("aspect", i); }
-                        }
-                    }
-                }
-                if !backdrop.enabled: Text {
-                    text: "Frame the screenshot with a gradient, padding, rounded corners and a shadow.";
-                    wrap: word-wrap;
-                    font-size: Theme.font-small + 1px;
-                    color: Theme.text-secondary;
+                BackdropPanel {
+                    model: root.backdrop;
+                    wallpapers: root.backdrop-wallpapers;
+                    gradients: root.backdrop-gradients;
+                    images: root.backdrop-images;
+                    mesh-colors: root.backdrop-mesh-colors;
+                    edit(k, v) => { root.backdrop-edit(k, v); }
+                    pick(t, i) => { root.backdrop-pick(t, i); }
+                    pick-color(c) => { root.backdrop-pick-color(c); }
+                    choose-image => { root.backdrop-choose-image(); }
+                    use-desktop-wallpaper => { root.backdrop-desktop(); }
+                    shuffle => { root.backdrop-shuffle(); }
                 }
             }
         }

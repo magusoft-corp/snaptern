@@ -1,8 +1,8 @@
 // Shared backdrop inspector panel, used by the image editor inspector and the video inspector.
-// Rust side: crates/app/src/backdrop_ui.rs (model, tiles, apply). Skeleton from Phase 0;
-// WP6 finishes the layout (thumbnail grid, disclosure, colour tab).
-import { Theme, Segmented, GroupBox, FormRow, Toggle } from "theme.slint";
-import { Slider, ComboBox } from "std-widgets.slint";
+// Rust side: crates/app/src/backdrop_ui.rs (model, tiles, apply, pick). Self-contained: it only
+// depends on theme.slint and std widgets, so any inspector can drop it into a section.
+import { Theme, Segmented, PillButton, ColorSwatch } from "theme.slint";
+import { Slider, ComboBox, Switch } from "std-widgets.slint";
 
 export struct BackdropTile {
     image: image,
@@ -11,17 +11,19 @@ export struct BackdropTile {
 }
 
 // Values shown by the panel. Keys passed to `edit` are the field names below
-// ("enabled", "padding", "radius", "inset", "shadow", "shadow-blur", "shadow-distance",
-// "blur", "aspect").
+// ("enabled", "tab", "padding", "radius", "inset", "shadow", "shadow-blur",
+// "shadow-distance", "blur", "aspect").
 export struct BackdropModel {
     enabled: bool,
-    // 0 Wallpaper, 1 Gradient, 2 Color, 3 Image.
+    // 0 Wallpaper, 1 Gradient, 2 Color, 3 Image (the tab of the current background).
     tab: int,
     // Pixels, or percent of the shorter side when `padding-percent`.
     padding: float,
     radius: float,
     inset: float,
+    // Shadow strength 0..1.
     shadow: float,
+    // Shadow softness (Gaussian sigma) and distance in px.
     shadow-blur: float,
     shadow-distance: float,
     blur: float,
@@ -29,13 +31,114 @@ export struct BackdropModel {
     aspect: int,
     can-blur: bool,
     padding-percent: bool,
+    // Current solid colour (Color tab), transparent when the background is not solid.
+    color: color,
 }
 
-export component BackdropPanel inherits Rectangle {
+component Row inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 8px;
+    min-height: 24px;
+    Text {
+        width: 74px;
+        text: root.label;
+        font-size: Theme.font-body;
+        color: Theme.text-secondary;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    @children
+}
+
+component SliderRow inherits Row {
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <float> value;
+    in property <float> step: 1;
+    in property <string> value-text;
+    callback changed(float);
+    Slider {
+        horizontal-stretch: 1;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        value: root.value;
+        step: root.step;
+        changed(v) => { root.changed(v); }
+    }
+    Text {
+        width: 40px;
+        text: root.value-text;
+        font-size: Theme.font-small + 1px;
+        color: Theme.text-secondary;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+component Tile inherits Rectangle {
+    in property <BackdropTile> tile;
+    callback clicked();
+    height: 40px;
+    border-radius: 7px;
+    background: Theme.control-bg;
+    accessible-role: button;
+    accessible-label: tile.label;
+    accessible-checked: tile.selected;
+    accessible-action-default => { self.clicked(); }
+    Rectangle {
+        border-radius: parent.border-radius;
+        clip: true;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.tile.image;
+            image-fit: cover;
+        }
+    }
+    Rectangle {
+        border-radius: parent.border-radius;
+        border-width: root.tile.selected ? 2px : 0.5px;
+        border-color: root.tile.selected ? Theme.accent : Theme.border;
+    }
+    if root.tile.selected: Rectangle {
+        width: parent.width - 4px;
+        height: parent.height - 4px;
+        border-radius: parent.border-radius - 2px;
+        border-width: 1.5px;
+        border-color: Theme.content-bg;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Four-column grid of tiles.
+component TileGrid inherits VerticalLayout {
+    in property <[BackdropTile]> tiles;
+    callback picked(int);
+    spacing: 6px;
+    for row in Math.ceil(root.tiles.length / 4): HorizontalLayout {
+        spacing: 6px;
+        for col in 4: Rectangle {
+            property <int> index: row * 4 + col;
+            horizontal-stretch: 1;
+            height: 40px;
+            if index < root.tiles.length: Tile {
+                width: parent.width;
+                tile: root.tiles[index];
+                clicked => { root.picked(index); }
+            }
+        }
+    }
+}
+
+export component BackdropPanel inherits VerticalLayout {
     in property <BackdropModel> model;
     in property <[BackdropTile]> wallpapers;
     in property <[BackdropTile]> gradients;
     in property <[BackdropTile]> images;
+    // Colours of the current mesh gradient (empty for other kinds); shown with Shuffle.
     in property <[color]> mesh-colors;
     callback edit(string, float);
     callback pick(int, int);
@@ -44,55 +147,233 @@ export component BackdropPanel inherits Rectangle {
     callback use-desktop-wallpaper();
     callback shuffle();
 
-    GroupBox {
-        title: "Backdrop";
-        FormRow {
-            label: "Enabled";
-            Toggle {
-                checked: root.model.enabled;
-                label: "Backdrop";
-                toggled(on) => { root.edit("enabled", on ? 1 : 0); }
-            }
+    // Tab being browsed; -1 follows the current background.
+    property <int> browsing: -1;
+    property <int> tab: browsing >= 0 ? browsing : model.tab;
+    property <bool> shadow-options: false;
+    property <[color]> solids: [
+        #ffffff, #f2f2f7, #d1d1d6, #8e8e93, #3a3a3c, #000000,
+        #ffd6d9, #ffecc7, #d4f5dd, #d2ecff, #e4dcff, #10213f,
+    ];
+
+    spacing: 12px;
+
+    HorizontalLayout {
+        Text {
+            horizontal-stretch: 1;
+            text: "Backdrop";
+            font-size: Theme.font-body;
+            font-weight: 600;
+            color: Theme.text;
+            vertical-alignment: center;
         }
+        Switch {
+            checked: root.model.enabled;
+            accessible-label: "Backdrop";
+            toggled => { root.edit("enabled", self.checked ? 1 : 0); }
+        }
+    }
+
+    if !root.model.enabled: Text {
+        text: "Frame the screenshot with a wallpaper, padding, rounded corners and a shadow.";
+        wrap: word-wrap;
+        font-size: Theme.font-small + 1px;
+        color: Theme.text-secondary;
+    }
+
+    if root.model.enabled: VerticalLayout {
+        spacing: 12px;
+
         Segmented {
             items: ["Wallpaper", "Gradient", "Color", "Image"];
-            current: root.model.tab;
-            changed(i) => { root.edit("tab", i); }
+            current: root.tab;
+            changed(i) => {
+                root.browsing = i;
+                root.edit("tab", i);
+            }
         }
-        FormRow {
-            label: "Padding";
-            Slider {
-                width: 120px;
+
+        if root.tab == 0: TileGrid {
+            tiles: root.wallpapers;
+            picked(i) => {
+                root.browsing = -1;
+                root.pick(0, i);
+            }
+        }
+
+        if root.tab == 1: VerticalLayout {
+            spacing: 8px;
+            TileGrid {
+                tiles: root.gradients;
+                picked(i) => {
+                    root.browsing = -1;
+                    root.pick(1, i);
+                }
+            }
+            if root.mesh-colors.length > 0: HorizontalLayout {
+                spacing: 4px;
+                for c in root.mesh-colors: Rectangle {
+                    width: 16px;
+                    height: 16px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 8px;
+                    background: c;
+                    border-width: 0.5px;
+                    border-color: Theme.border;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                PillButton {
+                    icon: @image-url("icons/shuffle.svg");
+                    text: "Shuffle";
+                    clicked => { root.shuffle(); }
+                }
+            }
+        }
+
+        if root.tab == 2: VerticalLayout {
+            spacing: 8px;
+            for row in 2: HorizontalLayout {
+                alignment: space-between;
+                for col in 6: ColorSwatch {
+                    property <color> c: root.solids[row * 6 + col];
+                    swatch: c;
+                    checked: root.model.color == c;
+                    accessible-label: "Color " + (row * 6 + col + 1);
+                    clicked => {
+                        root.browsing = -1;
+                        root.pick-color(c);
+                    }
+                }
+            }
+        }
+
+        if root.tab == 3: VerticalLayout {
+            spacing: 8px;
+            if root.images.length > 0: TileGrid {
+                tiles: root.images;
+                picked(i) => {
+                    root.browsing = -1;
+                    root.pick(3, i);
+                }
+            }
+            if root.images.length == 0: Text {
+                text: "Use a picture of your own, or your desktop wallpaper. Pictures you choose are kept in the Backdrops folder.";
+                wrap: word-wrap;
+                font-size: Theme.font-small + 1px;
+                color: Theme.text-secondary;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                PillButton {
+                    horizontal-stretch: 1;
+                    icon: @image-url("icons/image-plus.svg");
+                    text: "Choose…";
+                    clicked => { root.choose-image(); }
+                }
+                PillButton {
+                    horizontal-stretch: 1;
+                    icon: @image-url("icons/monitor.svg");
+                    text: "Desktop";
+                    clicked => {
+                        root.browsing = -1;
+                        root.use-desktop-wallpaper();
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 6px;
+            SliderRow {
+                label: "Padding";
                 minimum: 0;
                 maximum: root.model.padding-percent ? 30 : 256;
                 value: root.model.padding;
+                value-text: Math.round(root.model.padding) + (root.model.padding-percent ? "%" : " px");
                 changed(v) => { root.edit("padding", v); }
             }
-        }
-        FormRow {
-            label: "Corners";
-            Slider {
-                width: 120px;
+            SliderRow {
+                label: "Corners";
                 minimum: 0;
                 maximum: 64;
                 value: root.model.radius;
+                value-text: Math.round(root.model.radius) + " px";
                 changed(v) => { root.edit("radius", v); }
             }
-        }
-        FormRow {
-            label: "Shadow";
-            Slider {
-                width: 120px;
+            SliderRow {
+                label: "Inset";
                 minimum: 0;
-                maximum: 1;
-                value: root.model.shadow;
-                changed(v) => { root.edit("shadow", v); }
+                maximum: 64;
+                value: root.model.inset;
+                value-text: Math.round(root.model.inset) + " px";
+                changed(v) => { root.edit("inset", v); }
+            }
+            SliderRow {
+                label: "Shadow";
+                minimum: 0;
+                maximum: 100;
+                value: root.model.shadow * 100;
+                value-text: Math.round(root.model.shadow * 100) + "%";
+                changed(v) => { root.edit("shadow", v / 100); }
+            }
+            if root.model.can-blur: SliderRow {
+                label: "Blur";
+                minimum: 0;
+                maximum: 64;
+                value: root.model.blur;
+                value-text: Math.round(root.model.blur) + " px";
+                changed(v) => { root.edit("blur", v); }
             }
         }
-        FormRow {
+
+        VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 4px;
+                accessible-role: button;
+                accessible-label: "Shadow options";
+                accessible-expandable: true;
+                accessible-expanded: root.shadow-options;
+                Image {
+                    width: 12px;
+                    height: 12px;
+                    y: (parent.height - self.height) / 2;
+                    source: root.shadow-options ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+                    colorize: Theme.text-secondary;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Shadow options";
+                    font-size: Theme.font-body;
+                    color: Theme.text-secondary;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.shadow-options = !root.shadow-options; }
+                    }
+                }
+            }
+            if root.shadow-options: SliderRow {
+                label: "Softness";
+                minimum: 0;
+                maximum: 96;
+                value: root.model.shadow-blur;
+                value-text: Math.round(root.model.shadow-blur) + " px";
+                changed(v) => { root.edit("shadow-blur", v); }
+            }
+            if root.shadow-options: SliderRow {
+                label: "Distance";
+                minimum: 0;
+                maximum: 96;
+                value: root.model.shadow-distance;
+                value-text: Math.round(root.model.shadow-distance) + " px";
+                changed(v) => { root.edit("shadow-distance", v); }
+            }
+        }
+
+        Row {
             label: "Aspect";
             ComboBox {
-                width: 120px;
+                horizontal-stretch: 1;
                 model: ["Auto", "16:9", "9:16", "1:1", "4:3", "3:4", "4:5", "3:2"];
                 current-index: root.model.aspect;
                 selected => { root.edit("aspect", self.current-index); }
