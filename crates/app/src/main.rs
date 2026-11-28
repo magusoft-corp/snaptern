@@ -33,6 +33,7 @@ mod notice;
 mod permission;
 mod scrolling;
 mod selection;
+mod shortcut_conflicts;
 mod toast;
 mod welcome;
 mod window_flags;

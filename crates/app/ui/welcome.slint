@@ -6,6 +6,8 @@ import { Theme, PillButton, Toggle, Separator } from "theme.slint";
 export struct WelcomeShortcut {
     keys: string,
     label: string,
+    // "Used by GNOME (…)" when the desktop or another app takes the shortcut first.
+    warning: string,
 }
 
 component StepRow inherits Rectangle {
@@ -196,6 +198,28 @@ export component WelcomeWindow inherits Window {
                                 font-size: Theme.font-body;
                                 color: Theme.text;
                                 vertical-alignment: center;
+                            }
+
+                            if s.warning != "": HorizontalLayout {
+                                spacing: 4px;
+                                horizontal-stretch: 1;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Image {
+                                        source: @image-url("icons/triangle-alert.svg");
+                                        width: 12px;
+                                        height: 12px;
+                                        colorize: Theme.orange;
+                                    }
+                                }
+
+                                Text {
+                                    text: s.warning;
+                                    font-size: Theme.font-small;
+                                    color: Theme.text-secondary;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
                             }
                         }
                     }

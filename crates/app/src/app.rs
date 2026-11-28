@@ -72,6 +72,7 @@ impl App {
         crate::macos_open::install(self);
         crate::ipc::listen(self);
         crate::hotkeys::install(self);
+        crate::shortcut_conflicts::install(self);
         crate::tray::install(self);
         // Warm up lazily-initialized subsystems once the first window is up.
         std::thread::spawn(snaptern_capture::warm_up);

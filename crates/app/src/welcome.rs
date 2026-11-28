@@ -60,20 +60,31 @@ fn set_state(w: &WelcomeWindow, state: i32) {
     w.set_screen_detail(screen_detail(state).into());
 }
 
-fn shortcut_rows(app: &App) -> Vec<WelcomeShortcut> {
+/// `conflicts` in Settings › Shortcuts order (see [`crate::shortcut_conflicts::check`]).
+fn shortcut_rows(
+    app: &App,
+    conflicts: &[Option<crate::shortcut_conflicts::Conflict>],
+) -> Vec<WelcomeShortcut> {
     let h = app.settings.borrow().hotkeys.clone();
     [
-        (h.capture_area, "Capture an area"),
-        (h.capture_screen, "Capture the screen"),
-        (h.capture_window, "Capture a window"),
-        (h.record_screen, "Record the screen"),
-        (h.ocr_area, "Copy text from the screen"),
+        (h.capture_area, "Capture an area", 0),
+        (h.capture_screen, "Capture the screen", 1),
+        (h.capture_window, "Capture a window", 2),
+        (h.record_screen, "Record the screen", 4),
+        (h.ocr_area, "Copy text from the screen", 5),
     ]
     .into_iter()
-    .filter(|(keys, _)| !keys.is_empty())
-    .map(|(keys, label)| WelcomeShortcut {
+    .filter(|(keys, _, _)| !keys.is_empty())
+    .map(|(keys, label, i)| WelcomeShortcut {
         keys: crate::settings_window::format_shortcut(&keys).into(),
         label: label.into(),
+        warning: conflicts
+            .get(i)
+            .and_then(Option::as_ref)
+            // Just the owner ("Used by GNOME"); Settings shows the details.
+            .map(|c| format!("Used by {}", c.owner.split(" (").next().unwrap_or_default()))
+            .unwrap_or_default()
+            .into(),
     })
     .collect()
 }
@@ -99,7 +110,8 @@ pub fn open(app: &Rc<App>) {
         crate::settings_window::track_appearance(app, &w);
         set_state(&w, initial_state());
         w.set_launch_at_login(app.settings.borrow().launch_at_login);
-        w.set_shortcuts(ModelRc::new(VecModel::from(shortcut_rows(app))));
+        let conflicts = crate::shortcut_conflicts::check(app);
+        w.set_shortcuts(ModelRc::new(VecModel::from(shortcut_rows(app, &conflicts))));
         w.set_shortcuts_detail(shortcuts_detail().into());
 
         let weak = w.as_weak();
@@ -197,10 +209,16 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
         set_state(&w, 0);
         // Show the macOS-style first-run state: permission still to be granted.
         w.set_screen_detail("macOS asks you once to let Snaptern capture the screen.".into());
-        w.set_shortcuts(ModelRc::new(VecModel::from(shortcut_rows(app))));
+        w.set_shortcuts(ModelRc::new(VecModel::from(shortcut_rows(app, &[]))));
         w.set_shortcuts_detail(shortcuts_detail().into());
         shot("welcome", w.window(), 540, 560);
         set_state(&w, ALLOWED);
         shot("welcome-allowed", w.window(), 540, 560);
+        let mut conflicts = vec![None; 7];
+        conflicts[0] = Some(crate::shortcut_conflicts::Conflict::demo(
+            "GNOME (Take a screenshot interactively)",
+        ));
+        w.set_shortcuts(ModelRc::new(VecModel::from(shortcut_rows(app, &conflicts))));
+        shot("welcome-shortcut-conflict", w.window(), 540, 560);
     }
 }
