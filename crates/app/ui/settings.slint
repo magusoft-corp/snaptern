@@ -5,6 +5,10 @@ export struct ShortcutRow {
     id: string,
     title: string,
     keys: [string],
+    // Who else uses the shortcut, e.g. "Used by GNOME (…) — Snaptern won't receive it."
+    warning: string,
+    // Snaptern can free it (a GNOME keybinding).
+    can-free: bool,
 }
 
 export struct OcrLanguage {
@@ -431,7 +435,9 @@ export component SettingsWindow inherits Window {
     in property <string> wayland-status;
     // 0 registering, 1 needs the desktop's confirmation, 2 active, 3 unavailable (custom shortcuts).
     in property <int> wayland-state;
-    property <bool> wayland-ok: wayland-state == 2;
+    // Another binding on the desktop takes one of the shortcuts.
+    in property <bool> shortcut-conflict;
+    property <bool> wayland-ok: wayland-state == 2 && !shortcut-conflict;
     in property <bool> gnome;
     callback wayland-setup();
     callback open-system-shortcuts();
@@ -469,6 +475,7 @@ export component SettingsWindow inherits Window {
     callback insert-token(token: string, cursor: int) -> int;
     callback record-shortcut(index: int);
     callback clear-shortcut(index: int);
+    callback free-shortcut(index: int);
     callback restore-default-shortcuts();
     callback toggle-language(id: string, enabled: bool);
     callback open-models-dir();
@@ -748,7 +755,7 @@ export component SettingsWindow inherits Window {
                 if root.section == 2: Page {
                     if root.wayland: Note {
                         text: root.wayland-status;
-                        icon: root.wayland-ok ? @image-url("icons/circle-check.svg") : @image-url("icons/info.svg");
+                        icon: root.wayland-ok ? @image-url("icons/circle-check.svg") : root.shortcut-conflict ? @image-url("icons/triangle-alert.svg") : @image-url("icons/info.svg");
                         tint: root.wayland-ok ? Theme.green : Theme.orange;
                         HorizontalLayout {
                             spacing: 8px;
@@ -784,6 +791,39 @@ export component SettingsWindow inherits Window {
                                         recording: root.recording-index == i;
                                         clicked => { root.record-shortcut(i); }
                                         cleared => { root.clear-shortcut(i); }
+                                    }
+                                }
+                            }
+
+                            if row.warning != "": HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                padding-bottom: 8px;
+                                spacing: 6px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Image {
+                                        source: @image-url("icons/triangle-alert.svg");
+                                        width: 13px;
+                                        height: 13px;
+                                        colorize: Theme.orange;
+                                    }
+                                }
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: row.warning;
+                                    font-size: Theme.font-small;
+                                    color: Theme.text-secondary;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                }
+
+                                if row.can-free: VerticalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        text: "Free Shortcut";
+                                        clicked => { root.free-shortcut(i); }
                                     }
                                 }
                             }

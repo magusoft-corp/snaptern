@@ -1,8 +1,9 @@
 //! Settings window. Owner: home-settings-video agent.
 use crate::app::App;
+use crate::shortcut_conflicts::Conflict;
 use crate::{LicenseRow, OcrLanguage, SettingsWindow, ShortcutRow};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use snaptern_core::settings::{
     AfterCapture, Hotkeys, ImageFormat, Settings, Theme as AppTheme, data_dir,
 };
@@ -70,6 +71,8 @@ const LICENSES: [(&str, &str); 16] = [
 struct SettingsUi {
     window: SettingsWindow,
     shortcuts: Rc<VecModel<ShortcutRow>>,
+    /// Who else uses each shortcut (Settings › Shortcuts order).
+    conflicts: RefCell<Vec<Option<Conflict>>>,
     languages: Rc<VecModel<OcrLanguage>>,
     /// Index of the shortcut being recorded.
     recording: Cell<Option<usize>>,
@@ -96,17 +99,63 @@ pub fn open(app: &Rc<App>) {
     });
     refresh_shortcut_status();
     crate::hotkeys::bind_now();
+    crate::shortcut_conflicts::check(app);
 }
 
 /// Updates the Wayland global-shortcut status line in Settings (if open).
 pub fn refresh_shortcut_status() {
-    let Some(ui) = SETTINGS.with(|s| s.borrow().clone()) else {
+    if let Some(ui) = SETTINGS.with(|s| s.borrow().clone()) {
+        show_status(&ui);
+    }
+}
+
+fn show_status(ui: &SettingsUi) {
+    let Some((state, text)) = crate::hotkeys::wayland_status() else {
         return;
     };
-    if let Some((state, text)) = crate::hotkeys::wayland_status() {
-        ui.window.set_wayland_state(state as i32);
-        ui.window.set_wayland_status(text.into());
+    let conflicts = ui.conflicts.borrow();
+    let taken: Vec<(usize, &Conflict)> = conflicts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| Some((i, c.as_ref()?)))
+        .collect();
+    let text = match taken.as_slice() {
+        _ if state != crate::hotkeys::WaylandState::Active => text.to_string(),
+        [] => text.to_string(),
+        [(i, c)] => format!(
+            "{} is used by {}, so Snaptern won't receive it. The other shortcuts work in every app.",
+            SHORTCUT_TITLES[*i], c.owner
+        ),
+        _ => format!(
+            "{} shortcuts are used elsewhere on your desktop, so Snaptern won't receive them. The others work in every app.",
+            taken.len()
+        ),
+    };
+    ui.window.set_wayland_state(state as i32);
+    ui.window.set_wayland_status(text.into());
+    ui.window.set_shortcut_conflict(!taken.is_empty());
+}
+
+/// Shows who else uses each shortcut (from [`crate::shortcut_conflicts::check`]).
+pub fn show_conflicts(conflicts: &[Option<Conflict>]) {
+    if let Some(ui) = SETTINGS.with(|s| s.borrow().clone()) {
+        set_conflicts(&ui, conflicts.to_vec());
     }
+}
+
+fn set_conflicts(ui: &SettingsUi, conflicts: Vec<Option<Conflict>>) {
+    *ui.conflicts.borrow_mut() = conflicts;
+    let conflicts = ui.conflicts.borrow();
+    for i in 0..ui.shortcuts.row_count() {
+        if let Some(mut row) = ui.shortcuts.row_data(i) {
+            let conflict = conflicts.get(i).and_then(Option::as_ref);
+            row.warning = conflict.map(Conflict::message).unwrap_or_default().into();
+            row.can_free = conflict.is_some_and(|c| c.fix.is_some());
+            ui.shortcuts.set_row_data(i, row);
+        }
+    }
+    drop(conflicts);
+    show_status(ui);
 }
 
 fn is_gnome() -> bool {
@@ -244,6 +293,7 @@ fn new_window(app: &Rc<App>, live: bool) -> Rc<SettingsUi> {
     let ui = Rc::new(SettingsUi {
         window,
         shortcuts: Rc::new(VecModel::default()),
+        conflicts: RefCell::new(Vec::new()),
         languages: Rc::new(VecModel::default()),
         recording: Cell::new(None),
         modifiers: Cell::new(Mods::default()),
@@ -562,6 +612,31 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
         }
     });
 
+    w.on_free_shortcut({
+        let app = app.clone();
+        let weak = Rc::downgrade(ui);
+        move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            let conflict = ui
+                .conflicts
+                .borrow()
+                .get(index.max(0) as usize)
+                .cloned()
+                .flatten();
+            let Some((owner, Some(fix))) = conflict.map(|c| (c.owner, c.fix)) else {
+                return;
+            };
+            let accels = crate::hotkeys::accelerators(&app.settings.borrow().hotkeys);
+            match crate::shortcut_conflicts::free(&fix, &accels) {
+                // Checking again binds the freed shortcut right away.
+                Ok(()) => {
+                    crate::shortcut_conflicts::check(&app);
+                    crate::toast::show(&format!("Removed the shortcut from {owner}"));
+                }
+                Err(e) => crate::toast::show_error(&format!("Couldn't free the shortcut: {e}")),
+            }
+        }
+    });
     w.on_wayland_setup(|| {
         crate::hotkeys::set_up();
         refresh_shortcut_status();
@@ -589,6 +664,7 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
             ui.window.set_shortcut_error_index(-1);
             ui.shortcuts
                 .set_vec(shortcut_rows(&app.settings.borrow().hotkeys));
+            crate::shortcut_conflicts::check(&app);
         }
     });
 
@@ -734,7 +810,16 @@ fn key_recorded(app: &Rc<App>, ui: &SettingsUi, code: &str) {
             .find(|i| *i != index && hotkey(&hotkeys, *i).eq_ignore_ascii_case(&accelerator))
         {
             Some(other) => Err(format!("Already used by “{}”.", SHORTCUT_TITLES[other])),
-            None => Ok(accelerator),
+            None => match crate::shortcut_conflicts::find(std::slice::from_ref(&accelerator))
+                .pop()
+                .flatten()
+            {
+                Some(c) => Err(format!(
+                    "Used by {}, so Snaptern wouldn't receive it.",
+                    c.owner
+                )),
+                None => Ok(accelerator),
+            },
         }
     });
     match result {
@@ -757,6 +842,7 @@ fn store_shortcut(app: &Rc<App>, ui: &SettingsUi, index: usize, accelerator: Str
     ui.window.set_shortcut_error_index(-1);
     ui.shortcuts
         .set_vec(shortcut_rows(&app.settings.borrow().hotkeys));
+    crate::shortcut_conflicts::check(app);
 }
 
 fn hotkey(h: &Hotkeys, index: usize) -> &str {
@@ -796,6 +882,8 @@ fn shortcut_rows(hotkeys: &Hotkeys) -> Vec<ShortcutRow> {
                 id: i.to_string().into(),
                 title: (*title).into(),
                 keys: ModelRc::from(keys.as_slice()),
+                warning: SharedString::default(),
+                can_free: false,
             }
         })
         .collect()
@@ -1319,6 +1407,18 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     w.set_wayland_state(crate::hotkeys::WaylandState::Unavailable as i32);
     w.set_wayland_status(crate::hotkeys::UNAVAILABLE_TEXT.into());
     shot("settings-shortcuts-wayland-custom", w.window(), 760, 560);
+    // GNOME's own screenshot shortcut takes Capture area.
+    let mut conflicts = vec![None; SHORTCUT_TITLES.len()];
+    conflicts[0] = Some(Conflict::demo("GNOME (Take a screenshot interactively)"));
+    w.set_wayland_state(crate::hotkeys::WaylandState::Active as i32);
+    set_conflicts(&ui, conflicts.clone());
+    w.set_wayland_status(
+        "Capture area is used by GNOME (Take a screenshot interactively), so Snaptern won't receive it. The other shortcuts work in every app.".into(),
+    );
+    w.set_shortcut_conflict(true);
+    shot("settings-shortcuts-conflict", w.window(), 760, 560);
+    w.set_shortcut_conflict(false);
+    set_conflicts(&ui, vec![None; SHORTCUT_TITLES.len()]);
     w.set_gnome(false);
     w.set_wayland(false);
     w.set_section(5);

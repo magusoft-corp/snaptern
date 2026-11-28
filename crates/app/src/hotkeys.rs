@@ -71,17 +71,27 @@ pub fn portal_trigger(accel: &str) -> String {
         .join("+")
 }
 
+/// Accelerators in [`ACTIONS`] order (the order of Settings › Shortcuts).
+pub fn accelerators(hotkeys: &Hotkeys) -> Vec<String> {
+    ACTIONS
+        .iter()
+        .map(|(action, _)| accelerator(hotkeys, action).to_string())
+        .collect()
+}
+
 struct State {
     app: Weak<App>,
     manager: Option<GlobalHotKeyManager>,
     registered: Vec<(HotKey, &'static str)>,
+    /// Accelerators the system refused, usually because another app registered them first.
+    failed: Vec<String>,
 }
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
-fn disabled() -> bool {
+pub fn disabled() -> bool {
     std::env::var_os("SNAPTERN_NO_GLOBAL_SHORTCUTS").is_some()
 }
 
@@ -112,6 +122,7 @@ pub fn install(app: &Rc<App>) {
             app: Rc::downgrade(app),
             manager,
             registered: Vec::new(),
+            failed: Vec::new(),
         })
     });
     reload(app);
@@ -131,6 +142,7 @@ pub fn reload(app: &Rc<App>) {
         };
         let old: Vec<HotKey> = state.registered.drain(..).map(|(h, _)| h).collect();
         let _ = manager.unregister_all(&old);
+        state.failed.clear();
         for (action, _) in ACTIONS {
             let accel = accelerator(&hotkeys, action);
             if accel.trim().is_empty() {
@@ -139,12 +151,47 @@ pub fn reload(app: &Rc<App>) {
             match HotKey::from_str(accel) {
                 Ok(hk) => match manager.register(hk) {
                     Ok(()) => state.registered.push((hk, action)),
-                    Err(e) => log::warn!("shortcut {accel} for {action}: {e}"),
+                    Err(e) => {
+                        log::warn!("shortcut {accel} for {action}: {e}");
+                        state.failed.push(accel.to_string());
+                    }
                 },
                 Err(e) => log::warn!("invalid shortcut {accel:?} for {action}: {e}"),
             }
         }
     });
+}
+
+/// Whether the system refused to register `accel` (Windows, X11, macOS).
+pub fn registration_failed(accel: &str) -> bool {
+    STATE.with(|s| {
+        s.borrow()
+            .as_ref()
+            .is_some_and(|state| state.failed.iter().any(|f| f == accel))
+    })
+}
+
+pub fn has_registration_failures() -> bool {
+    STATE.with(|s| {
+        s.borrow()
+            .as_ref()
+            .is_some_and(|state| !state.failed.is_empty())
+    })
+}
+
+/// Binds the shortcuts again, e.g. after one that another app or the desktop used is free.
+/// On Wayland this recreates the portal session; the desktop doesn't ask again for
+/// shortcuts it already approved.
+pub fn rebind(app: &Rc<App>) {
+    if disabled() {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if snaptern_capture::is_wayland() {
+        portal::rebind();
+        return;
+    }
+    reload(app);
 }
 
 fn fire(id: u32) {
@@ -176,8 +223,9 @@ mod portal {
 
     use super::*;
     use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
+    use async_channel::{Receiver, Sender};
     use futures_util::StreamExt;
-    use std::sync::mpsc::{Receiver, Sender, channel};
+    use futures_util::future::{Either, select};
     use std::sync::{Mutex, OnceLock};
 
     thread_local! {
@@ -197,8 +245,14 @@ mod portal {
     }
 
     static STATUS: Mutex<Status> = Mutex::new(Status::Starting);
-    /// Bind requests; `true` when the user asked for it (Set Up Shortcuts…).
-    static BIND: OnceLock<Mutex<Sender<bool>>> = OnceLock::new();
+    static BIND: OnceLock<Sender<Msg>> = OnceLock::new();
+
+    enum Msg {
+        /// Bind now; `true` when the user asked for it (Set Up Shortcuts…).
+        Bind(bool),
+        /// Close the active session and bind again.
+        Rebind,
+    }
 
     pub fn status() -> Status {
         *STATUS.lock().unwrap_or_else(|e| e.into_inner())
@@ -216,9 +270,17 @@ mod portal {
         // Queued while starting too: the request is used once approval turns out to be needed.
         if !matches!(status(), Status::Active | Status::Asking)
             && let Some(tx) = BIND.get()
-            && let Ok(tx) = tx.lock()
         {
-            let _ = tx.send(explicit);
+            let _ = tx.try_send(Msg::Bind(explicit));
+        }
+    }
+
+    /// Recreates an active session, so the desktop grabs keys that were taken before.
+    pub fn rebind() {
+        if status() == Status::Active
+            && let Some(tx) = BIND.get()
+        {
+            let _ = tx.try_send(Msg::Rebind);
         }
     }
 
@@ -250,8 +312,8 @@ mod portal {
                 NewShortcut::new(*id, *desc).preferred_trigger(Some(trigger.as_str()))
             })
             .collect();
-        let (tx, rx) = channel();
-        let _ = BIND.set(Mutex::new(tx));
+        let (tx, rx) = async_channel::unbounded();
+        let _ = BIND.set(tx);
         let spawned = std::thread::Builder::new()
             .name("snaptern-shortcuts".into())
             .spawn(move || run(shortcuts, rx));
@@ -260,13 +322,13 @@ mod portal {
         }
     }
 
-    fn run(shortcuts: Vec<NewShortcut>, bind: Receiver<bool>) {
+    fn run(shortcuts: Vec<NewShortcut>, bind: Receiver<Msg>) {
         snaptern_capture::wait_for_registration();
         let known = gnome_knows_app();
         if known == Some(false) {
             log::info!("global shortcuts need approval; asking when a Snaptern window is in front");
             set_status(Status::NeedsApproval);
-            if bind.recv().is_err() {
+            if bind.recv_blocking().is_err() {
                 return;
             }
         }
@@ -274,8 +336,14 @@ mod portal {
         while bind.try_recv().is_ok() {}
         loop {
             set_status(Status::Asking);
-            match ashpd::zbus::block_on(session(&shortcuts)) {
-                Ok(()) => return,
+            match ashpd::zbus::block_on(session(&shortcuts, &bind)) {
+                Ok(true) => {
+                    log::info!("global shortcuts: binding again");
+                    // Let GNOME Shell finish applying the change that freed a key.
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    continue;
+                }
+                Ok(false) => return,
                 Err(e) => {
                     log::warn!("global shortcuts not bound: {e}");
                     set_status(if known.is_some() {
@@ -287,16 +355,18 @@ mod portal {
             }
             // Try again only when the user asks (Settings › Shortcuts › Set Up Shortcuts…).
             loop {
-                match bind.recv() {
-                    Ok(true) => break,
-                    Ok(false) => {}
+                match bind.recv_blocking() {
+                    Ok(Msg::Bind(true)) => break,
+                    Ok(_) => {}
                     Err(_) => return,
                 }
             }
         }
     }
 
-    async fn session(shortcuts: &[NewShortcut]) -> ashpd::Result<()> {
+    /// Binds and dispatches activations until the stream ends (`false`) or a rebind is
+    /// requested (`true`).
+    async fn session(shortcuts: &[NewShortcut], bind: &Receiver<Msg>) -> ashpd::Result<bool> {
         let portal = GlobalShortcuts::new().await?;
         let session = portal.create_session(Default::default()).await?;
         let bound = portal
@@ -312,8 +382,19 @@ mod portal {
             log::info!("global shortcut {} = {}", s.id(), s.trigger_description());
         }
         set_status(Status::Active);
-        let mut activated = portal.receive_activated().await?;
-        while let Some(ev) = activated.next().await {
+        // Requests sent before this session was active are answered by it.
+        while bind.try_recv().is_ok() {}
+        let mut activated = std::pin::pin!(portal.receive_activated().await?);
+        loop {
+            let ev = match select(activated.next(), std::pin::pin!(bind.recv())).await {
+                Either::Left((Some(ev), _)) => ev,
+                Either::Left((None, _)) | Either::Right((Err(_), _)) => return Ok(false),
+                Either::Right((Ok(Msg::Rebind), _)) => {
+                    let _ = session.close().await;
+                    return Ok(true);
+                }
+                Either::Right((Ok(Msg::Bind(_)), _)) => continue,
+            };
             let id = ev.shortcut_id().to_string();
             log::info!("global shortcut activated: {id}");
             let _ = slint::invoke_from_event_loop(move || {
@@ -323,8 +404,6 @@ mod portal {
                 }
             });
         }
-        drop(session);
-        Ok(())
     }
 }
 

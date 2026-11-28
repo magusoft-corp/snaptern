@@ -26,6 +26,8 @@ Scenarios (each prints `PASS`/`FAIL` lines; run with `2>/dev/null` to hide sessi
 | `scenario-shortcuts-approved.sh` | approved in dconf, `--background`: binds with no dialog, Alt+Shift+4 fires |
 | `scenario-shortcuts-settings.sh` | `--background` + `snaptern settings`: cancel, status line, Set Up Shortcuts…, Add |
 | `scenario-shortcuts-cancel.sh` | after a cancel the dialog doesn't come back by itself, only via Set Up |
+| `scenario-shortcuts-conflict.sh` | GNOME's screenshot shortcut takes Alt+Shift+4: warning in log and Settings, Free Shortcut rebinds without restart or dialog |
+| `scenario-shortcuts-conflict-freed.sh` | the colliding GNOME binding is reset while Snaptern runs: it binds again, Alt+Shift+4 fires |
 
 Notes: the shell starts in the Activities overview (closed by `run.sh`); a window only
 has keyboard focus while a virtual keyboard exists (hence the persistent `rd.py`);

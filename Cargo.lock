@@ -5572,6 +5572,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "ashpd",
+ "async-channel",
  "auto-launch",
  "chrono",
  "futures-util",
