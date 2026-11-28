@@ -144,8 +144,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
-      - name: Build release executable
-        run: cargo build --locked --release -p snaptern
+      - name: Build release executables
+        run: cargo build --locked --release -p snaptern -p snaptern-tools
       - name: Fetch and verify Lite bundle
         run: |
           scripts/fetch-ffmpeg.sh "$NATIVE_TARGET" runtime
@@ -164,6 +164,8 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then binary+=.exe; fi
           packaging/prepare-payload.sh "$binary" runtime THIRD_PARTY_LICENSES payload
           payload/snaptern --version
+          payload/snaptern-cli --version
+          payload/snaptern-mcp --version
           mkdir -p dist
 
       # Plain archives are required; installer formats may fail without blocking the release.
@@ -172,6 +174,7 @@ jobs:
         run: |
           packaging/macos/bundle.sh payload "$SNAPTERN_VERSION" Snaptern.app
           Snaptern.app/Contents/MacOS/snaptern --version
+          Snaptern.app/Contents/MacOS/snaptern-mcp --version
       - name: Package macOS zip
         if: runner.os == 'macOS'
         run: packaging/macos/package.sh zip Snaptern.app "$PACKAGE_PREFIX"
