@@ -41,7 +41,7 @@ pub fn content(key: &str) -> Option<TipContent> {
                 9,
             ),
             6 => (
-                "Counter",
+                "Step",
                 "C",
                 "Click to drop numbered steps (1, 2, 3…) for walkthroughs.",
                 8,
