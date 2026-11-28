@@ -793,6 +793,7 @@ export component EditorWindow inherits Window {
                     color-copy(k) => { root.color-copy(k); }
                     color-swap => { root.color-swap(); }
                     ruler-units(i) => { root.ruler-units(i); }
+                    tip-hover(k, h, x, y, w, ht) => { root.tip-hover(k, h, x, y, w, ht); }
                 }
             }
 
@@ -905,6 +906,7 @@ export component EditorWindow inherits Window {
                 qr-open(i) => { root.qr-open(i); }
                 redact(blur) => { root.ocr-redact(blur); }
                 open-models-dir => { root.action("open-models-dir"); }
+                tip-hover(k, h, x, y, w, ht) => { root.tip-hover(k, h, x, y, w, ht); }
             }
         }
 

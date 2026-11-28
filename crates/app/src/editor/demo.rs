@@ -303,25 +303,23 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
         w: 30.0,
         h: 30.0,
     };
-    win.tip_hover("tool:5", true, anchor(59.0 + 4.0 * 32.0));
-    win.tip_show();
+    win.tips
+        .hover("tool:5", true, anchor(59.0 + 4.0 * 32.0), || {
+            super::tip_content("tool:5")
+        });
+    win.tips.show();
     prepare(&win);
     shot("editor-tooltip-compact", win.window.window(), W, H);
-    win.tip_hover("tool:1", true, anchor(59.0));
-    win.tip_expand(super::tips::Preview::Tool(Tool::Arrow));
-    let frame = win
-        .tip
-        .borrow()
-        .frames
-        .as_ref()
-        .and_then(|f| f.get(13).cloned());
-    if let Some(frame) = frame {
-        win.tip_anim_timer.stop();
-        win.window.set_tip_frame(frame);
+    win.tips.hover("tool:1", true, anchor(59.0), || {
+        super::tip_content("tool:1")
+    });
+    if let Some(preview) = super::tip_preview("tool:1") {
+        win.tips.expand(&preview);
+        win.tips.freeze(13);
     }
     prepare(&win);
     shot("editor-tooltip", win.window.window(), W, H);
-    win.tip_hide();
+    win.tips.hide();
 
     // Viewer mode: "2 / 5" in the toolbar and the edge chevrons.
     *win.gallery.borrow_mut() = super::gallery::Gallery::new(

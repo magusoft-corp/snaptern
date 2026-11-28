@@ -22,6 +22,8 @@ export component Inspector inherits Rectangle {
     callback color-copy(string);
     callback color-swap();
     callback ruler-units(int);
+    // Hover of a small button, for the window's shared tooltip (`label:<text>` keys).
+    callback tip-hover(string, bool, length, length, length, length);
 
     background: Theme.sidebar-bg;
 
@@ -235,21 +237,25 @@ export component Inspector inherits Rectangle {
                     }
                     ColorValueRow {
                         label: "HEX";
+                        tip-hover(k, h, x, y, w, ht) => { root.tip-hover(k, h, x, y, w, ht); }
                         value: root.color-info.hex;
                         copy => { root.color-copy("hex"); }
                     }
                     ColorValueRow {
                         label: "RGB";
+                        tip-hover(k, h, x, y, w, ht) => { root.tip-hover(k, h, x, y, w, ht); }
                         value: root.color-info.rgb;
                         copy => { root.color-copy("rgb"); }
                     }
                     ColorValueRow {
                         label: "HSL";
+                        tip-hover(k, h, x, y, w, ht) => { root.tip-hover(k, h, x, y, w, ht); }
                         value: root.color-info.hsl;
                         copy => { root.color-copy("hsl"); }
                     }
                     ColorValueRow {
                         label: "OKLCH";
+                        tip-hover(k, h, x, y, w, ht) => { root.tip-hover(k, h, x, y, w, ht); }
                         value: root.color-info.oklch;
                         copy => { root.color-copy("oklch"); }
                     }
@@ -290,6 +296,8 @@ export component Inspector inherits Rectangle {
                             icon-size: 14px;
                             icon: @image-url("icons/copy.svg");
                             tooltip: "Copy " + row.label;
+                            external-tip: true;
+                            hover-changed(h) => { root.tip-hover("label:Copy " + row.label, h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             clicked => { root.color-copy(row.key); }
                         }
                     }
@@ -310,6 +318,8 @@ export component Inspector inherits Rectangle {
                             icon-size: 13px;
                             icon: @image-url("icons/arrow-left-right.svg");
                             tooltip: "Swap text and background";
+                            external-tip: true;
+                            hover-changed(h) => { root.tip-hover("label:Swap text and background", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             clicked => { root.color-swap(); }
                         }
                     }

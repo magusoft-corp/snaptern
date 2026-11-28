@@ -177,7 +177,13 @@ export component PillButton inherits Rectangle {
     in property <string> text;
     in property <bool> primary: false;
     in property <bool> enabled: true;
+    // Hovered and not clicked since the pointer arrived, for a window's shared tooltip.
+    out property <bool> hovered: touch.has-hover && armed;
     callback clicked();
+    callback hover-changed(bool);
+
+    property <bool> armed: true;
+    changed hovered => { self.hover-changed(self.hovered); }
 
     height: 28px;
     min-width: layout.preferred-width;
@@ -221,6 +227,16 @@ export component PillButton inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+        changed pressed => {
+            if self.pressed {
+                root.armed = false;
+            }
+        }
+        changed has-hover => {
+            if !self.has-hover {
+                root.armed = true;
+            }
+        }
     }
 }
 

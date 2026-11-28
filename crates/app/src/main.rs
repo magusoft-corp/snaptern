@@ -6,6 +6,7 @@ slint::include_modules!();
 mod app;
 mod cli;
 mod imaging;
+mod tooltip;
 
 // Shared backdrop panel mapping (image editor + video inspector) and desktop wallpaper lookup.
 mod backdrop_ui;
