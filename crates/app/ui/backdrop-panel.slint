@@ -135,6 +135,8 @@ component TileGrid inherits VerticalLayout {
 
 export component BackdropPanel inherits VerticalLayout {
     in property <BackdropModel> model;
+    // What is framed, for the hint: "screenshot" or "recording".
+    in property <string> subject: "screenshot";
     in property <[BackdropTile]> wallpapers;
     in property <[BackdropTile]> gradients;
     in property <[BackdropTile]> images;
@@ -175,7 +177,7 @@ export component BackdropPanel inherits VerticalLayout {
     }
 
     if !root.model.enabled: Text {
-        text: "Frame the screenshot with a wallpaper, padding, rounded corners and a shadow.";
+        text: "Frame the " + root.subject + " with a wallpaper, padding, rounded corners and a shadow.";
         wrap: word-wrap;
         font-size: Theme.font-small + 1px;
         color: Theme.text-secondary;
