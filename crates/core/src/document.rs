@@ -197,8 +197,54 @@ impl Backdrop {
     /// Disabled backdrops return the image size with frame = content = the whole canvas.
     /// The single source of this maths for render, editor, video compositor and tools.
     pub fn layout(&self, width: u32, height: u32) -> BackdropLayout {
-        let _ = (width, height);
-        todo!("WP1: Backdrop::layout")
+        if !self.enabled {
+            let whole = Rect::new(0.0, 0.0, width as f32, height as f32);
+            return BackdropLayout {
+                canvas: Size::new(width, height),
+                frame: whole,
+                content: whole,
+            };
+        }
+        let inset = finite_px(self.inset);
+        let padding = finite_px(self.padding);
+        let frame_w = width.saturating_add(inset.saturating_mul(2));
+        let frame_h = height.saturating_add(inset.saturating_mul(2));
+        let double = padding.saturating_mul(2);
+        let (mut cw, mut ch) = (
+            frame_w.saturating_add(double),
+            frame_h.saturating_add(double),
+        );
+        if let Some(aspect) = self.aspect.filter(|a| a.is_finite() && *a > 0.0) {
+            let (wf, hf, aspect) = (f64::from(cw), f64::from(ch), f64::from(aspect));
+            if wf / hf < aspect {
+                cw = (hf * aspect).round().max(wf) as u32;
+            } else {
+                ch = (wf / aspect).round().max(hf) as u32;
+            }
+        }
+        let x = (cw - frame_w) / 2;
+        let y = (ch - frame_h) / 2;
+        let frame = Rect::new(x as f32, y as f32, frame_w as f32, frame_h as f32);
+        let content = Rect::new(
+            (x + inset) as f32,
+            (y + inset) as f32,
+            width as f32,
+            height as f32,
+        );
+        BackdropLayout {
+            canvas: Size::new(cw, ch),
+            frame,
+            content,
+        }
+    }
+}
+
+/// A non-negative pixel length rounded up to whole pixels (NaN counts as 0).
+fn finite_px(v: f32) -> u32 {
+    if v.is_finite() && v > 0.0 {
+        v.ceil().min(u32::MAX as f32 / 4.0) as u32
+    } else {
+        0
     }
 }
 
@@ -506,5 +552,74 @@ mod tests {
         let mut d = doc();
         d.insert_image(RgbaImage::new(300, 150), None);
         assert_eq!(d.state.canvas, Size::new(516, 150));
+    }
+
+    /// The formula `snaptern_render` used before `Backdrop::layout` existed.
+    fn legacy_layout(w: u32, h: u32, b: &Backdrop) -> (u32, u32, u32, u32) {
+        let padding = b.padding.max(0.0).ceil() as u32;
+        let (mut width, mut height) = (w + padding * 2, h + padding * 2);
+        if let Some(aspect) = b.aspect.filter(|a| a.is_finite() && *a > 0.0) {
+            let (wf, hf, aspect) = (f64::from(width), f64::from(height), f64::from(aspect));
+            if wf / hf < aspect {
+                width = (hf * aspect).round().max(wf) as u32;
+            } else {
+                height = (wf / aspect).round().max(hf) as u32;
+            }
+        }
+        (width, height, (width - w) / 2, (height - h) / 2)
+    }
+
+    #[test]
+    fn layout_matches_legacy_renderer() {
+        let reference = Backdrop {
+            enabled: true,
+            padding: 35.0,
+            aspect: Some(16.0 / 10.0),
+            ..Backdrop::default()
+        };
+        let l = reference.layout(318, 150);
+        assert_eq!(l.canvas, Size::new(388, 242));
+        assert_eq!(l.frame, Rect::new(35.0, 46.0, 318.0, 150.0));
+        assert_eq!(l.content, l.frame);
+        for (w, h) in [(1, 1), (200, 100), (100, 400), (1920, 1080), (37, 911)] {
+            for padding in [0.0, 0.4, 12.0, 64.0, -5.0, f32::NAN] {
+                for aspect in [
+                    None,
+                    Some(1.0),
+                    Some(16.0 / 9.0),
+                    Some(9.0 / 16.0),
+                    Some(0.0),
+                ] {
+                    let b = Backdrop {
+                        enabled: true,
+                        padding,
+                        aspect,
+                        ..Backdrop::default()
+                    };
+                    let (cw, ch, x, y) = legacy_layout(w, h, &b);
+                    let l = b.layout(w, h);
+                    assert_eq!(l.canvas, Size::new(cw, ch));
+                    assert_eq!(l.content, Rect::new(x as f32, y as f32, w as f32, h as f32));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn layout_inset_grows_frame_and_disabled_is_identity() {
+        let b = Backdrop {
+            enabled: true,
+            padding: 10.0,
+            inset: 4.5,
+            ..Backdrop::default()
+        };
+        let l = b.layout(100, 50);
+        assert_eq!(l.canvas, Size::new(130, 80));
+        assert_eq!(l.frame, Rect::new(10.0, 10.0, 110.0, 60.0));
+        assert_eq!(l.content, Rect::new(15.0, 15.0, 100.0, 50.0));
+        let off = Backdrop::default().layout(100, 50);
+        assert_eq!(off.canvas, Size::new(100, 50));
+        assert_eq!(off.frame, Rect::new(0.0, 0.0, 100.0, 50.0));
+        assert_eq!(off.content, off.frame);
     }
 }

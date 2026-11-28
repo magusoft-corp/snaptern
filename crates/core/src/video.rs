@@ -300,8 +300,9 @@ impl VideoProject {
         out
     }
 
+    /// Length of the exported video: kept segments, with speed segments applied.
     pub fn output_duration(&self) -> f64 {
-        self.segments().iter().map(|(s, e)| e - s).sum()
+        crate::motion::output_duration(self)
     }
 
     /// No cuts, no visible markups and no styling: a stream copy reproduces it exactly.
