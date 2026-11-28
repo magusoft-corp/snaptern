@@ -1,0 +1,447 @@
+//! Video operations against short clips generated with ffmpeg's lavfi sources.
+
+use image::RgbaImage;
+use snaptern_tools::spec::{AnnotationSpec, OverlaySpec, PointSpec, RectSpec, StyleSpec};
+use snaptern_tools::video_ops::{self, EditParams, FrameParams};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+fn dir() -> &'static Path {
+    static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    DIR.get_or_init(|| tempfile::tempdir().unwrap()).path()
+}
+
+fn ffmpeg() -> PathBuf {
+    snaptern_media::ffmpeg_path().expect("ffmpeg on PATH")
+}
+
+/// `seconds` of `testsrc2` at `size` with a sine tone, H.264/AAC in MP4.
+fn generate(name: &str, size: &str, seconds: u32) -> PathBuf {
+    let path = dir().join(name);
+    let status = Command::new(ffmpeg())
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+        ])
+        .arg(format!("testsrc2=size={size}:rate=30:duration={seconds}"))
+        .args(["-f", "lavfi", "-i"])
+        .arg(format!("sine=frequency=440:duration={seconds}"))
+        .args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "30",
+            "-c:a",
+            "aac",
+            "-shortest",
+        ])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    path
+}
+
+fn clip() -> &'static Path {
+    static CLIP: OnceLock<PathBuf> = OnceLock::new();
+    CLIP.get_or_init(|| generate("clip.mp4", "640x360", 4))
+}
+
+fn edit(input: &Path) -> EditParams {
+    EditParams {
+        input: input.to_path_buf(),
+        start: None,
+        end: None,
+        cuts: Vec::new(),
+        overlays: Vec::new(),
+        format: None,
+        size: None,
+        fps: None,
+        mute: false,
+        output: None,
+    }
+}
+
+fn out(name: &str) -> Option<PathBuf> {
+    Some(dir().join(name))
+}
+
+fn frame_at(path: &Path, t: f64) -> RgbaImage {
+    snaptern_media::extract_frame(path, t, 0).unwrap()
+}
+
+/// Mean absolute RGB difference inside `[x, y, w, h]`.
+fn diff(a: &RgbaImage, b: &RgbaImage, [x, y, w, h]: [u32; 4]) -> f64 {
+    let mut sum = 0u64;
+    for yy in y..y + h {
+        for xx in x..x + w {
+            let (p, q) = (a.get_pixel(xx, yy).0, b.get_pixel(xx, yy).0);
+            sum += (0..3).map(|c| p[c].abs_diff(q[c]) as u64).sum::<u64>();
+        }
+    }
+    sum as f64 / (w * h * 3) as f64
+}
+
+/// Mean absolute difference between horizontally adjacent pixels (detail) in a box.
+fn detail(img: &RgbaImage, [x, y, w, h]: [u32; 4]) -> f64 {
+    let mut sum = 0u64;
+    for yy in y..y + h {
+        for xx in x..x + w - 1 {
+            let (p, q) = (img.get_pixel(xx, yy).0, img.get_pixel(xx + 1, yy).0);
+            sum += (0..3).map(|c| p[c].abs_diff(q[c]) as u64).sum::<u64>();
+        }
+    }
+    sum as f64 / ((w - 1) * h * 3) as f64
+}
+
+fn overlay(start: f64, end: f64, annotation: AnnotationSpec) -> OverlaySpec {
+    OverlaySpec {
+        start,
+        end,
+        annotation,
+    }
+}
+
+fn black_box(rect: [f32; 4]) -> AnnotationSpec {
+    AnnotationSpec::Redact {
+        rect: RectSpec::Xywh(rect),
+        padding: 0.0,
+        style: StyleSpec::default(),
+    }
+}
+
+#[test]
+fn info_reads_the_clip() {
+    let info = video_ops::info(clip()).unwrap();
+    assert_eq!((info.width, info.height), (640, 360));
+    assert!((info.duration - 4.0).abs() < 0.1, "{}", info.duration);
+    assert!((info.fps - 30.0).abs() < 0.01);
+    assert!(info.has_audio);
+    assert_eq!(info.codec, "h264");
+    assert!(video_ops::info(&dir().join("missing.mp4")).is_err());
+}
+
+#[test]
+fn trim_stream_copies() {
+    let mut p = edit(clip());
+    p.start = Some(1.0);
+    p.end = Some(3.0);
+    p.output = out("trim.mp4");
+    let r = video_ops::edit(&p).unwrap();
+    assert!((r.duration - 2.0).abs() < 0.1, "{}", r.duration);
+    assert_eq!((r.width, r.height), (640, 360));
+    let info = video_ops::info(&r.path).unwrap();
+    assert!(info.has_audio);
+    // A plain trim keeps the source frames: the frame at 0.5 s is the source frame at 1.5 s.
+    let a = frame_at(&r.path, 0.5);
+    let b = frame_at(clip(), 1.5);
+    assert!(diff(&a, &b, [0, 0, 640, 360]) < 1.0);
+}
+
+#[test]
+fn cuts_shorten_the_clip() {
+    let mut p = edit(clip());
+    p.cuts = vec![[1.0, 2.0], [2.5, 3.0]];
+    p.mute = true;
+    p.output = out("cuts.mp4");
+    let r = video_ops::edit(&p).unwrap();
+    assert!((r.duration - 2.5).abs() < 0.1, "{}", r.duration);
+    assert!(!video_ops::info(&r.path).unwrap().has_audio);
+}
+
+#[test]
+fn overlays_show_only_in_their_range() {
+    let boxed = [100, 100, 200, 100];
+    let blurred = [360, 60, 200, 200];
+    let effects = |start: f64, end: f64| {
+        vec![
+            overlay(start, end, black_box([100.0, 100.0, 200.0, 100.0])),
+            overlay(
+                start,
+                end,
+                AnnotationSpec::Blur {
+                    rect: RectSpec::Xywh([360.0, 60.0, 200.0, 200.0]),
+                    radius: Some(24.0),
+                    padding: 0.0,
+                },
+            ),
+            overlay(
+                start,
+                end,
+                AnnotationSpec::Arrow {
+                    from: PointSpec::Xy([40.0, 330.0]),
+                    to: PointSpec::Xy([90.0, 220.0]),
+                    curve: 0.0,
+                    double_headed: false,
+                    style: StyleSpec {
+                        width: Some(10.0),
+                        ..Default::default()
+                    },
+                },
+            ),
+        ]
+    };
+    let mut with = edit(clip());
+    with.overlays = effects(1.0, 2.0);
+    with.output = out("overlay-on.mp4");
+    let with = video_ops::edit(&with).unwrap();
+    assert!(with.warnings.is_empty(), "{:?}", with.warnings);
+    assert!((with.duration - 4.0).abs() < 0.1);
+    // Same pipeline (effects pass + re-encode), overlays at a time we don't look at.
+    let mut without = edit(clip());
+    without.overlays = effects(3.6, 3.9);
+    without.output = out("overlay-off.mp4");
+    let without = video_ops::edit(&without).unwrap();
+
+    let (a, b) = (frame_at(&with.path, 1.5), frame_at(&without.path, 1.5));
+    assert!(diff(&a, &b, boxed) > 40.0, "box missing");
+    let px = a.get_pixel(200, 150).0;
+    assert!(
+        px[0] < 30 && px[1] < 30 && px[2] < 30,
+        "box not black: {px:?}"
+    );
+    assert!(
+        detail(&a, blurred) < detail(&b, blurred) * 0.5,
+        "blur missing: {} vs {}",
+        detail(&a, blurred),
+        detail(&b, blurred)
+    );
+    assert!(diff(&a, &b, [58, 268, 14, 14]) > 30.0, "arrow missing");
+
+    let (a, b) = (frame_at(&with.path, 0.5), frame_at(&without.path, 0.5));
+    assert!(diff(&a, &b, [0, 0, 640, 360]) < 3.0);
+    let (a, b) = (frame_at(&with.path, 2.5), frame_at(&without.path, 2.5));
+    assert!(diff(&a, &b, [0, 0, 640, 360]) < 3.0);
+}
+
+#[test]
+fn overlays_follow_trim_and_cuts() {
+    // Box shown 2.0–2.4 s in the source; after trimming 0.5 s and cutting 1.0–1.5 s it shows
+    // at 1.0–1.4 s of the output.
+    let mut p = edit(clip());
+    p.start = Some(0.5);
+    p.cuts = vec![[1.0, 1.5]];
+    p.overlays = vec![
+        overlay(2.0, 2.4, black_box([10.0, 10.0, 100.0, 100.0])),
+        overlay(
+            2.0,
+            2.4,
+            AnnotationSpec::Pixelate {
+                rect: RectSpec::Xywh([300.0, 100.0, 200.0, 150.0]),
+                block: Some(20.0),
+                padding: 0.0,
+            },
+        ),
+    ];
+    p.output = out("overlay-cut.mp4");
+    let r = video_ops::edit(&p).unwrap();
+    assert!((r.duration - 3.0).abs() < 0.1, "{}", r.duration);
+    let inside = frame_at(&r.path, 1.2);
+    let px = inside.get_pixel(60, 60).0;
+    assert!(
+        px[0] < 30 && px[1] < 30 && px[2] < 30,
+        "box missing: {px:?}"
+    );
+    let source = frame_at(clip(), 2.2);
+    assert!(detail(&inside, [300, 100, 200, 150]) < detail(&source, [300, 100, 200, 150]));
+    let before = frame_at(&r.path, 0.2);
+    assert!(before.get_pixel(60, 60).0[..3].iter().any(|&c| c > 60));
+}
+
+#[test]
+fn gif_export() {
+    let mut p = edit(clip());
+    p.end = Some(2.0);
+    p.fps = Some(10);
+    p.overlays = vec![overlay(0.0, 1.0, black_box([10.0, 10.0, 50.0, 50.0]))];
+    p.output = out("clip.gif");
+    let r = video_ops::edit(&p).unwrap();
+    let info = video_ops::info(&r.path).unwrap();
+    assert_eq!(info.codec, "gif");
+    assert_eq!((info.width, info.height), (640, 360));
+    assert!((info.duration - 2.0).abs() < 0.2, "{}", info.duration);
+}
+
+#[test]
+fn webm_export() {
+    if !snaptern_media::encoders::has_encoder(snaptern_media::webm_encoder()) {
+        eprintln!("skipped: no WebM encoder in this ffmpeg");
+        return;
+    }
+    let mut p = edit(clip());
+    p.format = Some("webm".into());
+    p.end = Some(1.5);
+    p.output = out("clip-webm");
+    let r = video_ops::edit(&p).unwrap();
+    let info = video_ops::info(&r.path).unwrap();
+    assert!(
+        ["vp9", "av1"].contains(&info.codec.as_str()),
+        "{}",
+        info.codec
+    );
+    assert!((info.duration - 1.5).abs() < 0.15, "{}", info.duration);
+}
+
+#[test]
+fn size_downscales() {
+    let big = generate("big.mp4", "1280x720", 1);
+    let mut p = edit(&big);
+    p.size = Some("480".into());
+    p.output = out("small.mp4");
+    let r = video_ops::edit(&p).unwrap();
+    assert_eq!((r.width, r.height), (854, 480));
+    // Never upscales.
+    let mut p = edit(clip());
+    p.size = Some("720".into());
+    p.end = Some(1.0);
+    p.output = out("not-upscaled.mp4");
+    let r = video_ops::edit(&p).unwrap();
+    assert_eq!((r.width, r.height), (640, 360));
+    assert!(
+        video_ops::edit(&EditParams {
+            size: Some("999".into()),
+            ..edit(clip())
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn bad_ranges_fail() {
+    let mut p = edit(clip());
+    p.start = Some(3.0);
+    p.end = Some(2.0);
+    assert!(video_ops::edit(&p).is_err());
+    let mut p = edit(clip());
+    p.cuts = vec![[0.0, 4.0]];
+    assert!(video_ops::edit(&p).is_err());
+    let mut p = edit(clip());
+    p.overlays = vec![overlay(2.0, 1.0, black_box([0.0, 0.0, 10.0, 10.0]))];
+    assert!(video_ops::edit(&p).is_err());
+}
+
+#[test]
+fn frame_extraction() {
+    let r = video_ops::frame(&FrameParams {
+        input: clip().to_path_buf(),
+        time: 1.0,
+        max_width: None,
+        output: out("frame.png"),
+    })
+    .unwrap();
+    assert_eq!((r.width, r.height), (640, 360));
+    let img = image::open(&r.path).unwrap().to_rgba8();
+    assert!(diff(&img, &frame_at(clip(), 1.0), [0, 0, 640, 360]) < 1.0);
+
+    let r = video_ops::frame(&FrameParams {
+        input: clip().to_path_buf(),
+        time: 2.0,
+        max_width: Some(320),
+        output: out("thumb.jpg"),
+    })
+    .unwrap();
+    assert_eq!((r.width, r.height), (320, 180));
+    assert_eq!(
+        image::ImageFormat::from_path(&r.path).unwrap(),
+        image::ImageFormat::Jpeg
+    );
+    assert_eq!(image::image_dimensions(&r.path).unwrap(), (320, 180));
+}
+
+/// Records the X11 screen for 3 s. Needs a graphical session:
+/// `xvfb-run -a cargo test -p snaptern-tools --test video_ops -- --ignored record`.
+#[test]
+#[ignore]
+fn record_screen() {
+    let r = video_ops::record(&video_ops::RecordParams {
+        target: "screen".into(),
+        duration: 3.0,
+        output: out("recording.mp4"),
+        ..Default::default()
+    })
+    .unwrap();
+    eprintln!("{r:?}");
+    assert!((r.duration - 3.0).abs() < 0.5, "{}", r.duration);
+    assert!(r.width > 0 && r.height > 0);
+    assert_eq!(video_ops::info(&r.path).unwrap().codec, "h264");
+}
+
+/// Writes a demo into `$SNAPTERN_DEMO_DIR` (default `/tmp/snaptern-video-demo`).
+#[test]
+#[ignore]
+fn demo() {
+    let dir = std::env::var_os("SNAPTERN_DEMO_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp/snaptern-video-demo"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("source.mp4");
+    let status = Command::new(ffmpeg())
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+        ])
+        .arg("testsrc2=size=1280x720:rate=30:duration=6")
+        .args(["-f", "lavfi", "-i", "sine=frequency=330:duration=6"])
+        .args([
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+        ])
+        .arg(&source)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let overlays: Vec<OverlaySpec> = serde_json::from_value(serde_json::json!([
+        { "start": 1.0, "end": 5.0, "type": "arrow", "from": [200, 600], "to": [520, 330],
+          "curve": 0.2 },
+        { "start": 1.0, "end": 5.0, "type": "text", "at": [80, 640], "text": "Look here",
+          "bold": true, "background": "#111827", "color": "#FFFFFF" },
+        { "start": 2.0, "end": 6.0, "type": "blur", "rect": [800, 80, 380, 220] },
+        { "start": 3.0, "end": 6.0, "type": "rect", "rect": [560, 300, 220, 130], "radius": 10 },
+        { "start": 3.5, "end": 6.0, "type": "step", "at": [790, 290] },
+        { "start": 4.5, "end": 6.0, "type": "spotlight", "rect": [540, 280, 260, 170] },
+        { "start": 4.5, "end": 6.0, "type": "magnify", "source": [100, 20], "at": [1100, 560],
+          "radius": 110, "zoom": 2.5 }
+    ]))
+    .unwrap();
+    for (name, format) in [("demo.mp4", None), ("demo.gif", Some("gif"))] {
+        let r = video_ops::edit(&EditParams {
+            overlays: overlays.clone(),
+            format: format.map(String::from),
+            output: Some(dir.join(name)),
+            ..edit(&source)
+        })
+        .unwrap();
+        eprintln!("{r:?}");
+    }
+    for t in [0.5, 1.5, 2.5, 4.0, 5.0] {
+        for name in ["demo.mp4", "demo.gif"] {
+            video_ops::frame(&FrameParams {
+                input: dir.join(name),
+                time: t,
+                max_width: Some(960),
+                output: Some(dir.join(format!("{name}-{t}.png"))),
+            })
+            .unwrap();
+        }
+    }
+}
