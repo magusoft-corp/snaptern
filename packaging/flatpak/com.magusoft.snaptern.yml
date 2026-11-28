@@ -17,6 +17,8 @@ modules:
       - install -d /app/bin /app/libexec/snaptern
       - cp -a bundle/. /app/libexec/snaptern/
       - ln -s /app/libexec/snaptern/snaptern /app/bin/snaptern
+      - ln -s /app/libexec/snaptern/snaptern-cli /app/bin/snaptern-cli
+      - ln -s /app/libexec/snaptern/snaptern-mcp /app/bin/snaptern-mcp
       - install -Dm644 com.magusoft.snaptern.desktop /app/share/applications/com.magusoft.snaptern.desktop
       - install -Dm644 com.magusoft.snaptern.metainfo.xml /app/share/metainfo/com.magusoft.snaptern.metainfo.xml
       - install -Dm644 snaptern-256.png /app/share/icons/hicolor/256x256/apps/com.magusoft.snaptern.png

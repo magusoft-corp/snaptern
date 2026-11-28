@@ -1,0 +1,32 @@
+{
+  "annotations": [
+    { "type": "spotlight", "rect": { "text": "Start free trial" }, "padding": 18, "dim": 0.5 },
+    {
+      "type": "arrow",
+      "from": [2300, 360],
+      "to": { "text": "Start free trial" },
+      "curve": 0.25,
+      "color": "#FF3B30",
+      "width": 10,
+      "shadow": true
+    },
+    {
+      "type": "text",
+      "at": [120, 110],
+      "text": "Ship your first deploy in 2 minutes",
+      "size": 84,
+      "bold": true,
+      "color": "#FFFFFF",
+      "background": "#111827E6"
+    }
+  ],
+  "backdrop": {
+    "colors": ["#7C3AED", "#DB2777"],
+    "angle": 135,
+    "padding": 120,
+    "radius": 24,
+    "shadow": true,
+    "aspect": "16:9"
+  },
+  "scale": 0.5
+}

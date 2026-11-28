@@ -1,0 +1,35 @@
+{
+  "overlays": [
+    {
+      "start": 2.5, "end": 6.0,
+      "type": "text", "at": [60, 40], "text": "1. Connect your repo",
+      "size": 40, "bold": true, "color": "#FFFFFF", "background": "#111827E6"
+    },
+    {
+      "start": 3.5, "end": 6.0,
+      "type": "rect", "rect": [820, 300, 300, 72], "radius": 12, "color": "#FF3B30", "width": 6
+    },
+    {
+      "start": 6.5, "end": 11.5,
+      "type": "text", "at": [60, 40], "text": "2. Pick a template",
+      "size": 40, "bold": true, "color": "#FFFFFF", "background": "#111827E6"
+    },
+    {
+      "start": 7.0, "end": 9.0,
+      "type": "arrow", "from": [1180, 640], "to": [760, 420], "curve": 0.2, "color": "#FF3B30", "width": 8
+    },
+    {
+      "start": 12.0, "end": 18.0,
+      "type": "text", "at": [60, 40], "text": "3. Deploy",
+      "size": 40, "bold": true, "color": "#FFFFFF", "background": "#111827E6"
+    },
+    {
+      "start": 13.0, "end": 16.0,
+      "type": "spotlight", "rect": [940, 560, 260, 90], "padding": 10
+    },
+    {
+      "start": 2.0, "end": 18.0,
+      "type": "blur", "rect": [1020, 12, 240, 36]
+    }
+  ]
+}

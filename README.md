@@ -52,6 +52,13 @@ They are generated headlessly with `snaptern --screenshots docs/screenshots`.
 The packages are not notarized or code-signed with a paid certificate yet.
 On macOS right-click the app and choose **Open** the first time; on Windows choose **More info › Run anyway**.
 
+## Automation and AI agents
+
+Every package also contains `snaptern-cli` and `snaptern-mcp`.
+The CLI runs captures, web page screenshots, annotations, backdrops, OCR, redaction and video edits from scripts (`snaptern-cli annotate shot.png --spec hero.json`).
+The MCP server lets Claude Code, Claude Desktop, Cursor and other agents make screenshots, marketing graphics and demo videos: `claude mcp add snaptern -- snaptern-mcp`.
+See [docs/AUTOMATION.md](docs/AUTOMATION.md) for setup, the spec format and examples.
+
 ## Build from source
 
 ```bash
@@ -71,6 +78,7 @@ See [AGENTS.md](AGENTS.md) for the architecture, crate boundaries, test commands
 | `crates/media` | FFmpeg-based probing, trimming, markup burn-in and export |
 | `crates/capture` | Screenshots, window list, scrolling stitch, screen recording |
 | `crates/app` | Slint UI (Cupertino style), capture flows, hotkeys, tray |
+| `crates/tools` | `snaptern-cli` and `snaptern-mcp` for scripts and AI agents |
 
 ## License
 
