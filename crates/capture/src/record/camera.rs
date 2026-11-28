@@ -136,16 +136,25 @@ fn camera_args(input: &[String], segment: &Path) -> Vec<String> {
 /// Records the webcam into `<stem>.camera.mp4` next to a screen recording.
 pub struct CameraRecorder {
     input: Vec<String>,
+    screen_output: PathBuf,
+    /// Screen-recording seconds that had passed when the camera started.
+    offset: f64,
     output: PathBuf,
     segments: Vec<PathBuf>,
     process: Option<FfmpegProcess>,
 }
 
 impl CameraRecorder {
-    /// Starts the webcam for the screen recording `screen_output`.
-    pub fn start(screen_output: &Path) -> Result<CameraRecorder, CaptureError> {
+    /// Starts the webcam for the screen recording `screen_output`, `screen_elapsed` seconds
+    /// after the screen started (saved so the editor lines the two up).
+    pub fn start(
+        screen_output: &Path,
+        screen_elapsed: f64,
+    ) -> Result<CameraRecorder, CaptureError> {
         let input = camera_input().ok_or_else(|| CaptureError::Other("no camera found".into()))?;
-        Self::start_with_input(input, screen_output)
+        let mut rec = Self::start_with_input(input, screen_output)?;
+        rec.offset = screen_elapsed.max(0.0);
+        Ok(rec)
     }
 
     /// Like [`Self::start`] with explicit ffmpeg input arguments (tests use a test pattern).
@@ -155,6 +164,8 @@ impl CameraRecorder {
     ) -> Result<CameraRecorder, CaptureError> {
         let mut recorder = CameraRecorder {
             input,
+            screen_output: screen_output.to_path_buf(),
+            offset: 0.0,
             output: snaptern_core::video::camera_path(screen_output),
             segments: Vec::new(),
             process: None,
@@ -205,6 +216,9 @@ impl CameraRecorder {
             return Err(CaptureError::Other("the camera recorded nothing".into()));
         }
         finalize(&segments, &self.output)?;
+        if let Err(e) = snaptern_core::video::save_camera_offset(&self.screen_output, self.offset) {
+            log::warn!("camera timing: {e}");
+        }
         Ok(self.output.clone())
     }
 }

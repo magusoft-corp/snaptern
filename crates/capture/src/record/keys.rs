@@ -153,20 +153,20 @@ fn keysym_name(sym: u32) -> Option<String> {
     Some(named.to_string())
 }
 
-/// Which modifier a keysym is, if any.
-fn modifier_of(sym: u32) -> Option<fn(&mut Modifiers) -> &mut bool> {
+/// The flag of `held` that keysym `sym` controls, when it is a modifier key.
+fn modifier_field(held: &mut Modifiers, sym: u32) -> Option<&mut bool> {
     match sym {
-        0xffe1 | 0xffe2 => Some(|m| &mut m.shift),
-        0xffe3 | 0xffe4 => Some(|m| &mut m.ctrl),
-        0xffe7..=0xffea => Some(|m| &mut m.alt),
-        0xffeb | 0xffec => Some(|m| &mut m.meta),
+        0xffe1 | 0xffe2 => Some(&mut held.shift),
+        0xffe3 | 0xffe4 => Some(&mut held.ctrl),
+        0xffe7..=0xffea => Some(&mut held.alt),
+        0xffeb | 0xffec => Some(&mut held.meta),
         _ => None,
     }
 }
 
 #[cfg(target_os = "linux")]
 mod x11 {
-    use super::{Modifiers, chord_label, keysym_name, modifier_of};
+    use super::{Modifiers, chord_label, keysym_name, modifier_field};
     use xcb::{x, xinput};
 
     pub(super) struct KeySource {
@@ -174,7 +174,11 @@ mod x11 {
         min_keycode: u32,
         per_code: usize,
         syms: Vec<u32>,
-        mods: Modifiers,
+        root: x::Window,
+        /// Modifiers held according to the raw events (cleared by the server's state).
+        held: Modifiers,
+        /// When a modifier press was last seen.
+        pressed_at: std::time::Instant,
     }
 
     impl KeySource {
@@ -196,7 +200,8 @@ mod x11 {
             let v = conn
                 .wait_for_reply(conn.send_request(&xinput::XiQueryVersion {
                     major_version: 2,
-                    minor_version: 0,
+                    // 2.2: raw events arrive even while another client grabs the keyboard.
+                    minor_version: 2,
                 }))
                 .ok()?;
             if v.major_version() < 2 {
@@ -216,7 +221,23 @@ mod x11 {
                 min_keycode: u32::from(min),
                 per_code,
                 syms,
-                mods: Modifiers::default(),
+                root,
+                held: Modifiers::default(),
+                pressed_at: std::time::Instant::now(),
+            })
+        }
+
+        fn modifiers(&self) -> Option<Modifiers> {
+            let c = &self.conn;
+            let r = c
+                .wait_for_reply(c.send_request(&x::QueryPointer { window: self.root }))
+                .ok()?;
+            let m = r.mask();
+            Some(Modifiers {
+                ctrl: m.contains(x::KeyButMask::CONTROL),
+                alt: m.contains(x::KeyButMask::MOD1),
+                shift: m.contains(x::KeyButMask::SHIFT),
+                meta: m.contains(x::KeyButMask::MOD4),
             })
         }
 
@@ -228,22 +249,37 @@ mod x11 {
         /// Labels of the shortcuts pressed since the last call.
         pub fn poll(&mut self) -> Vec<String> {
             let mut out = Vec::new();
+            // Backstop for a release that never arrived (XI 2.2 delivers them during grabs,
+            // older servers may not): a modifier the server says is up is cleared once its
+            // press is older than any quick chord, so typing can't become "shortcuts".
+            let settled = self.pressed_at.elapsed() > std::time::Duration::from_millis(300);
+            match self.modifiers().filter(|_| settled) {
+                _ if !settled => {}
+                Some(now) => {
+                    self.held.ctrl &= now.ctrl;
+                    self.held.alt &= now.alt;
+                    self.held.shift &= now.shift;
+                    self.held.meta &= now.meta;
+                }
+                None => self.held = Modifiers::default(),
+            }
             loop {
                 match self.conn.poll_for_event() {
                     Ok(Some(xcb::Event::Input(xinput::Event::RawKeyPress(e)))) => {
                         let sym = self.keysym(e.detail());
-                        if let Some(field) = modifier_of(sym) {
-                            *field(&mut self.mods) = true;
+                        if let Some(m) = modifier_field(&mut self.held, sym) {
+                            *m = true;
+                            self.pressed_at = std::time::Instant::now();
                         } else if let Some(name) = keysym_name(sym)
-                            && let Some(label) = chord_label(self.mods, &name)
+                            && let Some(label) = chord_label(self.held, &name)
                         {
                             out.push(label);
                         }
                     }
                     Ok(Some(xcb::Event::Input(xinput::Event::RawKeyRelease(e)))) => {
                         let sym = self.keysym(e.detail());
-                        if let Some(field) = modifier_of(sym) {
-                            *field(&mut self.mods) = false;
+                        if let Some(m) = modifier_field(&mut self.held, sym) {
+                            *m = false;
                         }
                     }
                     Ok(Some(_)) => {}
@@ -267,7 +303,8 @@ mod tests {
         assert_eq!(keysym_name(0xffc0).as_deref(), Some("F3"));
         assert_eq!(keysym_name(0x2f).as_deref(), Some("/"));
         assert!(keysym_name(0xffe1).is_none());
-        assert!(modifier_of(0xffe3).is_some() && modifier_of(0x61).is_none());
+        let mut m = Modifiers::default();
+        assert!(modifier_field(&mut m, 0xffe3).is_some() && modifier_field(&mut m, 0x61).is_none());
     }
 
     #[test]

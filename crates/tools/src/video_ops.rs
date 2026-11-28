@@ -552,17 +552,24 @@ fn transcribe_captions(source: &Path) -> anyhow::Result<Vec<snaptern_core::video
         );
     }
     let rate = snaptern_ml::CAPTION_SAMPLE_RATE;
+    let duration = snaptern_media::probe(source)?.duration;
     let mut reader = snaptern_media::AudioReader::open(source, 0.0, None, rate, 1)?;
-    let mut samples = Vec::new();
-    let mut chunk = vec![0f32; 16_384];
-    loop {
-        let n = reader.read(&mut chunk)?;
-        if n == 0 {
-            break;
-        }
-        samples.extend_from_slice(&chunk[..n]);
+    let mut failed = None;
+    // Streams 30 s at a time, so long videos never sit in memory as a whole.
+    let segments = snaptern_ml::transcribe_stream(
+        |buf| match reader.read(buf) {
+            Ok(n) => n,
+            Err(e) => {
+                failed = Some(e);
+                0
+            }
+        },
+        duration,
+        |_| true,
+    )?;
+    if let Some(e) = failed {
+        return Err(e.into());
     }
-    let segments = snaptern_ml::transcribe(&samples, |_| true)?;
     snaptern_ml::release_models();
     Ok(segments
         .iter()
@@ -578,7 +585,9 @@ fn apply_camera(
     use snaptern_core::video::{CameraShape, Corner};
     let path = snaptern_core::video::camera_path(&project.source);
     let exists = path.is_file();
+    let offset = snaptern_core::video::camera_offset(&project.source);
     let c = &mut project.camera;
+    c.offset = offset;
     c.enabled = spec.and_then(|s| s.enabled).unwrap_or(exists);
     if c.enabled && !exists {
         warnings.push(format!("no camera video {}; skipped", path.display()));

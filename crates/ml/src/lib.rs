@@ -54,6 +54,7 @@ mod sensitive;
 pub use background::{BackgroundPreference, remove_background, remove_background_with};
 pub use captions::{
     CaptionSegment, SAMPLE_RATE as CAPTION_SAMPLE_RATE, captions_available, transcribe,
+    transcribe_stream,
 };
 pub use layout::lines_to_text;
 pub use ocr::{OcrOptions, recognize_text_with};

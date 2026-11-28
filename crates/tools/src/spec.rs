@@ -435,7 +435,8 @@ pub fn parse_aspect(value: &str) -> Result<f32> {
         Some((w, h)) => num(w)? / num(h)?,
         None => num(value)?,
     };
-    if ratio.is_finite() && ratio > 0.0 {
+    // Wider than 10:1 is never a useful frame and would make a giant canvas.
+    if ratio.is_finite() && (0.1..=10.0).contains(&ratio) {
         Ok(ratio)
     } else {
         Err(bad())
@@ -1218,15 +1219,29 @@ pub fn backdrop_with_images(
         })
         .transpose()?;
     let longer = width.max(height) as f32;
+    // Lengths beyond a few image sizes only make huge canvases (memory) or slow blurs.
+    let limit = (longer * 4.0).clamp(64.0, 8192.0);
+    let length = |what: &str, v: f32| -> Result<f32> {
+        if !v.is_finite() || v > limit {
+            bail!("{what} {v} is too large (at most {limit:.0} px for this image)");
+        }
+        Ok(v.max(0.0))
+    };
+    let padding = length("padding", spec.padding.unwrap_or((longer * 0.06).round()))?;
+    let inset = length("inset", spec.inset.unwrap_or(0.0))?;
+    let blur = spec.blur.unwrap_or(0.0);
+    if !blur.is_finite() || blur > 500.0 {
+        bail!("blur {blur} is too large (at most 500 px)");
+    }
     Ok(Backdrop {
         enabled: true,
         background,
-        padding: spec.padding.unwrap_or((longer * 0.06).round()).max(0.0),
+        padding,
         corner_radius: spec.radius.unwrap_or((12.0 * s).round()).max(0.0),
         shadow: if shadow_on { 0.6 } else { 0.0 },
         aspect: spec.aspect.as_deref().map(parse_aspect).transpose()?,
-        background_blur: spec.blur.unwrap_or(0.0).max(0.0),
-        inset: spec.inset.unwrap_or(0.0).max(0.0),
+        background_blur: blur.max(0.0),
+        inset,
         inset_color: spec.inset_color.as_deref().map(parse_color).transpose()?,
         shadow_style,
         border,

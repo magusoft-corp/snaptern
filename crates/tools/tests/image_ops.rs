@@ -285,6 +285,18 @@ fn backdrop_presets_and_aspect_math() {
     assert_eq!(spec::parse_aspect("16:9").unwrap(), 16.0 / 9.0);
     assert_eq!(spec::parse_aspect("4/5").unwrap(), 0.8);
     assert_eq!(spec::parse_aspect("1.5").unwrap(), 1.5);
+    // Absurd sizes are refused instead of allocating giant canvases.
+    assert!(spec::parse_aspect("1:100000").is_err());
+    let huge = BackdropSpec {
+        padding: Some(1e9),
+        ..BackdropSpec::default()
+    };
+    assert!(spec::backdrop(&huge, 1000, 500).is_err());
+    let blur = BackdropSpec {
+        blur: Some(1e6),
+        ..BackdropSpec::default()
+    };
+    assert!(spec::backdrop(&blur, 1000, 500).is_err());
 
     // Default: padding 6 % of the longer side.
     let b = spec::backdrop(&BackdropSpec::default(), 1000, 500).unwrap();

@@ -49,24 +49,61 @@ pub fn captions_available() -> bool {
     files().is_some()
 }
 
-/// Transcribes 16 kHz mono `samples`; `progress` gets 0–1 per finished window and may
-/// return false to stop early (what was transcribed so far is returned).
+/// Transcribes 16 kHz mono `samples`; `progress` gets 0–1 and may return false to stop
+/// early (what was transcribed so far is returned).
 pub fn transcribe(
     samples: &[f32],
+    progress: impl FnMut(f32) -> bool,
+) -> Result<Vec<CaptionSegment>, MlError> {
+    let mut at = 0;
+    let total = samples.len() as f64 / f64::from(SAMPLE_RATE);
+    transcribe_stream(
+        |buf| {
+            let n = buf.len().min(samples.len() - at);
+            buf[..n].copy_from_slice(&samples[at..at + n]);
+            at += n;
+            n
+        },
+        total,
+        progress,
+    )
+}
+
+/// Like [`transcribe`], reading samples on demand from `read` (fills the buffer, returns how
+/// many it wrote, 0 at the end), so at most one 30 s window is in memory. `total_seconds`
+/// only scales the progress. Each window after the first starts where the last finished
+/// sentence ended, so speech that crosses a window boundary isn't cut.
+pub fn transcribe_stream(
+    mut read: impl FnMut(&mut [f32]) -> usize,
+    total_seconds: f64,
     mut progress: impl FnMut(f32) -> bool,
 ) -> Result<Vec<CaptionSegment>, MlError> {
     let (encoder, decoder, vocab) =
         files().ok_or_else(|| MlError::ModelMissing("whisper/encoder_model.onnx".into()))?;
     let tokens = Vocabulary::load(&vocab)?;
     let filters = mel_filters();
-    let windows = samples.len().div_ceil(WINDOW_SAMPLES).max(1);
+    let rate = f64::from(SAMPLE_RATE);
     let mut out = Vec::new();
-    for w in 0..windows {
-        let start = w * WINDOW_SAMPLES;
-        let chunk = &samples[start.min(samples.len())..(start + WINDOW_SAMPLES).min(samples.len())];
+    let mut buf: Vec<f32> = Vec::with_capacity(WINDOW_SAMPLES);
+    // Absolute sample index of `buf[0]`.
+    let mut offset = 0usize;
+    let mut ended = false;
+    loop {
+        while !ended && buf.len() < WINDOW_SAMPLES {
+            let have = buf.len();
+            buf.resize(WINDOW_SAMPLES, 0.0);
+            let n = read(&mut buf[have..]);
+            buf.truncate(have + n);
+            ended = n == 0;
+        }
+        if buf.is_empty() {
+            break;
+        }
+        let start = offset as f64 / rate;
+        let mut advance = buf.len();
         // Skip near-silent windows (no speech to find, and Whisper tends to invent some).
-        if rms(chunk) > 0.002 {
-            let mel = log_mel(chunk, &filters);
+        if rms(&buf) > 0.002 {
+            let mel = log_mel(&buf, &filters);
             let ids = runtime::with_models(|models| {
                 let hidden = {
                     let session = models.session(&encoder)?;
@@ -78,17 +115,36 @@ pub fn transcribe(
                 };
                 decode(models.session(&decoder)?, &hidden)
             })?;
-            let offset = start as f64 / f64::from(SAMPLE_RATE);
-            let chunk_secs = chunk.len() as f64 / f64::from(SAMPLE_RATE);
-            for mut seg in segments(&ids, &tokens) {
-                seg.start = (seg.start + offset).min(offset + chunk_secs);
-                seg.end = (seg.end + offset).min(offset + chunk_secs);
+            let window_secs = buf.len() as f64 / rate;
+            let found = segments(&ids, &tokens);
+            // A full window continues after its last finished sentence (when that's far
+            // enough in to make progress); the final, partial one is read to its end.
+            if buf.len() == WINDOW_SAMPLES
+                && let Some(last) = found.last()
+                && last.end > 5.0
+                && last.end < window_secs
+            {
+                advance = ((last.end * rate) as usize).min(buf.len());
+            }
+            for mut seg in found {
+                seg.start = (seg.start + start).min(start + window_secs);
+                seg.end = (seg.end + start).min(start + window_secs);
                 if seg.end > seg.start {
                     out.push(seg);
                 }
             }
         }
-        if !progress((w + 1) as f32 / windows as f32) {
+        buf.drain(..advance);
+        offset += advance;
+        let done = if total_seconds > 0.0 {
+            (offset as f64 / rate / total_seconds).min(1.0) as f32
+        } else {
+            0.0
+        };
+        if !progress(done) {
+            break;
+        }
+        if ended && buf.is_empty() {
             break;
         }
     }

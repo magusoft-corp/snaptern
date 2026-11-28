@@ -1069,6 +1069,7 @@ impl Editor {
             None => {
                 // A webcam or shortcuts recorded with the screen show from the start.
                 st.project.camera.enabled = snaptern_core::video::camera_path(&source).is_file();
+                st.project.camera.offset = snaptern_core::video::camera_offset(&source);
                 st.project.keystrokes.enabled = !st.project.keys.is_empty();
                 if let Some(preset) = self.app.settings.borrow().video_style.clone() {
                     st.project.backdrop = preset.backdrop;
@@ -1484,24 +1485,30 @@ impl Editor {
                 let rate = snaptern_ml::CAPTION_SAMPLE_RATE;
                 let mut reader = snaptern_media::AudioReader::open(&source, 0.0, None, rate, 1)
                     .map_err(|e| e.to_string())?;
-                let mut samples = Vec::with_capacity((duration * f64::from(rate)) as usize + 1);
-                let mut chunk = vec![0f32; 16_384];
-                loop {
-                    let n = reader.read(&mut chunk).map_err(|e| e.to_string())?;
-                    if n == 0 {
-                        break;
-                    }
-                    samples.extend_from_slice(&chunk[..n]);
-                }
-                let segments = snaptern_ml::transcribe(&samples, |done| {
-                    let text = format!("Listening… {}%", (done * 100.0).round());
-                    super::post(id, move |e| {
-                        e.style.borrow_mut().captions_busy = Some(text);
-                        e.sync_style();
-                    });
-                    true
-                })
+                let mut failed = None;
+                // Streams 30 s at a time, so long recordings never sit in memory as a whole.
+                let segments = snaptern_ml::transcribe_stream(
+                    |buf| match reader.read(buf) {
+                        Ok(n) => n,
+                        Err(e) => {
+                            failed = Some(e.to_string());
+                            0
+                        }
+                    },
+                    duration,
+                    |done| {
+                        let text = format!("Listening… {}%", (done * 100.0).round());
+                        super::post(id, move |e| {
+                            e.style.borrow_mut().captions_busy = Some(text);
+                            e.sync_style();
+                        });
+                        true
+                    },
+                )
                 .map_err(|e| e.to_string())?;
+                if let Some(e) = failed {
+                    return Err(e);
+                }
                 snaptern_ml::release_models();
                 Ok(segments
                     .iter()

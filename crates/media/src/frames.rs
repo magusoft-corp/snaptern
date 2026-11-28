@@ -489,6 +489,8 @@ pub struct CameraFeed {
     current: Option<(f64, RgbaImage)>,
     next: Option<(f64, RgbaImage)>,
     failed: bool,
+    /// Camera time at which the video was found to end (no frames from here on).
+    ends_at: Option<f64>,
 }
 
 impl CameraFeed {
@@ -501,6 +503,7 @@ impl CameraFeed {
             current: None,
             next: None,
             failed: false,
+            ends_at: None,
         }
     }
 
@@ -508,6 +511,10 @@ impl CameraFeed {
     /// end, or when the file can't be read.
     pub fn frame_at(&mut self, t: f64) -> Option<&RgbaImage> {
         if self.failed || t < 0.0 {
+            return None;
+        }
+        // Past the end of a camera video that stopped early: no frames, and no new reader.
+        if self.ends_at.is_some_and(|end| t >= end) {
             return None;
         }
         let step = 1.0 / self.fps;
@@ -521,6 +528,11 @@ impl CameraFeed {
                 Some((nt, _)) if *nt <= t + step * 0.5 => {
                     self.current = self.next.take();
                     self.next = self.reader.as_mut().and_then(Iterator::next);
+                    if self.next.is_none()
+                        && let Some((ct, _)) = &self.current
+                    {
+                        self.ends_at = Some(ct + step);
+                    }
                 }
                 _ => break,
             }
@@ -540,6 +552,11 @@ impl CameraFeed {
             Ok(mut reader) => {
                 self.current = reader.next();
                 self.next = reader.next();
+                match (&self.current, &self.next) {
+                    (None, _) => self.ends_at = Some(t.max(0.0)),
+                    (Some((ct, _)), None) => self.ends_at = Some(ct + 1.0 / self.fps),
+                    _ => {}
+                }
                 self.reader = Some(reader);
             }
             Err(_) => {

@@ -71,15 +71,18 @@ pub fn start(app: &Rc<App>, target: RecordTarget) {
     };
     let camera = settings
         .record_camera
-        .then(
-            || match snaptern_capture::CameraRecorder::start(&screen_output) {
+        .then(|| {
+            match snaptern_capture::CameraRecorder::start(
+                &screen_output,
+                recorder.elapsed().as_secs_f64(),
+            ) {
                 Ok(c) => Some(c),
                 Err(e) => {
                     crate::toast::show_error(&format!("The camera isn't recorded: {e}"));
                     None
                 }
-            },
-        )
+            }
+        })
         .flatten();
     let keys = if settings.record_keystrokes {
         snaptern_capture::KeyRecorder::start(&screen_output)
@@ -349,6 +352,7 @@ pub fn discard() {
         Ok(path) => {
             let _ = std::fs::remove_file(&path);
             let _ = std::fs::remove_file(snaptern_core::video::camera_path(&path));
+            let _ = std::fs::remove_file(path.with_extension("camera.json"));
             let _ = std::fs::remove_file(snaptern_core::keys::keys_path(&path));
             crate::toast::show_info("Recording discarded");
         }

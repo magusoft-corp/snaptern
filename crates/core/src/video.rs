@@ -408,6 +408,27 @@ pub fn camera_path(source: &Path) -> PathBuf {
     source.with_extension("camera.mp4")
 }
 
+/// Seconds of the screen recording that had passed when its webcam video started, saved by
+/// the recorder in `<stem>.camera.json` (0 when unknown).
+pub fn camera_offset(source: &Path) -> f64 {
+    #[derive(Deserialize)]
+    struct Timing {
+        offset: f64,
+    }
+    std::fs::read(source.with_extension("camera.json"))
+        .ok()
+        .and_then(|d| serde_json::from_slice::<Timing>(&d).ok())
+        .map_or(0.0, |t| t.offset.clamp(0.0, 10.0))
+}
+
+/// Writes the timing read by [`camera_offset`].
+pub fn save_camera_offset(source: &Path, offset: f64) -> std::io::Result<()> {
+    std::fs::write(
+        source.with_extension("camera.json"),
+        format!("{{\"offset\":{offset:.4}}}"),
+    )
+}
+
 /// `<stem>.snaptern-video.json` next to the source: where the editor saves the project.
 pub fn project_sidecar_path(source: &Path) -> PathBuf {
     source.with_extension("snaptern-video.json")

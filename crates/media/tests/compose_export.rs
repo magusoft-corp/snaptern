@@ -633,6 +633,20 @@ fn camera_feed_streams_forward_and_reopens_on_jumps() {
     assert_ne!(first.as_raw(), later.as_raw(), "a different moment");
     assert!(feed.frame_at(0.2).is_some(), "jumping back reopens");
     assert!(feed.frame_at(-1.0).is_none());
+    // Past the end: nothing, quickly (no new ffmpeg for every frame).
+    let started = std::time::Instant::now();
+    for i in 0..60 {
+        assert!(feed.frame_at(4.0 + f64::from(i) / 30.0).is_none());
+    }
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(
+        feed.frame_at(1.0).is_some(),
+        "earlier frames still come back"
+    );
     let mut missing = snaptern_media::CameraFeed::new(&dir.path().join("none.mp4"), 30.0, 100);
     assert!(missing.frame_at(0.0).is_none());
 }
