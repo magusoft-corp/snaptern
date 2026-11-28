@@ -3,7 +3,8 @@ import { Theme, ToolButton, PillButton, VSeparator, Toast, HudPanel, SaveChanges
 import { Palette } from "std-widgets.slint";
 import {
     EdTool, EdHandle, EdRect, EdStyle, EdBackdrop, EdBackdropPreset, EdBackdropView,
-    EdColorInfo, EdRuler, EdTextEdit, EdQr, BusyDots, EdTip, TipCard, ToolbarPill, ViewerChevron
+    EdColorInfo, EdRuler, EdTextEdit, EdQr, EdCrop, BusyDots, EdTip, TipCard, ToolbarPill,
+    ToolbarToggle, ViewerChevron
 } from "editor-widgets.slint";
 import { Inspector } from "editor-inspector.slint";
 import { OcrSheet } from "editor-ocr.slint";
@@ -32,6 +33,8 @@ export component EditorWindow inherits Window {
 
     // ----- overlays -----
     in property <bool> has-selection;
+    // Hairline box around the selection (off for lines and arrows).
+    in property <bool> selection-box: true;
     in property <EdRect> selection-rect;
     in property <[EdHandle]> handles;
     in property <bool> crop-active;
@@ -67,6 +70,8 @@ export component EditorWindow inherits Window {
     // ----- inspector -----
     in property <EdStyle> style;
     in property <[color]> palette;
+    in property <[string]> palette-names;
+    in property <EdCrop> crop;
     in property <EdBackdrop> backdrop;
     in property <[EdBackdropPreset]> presets;
     in property <EdColorInfo> color-info;
@@ -82,7 +87,12 @@ export component EditorWindow inherits Window {
     in property <string> ocr-summary;
     in property <[EdQr]> ocr-qr;
     in property <int> ocr-sensitive;
+    in property <string> ocr-matches;
+    in property <int> ocr-match-count;
+    in property <bool> ocr-has-text;
     in property <string> models-dir;
+    // Canvas width covered by the OCR panel (the canvas pans matches beside it).
+    out property <length> ocr-panel-width: 540px + 24px;
 
     // ----- feedback -----
     in property <string> toast-text;
@@ -91,6 +101,8 @@ export component EditorWindow inherits Window {
     in property <string> busy-text;
     in property <bool> remove-bg-available: true;
     in property <bool> has-file;
+    // A file is dragged over the window.
+    in property <bool> drop-hover;
 
     // ----- save changes sheet (closing with unsaved edits) -----
     in property <bool> save-prompt-open;
@@ -112,6 +124,7 @@ export component EditorWindow inherits Window {
     callback color-copy(string);
     callback color-swap();
     callback ruler-units(int);
+    callback crop-edit(string, float);
     callback ocr-copy(string);
     callback ocr-join-toggled(bool);
     callback ocr-search(string);
@@ -148,16 +161,27 @@ export component EditorWindow inherits Window {
         { icon: @image-url("icons/pencil.svg"), name: "Pen", key: "P" },
         { icon: @image-url("icons/highlighter.svg"), name: "Highlighter", key: "H" },
         { icon: @image-url("icons/type.svg"), name: "Text", key: "T" },
-        { icon: @image-url("icons/counter.svg"), name: "Counter", key: "N", group-end: true },
+        { icon: @image-url("icons/counter.svg"), name: "Step", key: "N", group-end: true },
         { icon: @image-url("icons/droplets.svg"), name: "Blur", key: "B" },
         { icon: @image-url("icons/grid-3x3.svg"), name: "Pixelate", key: "X" },
         { icon: @image-url("icons/eye-off.svg"), name: "Redact", key: "K" },
         { icon: @image-url("icons/flashlight.svg"), name: "Spotlight", key: "S" },
-        { icon: @image-url("icons/zoom-in.svg"), name: "Magnifier", key: "M", group-end: true },
+        { icon: @image-url("icons/loupe.svg"), name: "Magnifier", key: "M", group-end: true },
         { icon: @image-url("icons/ruler.svg"), name: "Ruler", key: "U" },
         { icon: @image-url("icons/crop.svg"), name: "Crop", key: "C" },
         { icon: @image-url("icons/pipette.svg"), name: "Color Picker", key: "I" },
     ];
+
+    // Toolbar overflow, like a macOS toolbar: first the pills lose their labels, then
+    // the last tools move into a "»" menu (and the viewer's ‹ 2/5 › group hides; the
+    // canvas chevrons and arrow keys still step through images).
+    // Set from Rust from the window width (a binding on `width` would loop through
+    // the layout): 0 = full, 1 = icon-only pills, 2 = Measure/Crop/Picker in "»",
+    // 3 = all effect and measure tools in "»" and no ‹ 2/5 › group.
+    in property <int> toolbar-level;
+    property <bool> compact: root.toolbar-level >= 1;
+    property <int> first-hidden: root.toolbar-level >= 3 ? 9 : root.toolbar-level == 2 ? 14 : 17;
+    property <bool> show-viewer-group: root.viewer-active && root.toolbar-level < 3;
 
     keys := FocusScope {
         key-pressed(ev) => {
@@ -185,21 +209,29 @@ export component EditorWindow inherits Window {
                     alignment: start;
                     for t[i] in root.tools: HorizontalLayout {
                         spacing: 2px;
-                        ToolButton {
+                        if i < root.first-hidden: ToolButton {
                             y: (parent.height - self.height) / 2;
                             icon: t.icon;
                             tooltip: t.name;
+                            description: "Shortcut: " + t.key;
                             external-tip: true;
                             checked: i == root.tool;
                             hover-changed(h) => { root.tip-hover("tool:" + i, h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             clicked => { root.tool-clicked(i); }
                         }
-                        if t.group-end: Rectangle {
+                        if t.group-end && i < root.first-hidden - 1: Rectangle {
                             width: 13px;
                             VSeparator {
                                 x: 6px;
                             }
                         }
+                    }
+                    if root.first-hidden < 17: overflow-button := ToolbarToggle {
+                        y: (parent.height - self.height) / 2;
+                        icon: @image-url("icons/chevrons-right.svg");
+                        tooltip: "More Tools";
+                        highlight: root.tool >= root.first-hidden;
+                        clicked => { overflow-menu.show({ x: self.absolute-position.x - toolbar.absolute-position.x, y: self.absolute-position.y - toolbar.absolute-position.y + self.height + 6px }); }
                     }
                     Rectangle {
                         width: 13px;
@@ -225,13 +257,13 @@ export component EditorWindow inherits Window {
                         enabled: root.can-redo;
                         clicked => { root.action("redo"); }
                     }
-                    if root.viewer-active: Rectangle {
+                    if root.show-viewer-group: Rectangle {
                         width: 13px;
                         VSeparator {
                             x: 6px;
                         }
                     }
-                    if root.viewer-active: HorizontalLayout {
+                    if root.show-viewer-group: HorizontalLayout {
                         spacing: 0px;
                         ToolButton {
                             y: (parent.height - self.height) / 2;
@@ -274,6 +306,7 @@ export component EditorWindow inherits Window {
                             y: (parent.height - self.height) / 2;
                             icon: @image-url("icons/scan-text.svg");
                             text: "Copy Text";
+                            compact: root.compact;
                             clicked => { root.action("ocr"); }
                             hover-changed(h) => { root.tip-hover("ocr", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                         }
@@ -289,6 +322,7 @@ export component EditorWindow inherits Window {
                             y: (parent.height - self.height) / 2;
                             icon: @image-url("icons/copy.svg");
                             text: "Copy";
+                            compact: root.compact;
                             primary: true;
                             clicked => { root.action("copy"); }
                             hover-changed(h) => { root.tip-hover("copy", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
@@ -297,6 +331,7 @@ export component EditorWindow inherits Window {
                             y: (parent.height - self.height) / 2;
                             icon: @image-url("icons/download.svg");
                             text: "Save";
+                            compact: root.compact;
                             clicked => { root.action("save"); }
                             hover-changed(h) => { root.tip-hover("save", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                         }
@@ -308,14 +343,58 @@ export component EditorWindow inherits Window {
                             hover-changed(h) => { root.tip-hover("more", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             clicked => { more-menu.show({ x: self.absolute-position.x - toolbar.absolute-position.x + self.width - 230px, y: self.absolute-position.y - toolbar.absolute-position.y + self.height + 6px }); }
                         }
-                        ToolButton {
+                        ToolbarToggle {
                             y: (parent.height - self.height) / 2;
                             icon: @image-url("icons/panel-right.svg");
                             tooltip: "Inspector";
-                            external-tip: true;
                             hover-changed(h) => { root.tip-hover("toggle-inspector", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             checked: root.inspector-visible;
                             clicked => { root.action("toggle-inspector"); }
+                        }
+                    }
+                }
+                overflow-menu := ContextMenuArea {
+                    Menu {
+                        if root.first-hidden <= 9: MenuItem {
+                            title: "Blur";
+                            icon: @image-url("icons/droplets.svg");
+                            activated => { root.tool-clicked(9); }
+                        }
+                        if root.first-hidden <= 10: MenuItem {
+                            title: "Pixelate";
+                            icon: @image-url("icons/grid-3x3.svg");
+                            activated => { root.tool-clicked(10); }
+                        }
+                        if root.first-hidden <= 11: MenuItem {
+                            title: "Redact";
+                            icon: @image-url("icons/eye-off.svg");
+                            activated => { root.tool-clicked(11); }
+                        }
+                        if root.first-hidden <= 12: MenuItem {
+                            title: "Spotlight";
+                            icon: @image-url("icons/flashlight.svg");
+                            activated => { root.tool-clicked(12); }
+                        }
+                        if root.first-hidden <= 13: MenuItem {
+                            title: "Magnifier";
+                            icon: @image-url("icons/loupe.svg");
+                            activated => { root.tool-clicked(13); }
+                        }
+                        if root.first-hidden <= 9: MenuSeparator { }
+                        if root.first-hidden <= 14: MenuItem {
+                            title: "Ruler";
+                            icon: @image-url("icons/ruler.svg");
+                            activated => { root.tool-clicked(14); }
+                        }
+                        if root.first-hidden <= 15: MenuItem {
+                            title: "Crop";
+                            icon: @image-url("icons/crop.svg");
+                            activated => { root.tool-clicked(15); }
+                        }
+                        if root.first-hidden <= 16: MenuItem {
+                            title: "Color Picker";
+                            icon: @image-url("icons/pipette.svg");
+                            activated => { root.tool-clicked(16); }
                         }
                     }
                 }
@@ -353,6 +432,11 @@ export component EditorWindow inherits Window {
                             icon: @image-url("icons/rotate-ccw.svg");
                             activated => { root.action("rotate-ccw"); }
                         }
+                        MenuItem {
+                            title: "Crop…";
+                            icon: @image-url("icons/crop.svg");
+                            activated => { root.tool-clicked(15); }
+                        }
                         MenuSeparator { }
                         MenuItem {
                             title: "Open Containing Folder";
@@ -376,6 +460,9 @@ export component EditorWindow inherits Window {
                     horizontal-stretch: 1;
                     background: Theme.canvas-bg;
                     clip: true;
+                    accessible-role: image;
+                    accessible-label: root.doc-title;
+                    accessible-description: root.size-text + ". " + root.hint-text;
                     changed width => { root.canvas-resized(); }
                     changed height => { root.canvas-resized(); }
 
@@ -463,7 +550,7 @@ export component EditorWindow inherits Window {
                     }
 
                     // Selection: hairline bounds + handles.
-                    if root.has-selection && !root.text-edit.active: Rectangle {
+                    if root.has-selection && root.selection-box && !root.text-edit.active: Rectangle {
                         x: root.selection-rect.x;
                         y: root.selection-rect.y;
                         width: root.selection-rect.w;
@@ -769,11 +856,31 @@ export component EditorWindow inherits Window {
                         }
                     }
 
+                    // Files dragged over the window.
+                    if root.drop-hover: Rectangle {
+                        border-width: 3px;
+                        border-color: Theme.accent;
+                        background: Theme.accent.with-alpha(0.08);
+                        HudPanel {
+                            width: drop-label.preferred-width + 32px;
+                            height: 40px;
+                            drop-label := Text {
+                                text: "Drop an image to add it · drop a project to open it";
+                                font-size: Theme.font-body;
+                                font-weight: 600;
+                                color: Theme.text;
+                            }
+                        }
+                    }
+
                     Toast {
                         x: (parent.width - self.width) / 2;
                         y: parent.height - self.height - 22px;
                         text: root.toast-text;
                         shown: root.toast-shown;
+                        accessible-role: text;
+                        accessible-label: root.toast-shown ? root.toast-text : "";
+                        accessible-live-region: polite;
                     }
                 }
 
@@ -781,6 +888,10 @@ export component EditorWindow inherits Window {
                     width: 264px;
                     style: root.style;
                     palette: root.palette;
+                    palette-names: root.palette-names;
+                    crop: root.crop;
+                    crop-edit(k, v) => { root.crop-edit(k, v); }
+                    action(a) => { root.action(a); }
                     backdrop: root.backdrop;
                     presets: root.presets;
                     color-info: root.color-info;
@@ -815,7 +926,7 @@ export component EditorWindow inherits Window {
                         size: 22px;
                         icon-size: 13px;
                         icon: @image-url("icons/zoom-out.svg");
-                        tooltip: "Zoom Out  ⌘−";
+                        tooltip: "Zoom Out";
                         external-tip: true;
                         hover-changed(h) => { root.tip-hover("zoom-out", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                         clicked => { root.action("zoom-out"); }
@@ -840,7 +951,7 @@ export component EditorWindow inherits Window {
                         size: 22px;
                         icon-size: 13px;
                         icon: @image-url("icons/zoom-in.svg");
-                        tooltip: "Zoom In  ⌘+";
+                        tooltip: "Zoom In";
                         external-tip: true;
                         hover-changed(h) => { root.tip-hover("zoom-in", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                         clicked => { root.action("zoom-in"); }
@@ -850,7 +961,7 @@ export component EditorWindow inherits Window {
                         size: 22px;
                         icon-size: 13px;
                         icon: @image-url("icons/maximize.svg");
-                        tooltip: "Zoom to Fit  ⌘9";
+                        tooltip: "Zoom to Fit";
                         external-tip: true;
                         hover-changed(h) => { root.tip-hover("zoom-fit", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                         clicked => { root.action("zoom-fit"); }
@@ -882,14 +993,21 @@ export component EditorWindow inherits Window {
         }
 
         // ================= OCR sheet =================
+        // Docked at the right so the search matches on the canvas stay visible.
         if root.ocr-visible: Rectangle {
-            background: #00000026;
+            background: #0000000d;
             TouchArea {
                 clicked => { root.action("ocr-close"); }
             }
             OcrSheet {
-                x: (parent.width - self.width) / 2;
-                y: Theme.toolbar-height;
+                x: parent.width - self.width - 12px;
+                y: Theme.toolbar-height + 10px;
+                match-text: root.ocr-matches;
+                match-count: root.ocr-match-count;
+                has-text: root.ocr-has-text;
+                next-match => { root.action("ocr-next"); }
+                previous-match => { root.action("ocr-prev"); }
+                retry => { root.action("ocr-retry"); }
                 phase: root.ocr-phase;
                 message: root.ocr-message;
                 text <=> root.ocr-text;

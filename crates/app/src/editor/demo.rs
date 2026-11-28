@@ -98,10 +98,14 @@ fn line_points(r: Rect, step: f32) -> Vec<Point> {
 }
 
 fn prepare(win: &Rc<EditorWin>) {
+    prepare_sized(win, W, H);
+}
+
+fn prepare_sized(win: &Rc<EditorWin>, w: u32, h: u32) {
     use slint::platform::WindowEvent;
     let window = win.window.window();
     window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
-    window.set_size(slint::LogicalSize::new(W as f32, H as f32));
+    window.set_size(slint::LogicalSize::new(w as f32, h as f32));
     win.last_render.set(None);
     win.sync();
 }
@@ -228,25 +232,46 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     prepare(&win);
     shot("editor-ruler", win.window.window(), W, H);
 
-    // Crop.
+    // Crop, with the aspect presets and size fields in the inspector (16:9, in points).
     {
         let mut ed = win.ed.borrow_mut();
         ed.set_tool(Tool::Crop);
         ed.crop_draft = Some(Rect::new(WIN_X - 40.0, WIN_Y - 40.0, 1280.0, 830.0));
+        ed.set_crop_aspect(Some(16.0 / 9.0));
     }
     prepare(&win);
     shot("editor-crop", win.window.window(), W, H);
-    win.ed.borrow_mut().set_tool(Tool::Arrow);
+    {
+        let mut ed = win.ed.borrow_mut();
+        ed.set_crop_aspect(None);
+        ed.set_tool(Tool::Arrow);
+    }
 
-    // OCR results.
+    // OCR results, docked at the right, with "1 of 2 matches" for the search.
     win.ocr.borrow_mut().start(Point::default(), false);
     win.ocr.borrow_mut().finish(fake_ocr());
-    win.ocr.borrow_mut().query = "snaptern".into();
+    win.ocr.borrow_mut().set_query("snaptern");
     let text = win.ocr.borrow().text();
     win.window.set_ocr_text(text.into());
     win.sync_ocr();
     prepare(&win);
+    win.show_ocr_match();
+    prepare(&win);
     shot("editor-ocr", win.window.window(), W, H);
+
+    // OCR failure offers to try again.
+    win.ocr.borrow_mut().start(Point::default(), false);
+    win.ocr.borrow_mut().finish(ocr::OcrResult {
+        lines: Err(snaptern_ml::MlError::Other(
+            "The model could not be loaded.".into(),
+        )),
+        qr: vec![],
+        sensitive: vec![],
+    });
+    win.sync_ocr();
+    prepare(&win);
+    shot("editor-ocr-failed", win.window.window(), W, H);
+    win.view.borrow_mut().fit();
 
     // OCR without models.
     win.ocr.borrow_mut().start(Point::default(), false);
@@ -332,10 +357,44 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     win.window.set_chevrons_pinned(true);
     prepare(&win);
     shot("editor-viewer", win.window.window(), W, H);
+    // Narrow windows: icon-only pills, then tools move into the "»" menu.
+    for (name, w) in [
+        ("editor-viewer-1024", 1024),
+        ("editor-viewer-900", 900),
+        ("editor-viewer-760", 760),
+    ] {
+        prepare_sized(&win, w, H);
+        shot(name, win.window.window(), w, H);
+    }
     win.window.set_chevrons_pinned(false);
     *win.gallery.borrow_mut() = super::gallery::Gallery::default();
     win.ed.borrow_mut().path = None;
     win.set_live_result(None);
+
+    // Narrow window without viewer mode.
+    prepare_sized(&win, 960, H);
+    shot("editor-narrow-960", win.window.window(), 960, H);
+
+    // A file dragged over the window.
+    win.window.set_drop_hover(true);
+    prepare(&win);
+    shot("editor-drop", win.window.window(), W, H);
+    win.window.set_drop_hover(false);
+
+    // Selected numbered step: the Size slider.
+    {
+        let mut ed = win.ed.borrow_mut();
+        ed.set_tool(Tool::Select);
+        ed.selected = ed
+            .doc
+            .state
+            .annotations
+            .iter()
+            .find(|a| matches!(a.shape, Shape::Counter { .. }))
+            .map(|a| a.id);
+    }
+    prepare(&win);
+    shot("editor-step", win.window.window(), W, H);
 
     // Dark appearance.
     win.window.invoke_set_dark(true);
@@ -352,6 +411,26 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     }
     prepare(&win);
     shot("editor-dark", win.window.window(), W, H);
+    // Dark crop inspector and docked OCR panel.
+    {
+        let mut ed = win.ed.borrow_mut();
+        ed.set_tool(Tool::Crop);
+        ed.crop_draft = Some(Rect::new(WIN_X - 40.0, WIN_Y - 40.0, 1280.0, 830.0));
+    }
+    prepare(&win);
+    shot("editor-crop-dark", win.window.window(), W, H);
+    win.ed.borrow_mut().set_tool(Tool::Arrow);
+    win.ocr.borrow_mut().start(Point::default(), false);
+    win.ocr.borrow_mut().finish(fake_ocr());
+    win.ocr.borrow_mut().set_query("snaptern");
+    let text = win.ocr.borrow().text();
+    win.window.set_ocr_text(text.into());
+    win.sync_ocr();
+    prepare(&win);
+    win.show_ocr_match();
+    prepare(&win);
+    shot("editor-ocr-dark", win.window.window(), W, H);
+    win.close_ocr();
     win.window.invoke_set_dark(false);
 
     // Closing with unsaved edits: the save-changes sheet, light and dark.

@@ -13,8 +13,16 @@ export component OcrSheet inherits Rectangle {
     in property <[EdQr]> qr-codes;
     in property <int> sensitive-count;
     in property <string> models-dir;
+    // "2 of 5 matches" for the search field, the number of matches, and whether
+    // anything was recognized.
+    in property <string> match-text;
+    in property <int> match-count;
+    in property <bool> has-text: true;
 
     callback close();
+    callback next-match();
+    callback previous-match();
+    callback retry();
     callback copy-text(string);
     callback join-toggled(bool);
     callback search(string);
@@ -142,6 +150,14 @@ export component OcrSheet inherits Rectangle {
                     clicked => { root.open-models-dir(); }
                 }
             }
+            if root.phase == 3: HorizontalLayout {
+                alignment: center;
+                PillButton {
+                    icon: @image-url("icons/rotate-cw.svg");
+                    text: "Try Again";
+                    clicked => { root.retry(); }
+                }
+            }
         }
 
         if root.phase == 1: VerticalLayout {
@@ -153,6 +169,35 @@ export component OcrSheet inherits Rectangle {
                     placeholder-text: "Search in text";
                     accessible-label: "Search recognized text";
                     edited(t) => { root.search(t); }
+                    accepted => { root.next-match(); }
+                }
+                if root.match-text != "": HorizontalLayout {
+                    spacing: 0px;
+                    Text {
+                        text: root.match-text;
+                        font-size: Theme.font-small + 1px;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                        accessible-live-region: polite;
+                    }
+                    ToolButton {
+                        y: (parent.height - self.height) / 2;
+                        size: 24px;
+                        icon-size: 14px;
+                        icon: @image-url("icons/chevron-left.svg");
+                        tooltip: "Previous Match";
+                        enabled: root.match-count > 1;
+                        clicked => { root.previous-match(); }
+                    }
+                    ToolButton {
+                        y: (parent.height - self.height) / 2;
+                        size: 24px;
+                        icon-size: 14px;
+                        icon: @image-url("icons/chevron-right.svg");
+                        tooltip: "Next Match";
+                        enabled: root.match-count > 1;
+                        clicked => { root.next-match(); }
+                    }
                 }
                 HorizontalLayout {
                     spacing: 8px;
@@ -240,7 +285,7 @@ export component OcrSheet inherits Rectangle {
                 }
                 PillButton {
                     icon: @image-url("icons/droplets.svg");
-                    text: "Blur";
+                    text: root.sensitive-count > 0 ? "Blur " + root.sensitive-count + " Sensitive" : "Blur Sensitive";
                     enabled: root.sensitive-count > 0;
                     clicked => { root.redact(true); }
                 }
@@ -249,6 +294,7 @@ export component OcrSheet inherits Rectangle {
                     icon: @image-url("icons/copy.svg");
                     text: "Copy Text";
                     primary: true;
+                    enabled: root.has-text;
                     clicked => { root.copy-text(root.text); }
                 }
             }

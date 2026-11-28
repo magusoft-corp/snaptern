@@ -33,6 +33,8 @@ pub struct Ocr {
     pub sensitive: Vec<SensitiveMatch>,
     pub join_lines: bool,
     pub query: String,
+    /// Index of the search match the canvas is showing.
+    pub current: usize,
     /// Offset of the base image on the canvas when OCR ran (boxes are in image pixels).
     pub origin: Point,
 }
@@ -161,6 +163,45 @@ impl Ocr {
             .collect()
     }
 
+    /// Sets the search query and goes back to the first match.
+    pub fn set_query(&mut self, q: &str) {
+        self.query = q.to_string();
+        self.current = 0;
+    }
+
+    /// Canvas rect of the current search match.
+    pub fn current_match(&self) -> Option<Rect> {
+        let m = self.matches();
+        m.get(self.current.min(m.len().saturating_sub(1))).copied()
+    }
+
+    /// Moves to the next (`delta` > 0) or previous match, wrapping around.
+    pub fn step_match(&mut self, delta: i32) -> Option<Rect> {
+        let n = self.matches().len();
+        if n == 0 {
+            return None;
+        }
+        self.current = (self.current as i64 + delta as i64).rem_euclid(n as i64) as usize;
+        self.current_match()
+    }
+
+    /// "2 of 5 matches", "No matches", or empty without a query.
+    pub fn match_text(&self) -> String {
+        if self.query.trim().is_empty() {
+            return String::new();
+        }
+        match self.matches().len() {
+            0 => "No matches".into(),
+            1 => "1 match".into(),
+            n => format!("{} of {n} matches", self.current.min(n - 1) + 1),
+        }
+    }
+
+    /// Whether there is any text to copy.
+    pub fn has_text(&self) -> bool {
+        self.lines.iter().any(|l| !l.text.trim().is_empty())
+    }
+
     pub fn sensitive_rects(&self) -> Vec<Rect> {
         self.sensitive
             .iter()
@@ -206,5 +247,31 @@ mod tests {
             sensitive: vec![],
         });
         assert_eq!(ocr.phase, Phase::ModelsMissing);
+    }
+
+    #[test]
+    fn match_navigation_wraps() {
+        let mut ocr = Ocr::default();
+        ocr.start(Point::default(), false);
+        ocr.finish(OcrResult {
+            lines: Ok(vec![
+                line("a cat", 0.0),
+                line("dog", 20.0),
+                line("cats", 40.0),
+            ]),
+            qr: vec![],
+            sensitive: vec![],
+        });
+        assert_eq!(ocr.match_text(), "");
+        ocr.set_query("cat");
+        assert_eq!(ocr.match_text(), "1 of 2 matches");
+        assert_eq!(ocr.step_match(1).unwrap().y, 40.0);
+        assert_eq!(ocr.match_text(), "2 of 2 matches");
+        assert_eq!(ocr.step_match(1).unwrap().y, 0.0);
+        assert_eq!(ocr.step_match(-1).unwrap().y, 40.0);
+        ocr.set_query("zebra");
+        assert_eq!(ocr.match_text(), "No matches");
+        assert!(ocr.current_match().is_none());
+        assert!(ocr.has_text());
     }
 }

@@ -31,38 +31,42 @@ pub struct TipInfo {
     pub preview: Option<Preview>,
 }
 
+/// Names one key the platform way: `"shift"` is `⇧` on macOS and `Shift` elsewhere,
+/// `"backspace"` is `⌫` / `Backspace`, `"return"` is `↩` / `Enter`. Other keys are
+/// upper-cased (`"z"` → `Z`).
+pub fn key(name: &str) -> String {
+    let mac = cfg!(target_os = "macos");
+    let named = match name {
+        "cmd" => Some(if mac { "⌘" } else { "Ctrl" }),
+        "shift" => Some(if mac { "⇧" } else { "Shift" }),
+        "alt" => Some(if mac { "⌥" } else { "Alt" }),
+        "backspace" => Some(if mac { "⌫" } else { "Backspace" }),
+        "delete" => Some(if mac { "⌦" } else { "Delete" }),
+        "return" => Some(if mac { "↩" } else { "Enter" }),
+        "escape" => Some(if mac { "⎋" } else { "Esc" }),
+        "left" => Some("←"),
+        "right" => Some("→"),
+        _ => None,
+    };
+    named.map_or_else(|| name.to_uppercase(), str::to_string)
+}
+
 /// Formats a shortcut like `"cmd+shift+z"` the platform way (`⇧⌘Z` or `Ctrl+Shift+Z`).
+/// This is the one place that turns shortcuts into text for tooltips and hints.
 pub fn shortcut(spec: &str) -> String {
     let parts: Vec<&str> = spec.split('+').collect();
-    let (mods, key) = parts.split_at(parts.len().saturating_sub(1));
-    let key = key.first().copied().unwrap_or("").to_uppercase();
+    let (mods, last) = parts.split_at(parts.len().saturating_sub(1));
+    let last = key(last.first().copied().unwrap_or(""));
     let has = |m: &str| mods.contains(&m);
-    if cfg!(target_os = "macos") {
-        let mut s = String::new();
-        if has("alt") {
-            s.push('⌥');
-        }
-        if has("shift") {
-            s.push('⇧');
-        }
-        if has("cmd") {
-            s.push('⌘');
-        }
-        s + &key
+    // macOS order is ⌥⇧⌘ glued together; elsewhere Ctrl+Shift+Alt joined with "+".
+    let order: &[&str] = if cfg!(target_os = "macos") {
+        &["alt", "shift", "cmd"]
     } else {
-        let mut s = Vec::new();
-        if has("cmd") {
-            s.push("Ctrl");
-        }
-        if has("shift") {
-            s.push("Shift");
-        }
-        if has("alt") {
-            s.push("Alt");
-        }
-        s.push(&key);
-        s.join("+")
-    }
+        &["cmd", "shift", "alt"]
+    };
+    let mut out: Vec<String> = order.iter().filter(|m| has(m)).map(|m| key(m)).collect();
+    out.push(last);
+    out.join(if cfg!(target_os = "macos") { "" } else { "+" })
 }
 
 fn tool_description(tool: Tool) -> &'static str {
@@ -142,25 +146,25 @@ pub fn info(key: &str) -> Option<TipInfo> {
         "save" => (
             "Save",
             "cmd+s",
-            "Save the image as a file in your screenshots folder.",
+            "Save over the open file. A new capture is saved once to your screenshots folder, then updated there.",
             None,
         ),
         "more" => (
             "More",
             "",
-            "Save a project, export in another format, insert an image, rotate or remove the background.",
+            "Save a project, export a copy in another format, insert an image, rotate or remove the background.",
             None,
         ),
         "toggle-inspector" => (
             "Inspector",
             "cmd+alt+i",
-            "Show or hide the panel with colors, line styles and backdrop settings.",
+            "Show or hide the panel with colors, line styles, crop and backdrop settings.",
             None,
         ),
         "zoom-in" => (
             "Zoom In",
             "cmd+=",
-            "Look closer. Pinch or Ctrl-scroll also zooms.",
+            "Look closer. Pinching or scrolling with the shortcut key held also zooms.",
             None,
         ),
         "zoom-out" => ("Zoom Out", "cmd+-", "See more of the image.", None),
@@ -172,22 +176,22 @@ pub fn info(key: &str) -> Option<TipInfo> {
         ),
         "prev-image" => (
             "Previous Image",
-            "←",
+            "left",
             "Show the previous image in this folder.",
             None,
         ),
         "next-image" => (
             "Next Image",
-            "→",
+            "right",
             "Show the next image in this folder.",
             None,
         ),
         _ => return None,
     };
-    let shortcut = match keys {
-        "" => String::new(),
-        k if k.contains('+') => shortcut(k),
-        k => k.to_string(),
+    let shortcut = if keys.is_empty() {
+        String::new()
+    } else {
+        shortcut(keys)
     };
     Some(TipInfo {
         title,
@@ -611,8 +615,34 @@ mod tests {
         let s = shortcut("cmd+shift+z");
         if cfg!(target_os = "macos") {
             assert_eq!(s, "⇧⌘Z");
+            assert_eq!(shortcut("cmd+return"), "⌘↩");
+            assert_eq!(shortcut("cmd+alt+i"), "⌥⌘I");
         } else {
             assert_eq!(s, "Ctrl+Shift+Z");
+            assert_eq!(shortcut("cmd+return"), "Ctrl+Enter");
+            assert_eq!(shortcut("cmd+alt+i"), "Ctrl+Alt+I");
+            assert_eq!(key("backspace"), "Backspace");
+            assert_eq!(key("shift"), "Shift");
+        }
+        assert_eq!(shortcut("left"), "←");
+        assert_eq!(shortcut("v"), "V");
+    }
+
+    #[test]
+    fn tooltips_carry_no_foreign_key_glyphs() {
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        for key in [
+            "undo",
+            "redo",
+            "zoom-in",
+            "zoom-out",
+            "zoom-fit",
+            "toggle-inspector",
+        ] {
+            let tip = info(key).unwrap();
+            assert!(tip.shortcut.starts_with("Ctrl+"), "{key}: {}", tip.shortcut);
         }
     }
 

@@ -33,6 +33,9 @@ export struct EdStyle {
     show-hand-drawn: bool,
     show-shadow: bool,
     show-text: bool,
+    // "Width", or "Size" for numbered steps; the stroke preview only fits strokes.
+    width-label: string,
+    width-preview: bool,
     amount-label: string,
     amount: float,
     amount-min: float,
@@ -50,6 +53,19 @@ export struct EdStyle {
     font-size: float,
     bold: bool,
     text-bg: bool,
+    // 0 = left, 1 = center, 2 = right
+    align: int,
+}
+
+// Crop inspector state while the Crop tool is active.
+export struct EdCrop {
+    active: bool,
+    // 0 = free, 1 = original, 2 = 1:1, 3 = 16:9, 4 = 4:3
+    aspect: int,
+    width: string,
+    height: string,
+    // "px" or "pt"
+    unit: string,
 }
 
 export struct EdBackdrop {
@@ -65,6 +81,8 @@ export struct EdBackdropPreset {
     a: color,
     b: color,
     angle: float,
+    // Spoken name ("Sunset gradient").
+    name: string,
 }
 
 export struct EdBackdropView {
@@ -78,6 +96,8 @@ export struct EdBackdropView {
 }
 
 export struct EdColorInfo {
+    // How to use the picker, with platform key names.
+    hint: string,
     has-pick: bool,
     color: color,
     hex: string,
@@ -181,6 +201,7 @@ export component SliderRow inherits InspectorRow {
     callback changed(float);
     Slider {
         horizontal-stretch: 1;
+        accessible-label: root.label;
         minimum: root.minimum;
         maximum: root.maximum;
         value: root.value;
@@ -211,6 +232,7 @@ export component ToggleRow inherits HorizontalLayout {
         vertical-alignment: center;
     }
     sw := Switch {
+        accessible-label: root.label;
         checked: root.checked;
         toggled => { root.toggled(self.checked); }
     }
@@ -405,6 +427,8 @@ export component ToolbarPill inherits Rectangle {
     in property <image> icon;
     in property <string> text;
     in property <bool> primary: false;
+    // Icon only (narrow windows); the label stays the accessible name.
+    in property <bool> compact: false;
     out property <bool> hovered: touch.has-hover && armed;
     callback clicked();
     callback hover-changed(bool);
@@ -426,8 +450,8 @@ export component ToolbarPill inherits Rectangle {
     accessible-action-default => { self.clicked(); }
 
     layout := HorizontalLayout {
-        padding-left: 11px;
-        padding-right: 11px;
+        padding-left: root.compact ? 7px : 11px;
+        padding-right: root.compact ? 7px : 11px;
         spacing: 6px;
         alignment: center;
         VerticalLayout {
@@ -439,7 +463,7 @@ export component ToolbarPill inherits Rectangle {
                 colorize: primary ? Theme.on-accent : Theme.text;
             }
         }
-        Text {
+        if !root.compact: Text {
             text: root.text;
             vertical-alignment: center;
             font-size: Theme.font-body;
@@ -495,5 +519,51 @@ export component ViewerChevron inherits Rectangle {
         enabled: root.shown;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+// Toolbar toggle (Inspector, overflow menu): a pressed state shows as a subtle grey
+// fill like macOS toolbar items, unlike the accent fill of the selected tool.
+export component ToolbarToggle inherits Rectangle {
+    in property <image> icon;
+    in property <string> tooltip;
+    in property <bool> checked: false;
+    // Accent-colored icon, for an overflow menu holding the active tool.
+    in property <bool> highlight: false;
+    out property <bool> hovered: touch.has-hover && armed;
+    callback clicked();
+    callback hover-changed(bool);
+    property <bool> armed: true;
+    changed hovered => { self.hover-changed(self.hovered); }
+
+    width: 30px;
+    height: 30px;
+    border-radius: Theme.radius-small + 1px;
+    background: touch.pressed || checked ? Theme.control-pressed : touch.has-hover ? Theme.control-hover : transparent;
+    accessible-role: button;
+    accessible-label: tooltip;
+    accessible-checked: checked;
+    accessible-action-default => { self.clicked(); }
+
+    Image {
+        source: icon;
+        width: 17px;
+        height: 17px;
+        colorize: root.highlight ? Theme.accent : Theme.text;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        changed pressed => {
+            if self.pressed {
+                root.armed = false;
+            }
+        }
+        changed has-hover => {
+            if !self.has-hover {
+                root.armed = true;
+            }
+        }
     }
 }

@@ -29,6 +29,9 @@ pub struct View {
     pub manual: bool,
     /// Extra room around the frame (backdrop padding, canvas units) kept visible when fitting.
     pub padding: f32,
+    /// Image pixels per point (2 for a Retina capture). "100%" shows one point per
+    /// logical pixel, like Preview, so an @2x capture opens at its on-screen size.
+    pub pixel_scale: f32,
 }
 
 /// What to render for the current view and where to put it on screen.
@@ -50,6 +53,7 @@ impl Default for View {
             rotation: Rotation::None,
             manual: false,
             padding: 0.0,
+            pixel_scale: 1.0,
         }
     }
 }
@@ -123,7 +127,27 @@ impl View {
         let (w, h) = (w + 2.0 * self.padding, h + 2.0 * self.padding);
         let aw = (self.area.0 - 2.0 * FIT_MARGIN).max(40.0);
         let ah = (self.area.1 - 2.0 * FIT_MARGIN).max(40.0);
-        (aw / w.max(1.0)).min(ah / h.max(1.0)).min(1.0)
+        (aw / w.max(1.0)).min(ah / h.max(1.0)).min(self.unit_zoom())
+    }
+
+    /// Zoom shown as "100%": one image point per logical pixel.
+    pub fn unit_zoom(&self) -> f32 {
+        1.0 / self.pixel_scale.max(0.01)
+    }
+
+    /// Zoom as the percentage shown in the status bar (relative to points).
+    pub fn percent(&self) -> f32 {
+        self.zoom * self.pixel_scale * 100.0
+    }
+
+    pub fn set_pixel_scale(&mut self, scale: f32) {
+        let scale = if scale > 0.0 { scale } else { 1.0 };
+        if scale != self.pixel_scale {
+            self.pixel_scale = scale;
+            if !self.manual {
+                self.fit();
+            }
+        }
     }
 
     /// Fits the frame into the area (never upscales past 100%) and centers it.
@@ -135,7 +159,7 @@ impl View {
 
     /// 100% zoom, centered.
     pub fn actual_size(&mut self) {
-        self.zoom = 1.0;
+        self.zoom = self.unit_zoom();
         self.manual = true;
         self.center();
     }
@@ -164,7 +188,7 @@ impl View {
         const STEPS: [f32; 15] = [
             0.05, 0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 8.0, 16.0,
         ];
-        let z = self.zoom;
+        let z = self.zoom * self.pixel_scale;
         let next = if zoom_in {
             STEPS
                 .iter()
@@ -179,7 +203,11 @@ impl View {
                 .find(|s| *s < z / 1.01)
                 .unwrap_or(MIN_ZOOM)
         };
-        self.zoom_at(next, self.area.0 / 2.0, self.area.1 / 2.0);
+        self.zoom_at(
+            next / self.pixel_scale,
+            self.area.0 / 2.0,
+            self.area.1 / 2.0,
+        );
     }
 
     pub fn pan(&mut self, dx: f32, dy: f32) {
@@ -277,6 +305,14 @@ impl View {
         })
     }
 
+    /// Pans so canvas point `p` lands on screen point (`sx`, `sy`).
+    pub fn center_on(&mut self, p: Point, sx: f32, sy: f32) {
+        let d = self.canvas_to_display(p);
+        self.offset = Point::new(sx - d.x * self.zoom, sy - d.y * self.zoom);
+        self.manual = true;
+        self.clamp_pan();
+    }
+
     /// Converts a screen distance into canvas pixels.
     pub fn canvas_len(&self, screen_px: f32) -> f32 {
         screen_px / self.zoom
@@ -364,5 +400,32 @@ mod tests {
         let rotated = view(Rotation::Cw90).render_plan(1.0).unwrap();
         assert_eq!(rotated.viewport.width, 400);
         assert_eq!(rotated.viewport.height, 200);
+    }
+
+    #[test]
+    fn retina_captures_open_at_point_size() {
+        let mut v = View {
+            area: (1000.0, 800.0),
+            frame: Rect::new(0.0, 0.0, 800.0, 400.0),
+            ..View::default()
+        };
+        v.set_pixel_scale(2.0);
+        assert_eq!(v.zoom, 0.5);
+        assert_eq!(v.percent(), 100.0);
+        v.zoom_step(true);
+        assert_eq!(v.percent(), 125.0);
+        v.actual_size();
+        assert_eq!(v.zoom, 0.5);
+        v.zoom_step(false);
+        assert_eq!(v.percent(), 75.0);
+    }
+
+    #[test]
+    fn center_on_moves_a_point_to_the_target() {
+        let mut v = view(Rotation::None);
+        v.zoom_at(2.0, 0.0, 0.0);
+        v.center_on(Point::new(100.0, 100.0), 300.0, 200.0);
+        let s = v.screen_point(Point::new(100.0, 100.0));
+        assert!((s.x - 300.0).abs() < 1e-3 && (s.y - 200.0).abs() < 1e-3);
     }
 }
