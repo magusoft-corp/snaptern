@@ -85,6 +85,12 @@ pub struct VideoProject {
     /// Webcam picture-in-picture from `<stem>.camera.mp4` (see [`camera_path`]).
     #[serde(default)]
     pub camera: CameraOverlay,
+    /// Keyboard shortcuts shown on screen, from `<stem>.keys.json`.
+    #[serde(default)]
+    pub keystrokes: KeystrokeStyle,
+    /// The shortcuts recorded with the video (reloaded with it, not saved in the project).
+    #[serde(skip)]
+    pub keys: Vec<crate::keys::KeyStroke>,
     /// Mouse clicks recorded with the video, from its cursor track (reloaded with the video,
     /// not saved in the project). Drawn when `cursor.click_effect` is not `None`.
     #[serde(skip)]
@@ -284,6 +290,44 @@ impl Default for CameraOverlay {
     }
 }
 
+/// On-screen display of the keyboard shortcuts pressed while recording.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeystrokeStyle {
+    pub enabled: bool,
+    /// Size multiplier of the key labels (0.5..=2).
+    pub size: f32,
+    /// Seconds each shortcut stays on screen.
+    pub duration: f64,
+}
+
+impl Default for KeystrokeStyle {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            size: 1.0,
+            duration: 1.2,
+        }
+    }
+}
+
+impl KeystrokeStyle {
+    /// The shortcut to show at source time `t`, with its age in seconds.
+    pub fn visible_at<'a>(
+        &self,
+        keys: &'a [crate::keys::KeyStroke],
+        t: f64,
+    ) -> Option<(&'a crate::keys::KeyStroke, f64)> {
+        if !self.enabled {
+            return None;
+        }
+        keys.iter()
+            .rev()
+            .find(|k| k.t <= t && t < k.t + self.duration)
+            .map(|k| (k, t - k.t))
+    }
+}
+
 /// `<stem>.camera.mp4` next to the source: the webcam recorded with it.
 pub fn camera_path(source: &Path) -> PathBuf {
     source.with_extension("camera.mp4")
@@ -313,6 +357,8 @@ impl VideoProject {
             motion: MotionStyle::default(),
             speeds: Vec::new(),
             camera: CameraOverlay::default(),
+            keystrokes: KeystrokeStyle::default(),
+            keys: Vec::new(),
             clicks: Vec::new(),
         }
     }
@@ -429,6 +475,7 @@ impl VideoProject {
             || self.cursor.mode != CursorMode::Recorded
             || self.speeds.iter().any(|s| s.rate != 1.0)
             || self.camera.enabled
+            || (self.keystrokes.enabled && !self.keys.is_empty())
     }
 
     /// True when click effects will be drawn.

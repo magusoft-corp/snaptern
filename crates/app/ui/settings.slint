@@ -463,6 +463,8 @@ export component SettingsWindow inherits Window {
     in-out property <bool> record-show-clicks;
     in-out property <bool> record-camera;
     in property <bool> camera-supported;
+    in-out property <bool> record-keystrokes;
+    in property <bool> keystrokes-supported;
     // 0 Editable, 1 In video, 2 Hidden (`record_cursor`).
     in-out property <int> record-cursor-index;
     // Clicks are tracked everywhere but on Wayland.
@@ -983,6 +985,15 @@ export component SettingsWindow inherits Window {
                             detail: "Records your webcam too. The editor shows it as a bubble you can move, resize or hide.";
                             checked <=> root.record-camera;
                             toggled(on) => { root.set-bool("record-camera", on); }
+                        }
+
+                        if root.keystrokes-supported: RowSeparator { }
+
+                        if root.keystrokes-supported: SwitchRow {
+                            label: "Record keyboard shortcuts";
+                            detail: "Shows shortcuts like Ctrl+S on screen. Only key combinations and keys like Enter are kept, never what you type.";
+                            checked <=> root.record-keystrokes;
+                            toggled(on) => { root.set-bool("record-keystrokes", on); }
                         }
                     }
 

@@ -531,6 +531,7 @@ fn style_spec_resolves_into_the_project() {
         motion_blur: Some(0.8),
         speed: vec![[3.0, 4.0, 2.0]],
         camera: None,
+        keystrokes: None,
     };
     let mut p = project();
     let mut warnings = Vec::new();
@@ -736,4 +737,45 @@ fn camera_bubble_from_the_camera_video() {
         )
         .0;
     assert!(!(c[0] > 200 && c[1] < 60 && c[2] < 60), "no bubble: {c:?}");
+}
+
+/// Shortcuts recorded next to the video show as a label at the bottom while they're fresh.
+#[test]
+fn keystroke_labels_from_the_keys_file() {
+    let source = generate("withkeys.mp4", "640x360", 2);
+    snaptern_core::keys::KeyTrack {
+        version: 1,
+        strokes: vec![snaptern_core::keys::KeyStroke {
+            t: 0.5,
+            keys: "Ctrl+S".into(),
+        }],
+    }
+    .save(&snaptern_core::keys::keys_path(&source))
+    .unwrap();
+    let r = video_ops::edit(&EditParams {
+        end: Some(2.0),
+        output: out("withkeys-out.mp4"),
+        ..edit(&source)
+    })
+    .unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    let before = frame_at(&r.path, 0.2);
+    let during = frame_at(&r.path, 0.9);
+    let after = frame_at(&r.path, 1.9);
+    let (w, h) = (during.width(), during.height());
+    let strip = [w / 2 - 60, h - 70, 120, 50];
+    let base = generate("withkeys-plain.mp4", "640x360", 2);
+    let plain = frame_at(&base, 0.9);
+    assert!(
+        diff(&during, &plain, strip) > 20.0,
+        "label drawn while fresh"
+    );
+    assert!(
+        diff(&before, &frame_at(&base, 0.2), strip) < 8.0,
+        "nothing before"
+    );
+    assert!(
+        diff(&after, &frame_at(&base, 1.9), strip) < 8.0,
+        "gone afterwards"
+    );
 }

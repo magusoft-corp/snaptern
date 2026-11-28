@@ -3913,6 +3913,10 @@
         "input": {
           "type": "string"
         },
+        "keystrokes": {
+          "description": "Show the keyboard shortcuts recorded in `<video>.keys.json` (default true when that\nfile exists).",
+          "type": "boolean"
+        },
         "motion_blur": {
           "description": "Motion blur of zooms, pans and the cursor, 0–1 (default 0.5).",
           "type": "number"
@@ -4205,6 +4209,10 @@
         },
         "input": {
           "type": "string"
+        },
+        "keystrokes": {
+          "description": "Show the keyboard shortcuts recorded in `<video>.keys.json` (default true when that\nfile exists).",
+          "type": "boolean"
         },
         "max_width": {
           "description": "Longest side in px (default: source size).",

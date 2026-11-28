@@ -27,6 +27,7 @@ use std::path::PathBuf;
 
 pub use record::camera::{CameraRecorder, camera_supported};
 pub use record::cursor::{CursorSample, CursorTrack, cursor_track_path};
+pub use record::keys::{KeyRecorder, keystrokes_supported};
 pub use record::{
     Recorder, cursor_tracking_supported, set_wayland_restore_token, system_audio_supported,
     warm_up, wayland_restore_token,

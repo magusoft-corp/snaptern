@@ -515,6 +515,15 @@ pub fn apply_style(
     project.zooms = zooms;
 
     apply_camera(project, style.camera.as_ref(), warnings)?;
+    project.keys =
+        snaptern_core::keys::KeyTrack::load(&snaptern_core::keys::keys_path(&project.source))
+            .map(|t| t.strokes)
+            .unwrap_or_default();
+    project.keystrokes.enabled = style.keystrokes.unwrap_or(!project.keys.is_empty());
+    if project.keystrokes.enabled && project.keys.is_empty() {
+        warnings.push("no keyboard shortcuts were recorded with this video".into());
+        project.keystrokes.enabled = false;
+    }
 
     match &style.cursor {
         Some(cursor) => apply_cursor(project, cursor, track, warnings)?,
@@ -664,6 +673,8 @@ struct StyledFrames {
     motion: snaptern_core::video::MotionStyle,
     dt: f64,
     camera_overlay: snaptern_core::video::CameraOverlay,
+    keystrokes: snaptern_core::video::KeystrokeStyle,
+    keys: Vec<snaptern_core::keys::KeyStroke>,
     camera_feed: Option<snaptern_media::CameraFeed>,
     output: (u32, u32),
 }
@@ -701,6 +712,8 @@ impl StyledFrames {
             motion: project.motion,
             dt: 1.0 / fps,
             camera_overlay: project.camera,
+            keystrokes: project.keystrokes,
+            keys: project.keys.clone(),
             camera_feed: project.camera.enabled.then(|| {
                 snaptern_media::CameraFeed::new(
                     &snaptern_core::video::camera_path(&project.source),
@@ -760,6 +773,16 @@ impl StyledFrames {
             && let Some(cam) = feed.frame_at(src_t - overlay.offset)
         {
             snaptern_render::draw_camera(out, self.output.0, self.output.1, cam, &overlay);
+        }
+        if let Some((key, age)) = self.keystrokes.visible_at(&self.keys, src_t) {
+            snaptern_render::draw_keystroke(
+                out,
+                self.output.0,
+                self.output.1,
+                &key.keys,
+                age,
+                &self.keystrokes,
+            );
         }
     }
 }

@@ -19,6 +19,7 @@ pub mod cursor;
 pub mod document;
 pub mod geom;
 pub mod history;
+pub mod keys;
 pub mod motion;
 pub mod project;
 pub mod settings;

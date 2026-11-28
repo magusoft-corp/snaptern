@@ -7,6 +7,7 @@
 mod args;
 pub(crate) mod camera;
 pub(crate) mod cursor;
+pub(crate) mod keys;
 // Parsers for every platform are kept (and unit-tested) everywhere; each OS uses one.
 #[allow(dead_code)]
 mod devices;

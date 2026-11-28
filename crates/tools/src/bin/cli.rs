@@ -394,6 +394,9 @@ struct VideoStyleArgs {
     /// Webcam corner: top-left, top-right, bottom-left or bottom-right.
     #[arg(long)]
     camera_corner: Option<String>,
+    /// Leave out the keyboard shortcuts (shown when <video>.keys.json exists).
+    #[arg(long)]
+    no_keystrokes: bool,
 }
 
 impl VideoStyleArgs {
@@ -430,6 +433,7 @@ impl VideoStyleArgs {
                 corner: self.camera_corner.clone(),
                 mirror: None,
             }),
+            keystrokes: self.no_keystrokes.then_some(false),
         }
     }
 }

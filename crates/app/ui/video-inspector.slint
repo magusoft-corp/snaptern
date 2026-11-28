@@ -48,6 +48,9 @@ export struct VideoCameraModel {
     // 0 top left, 1 top right, 2 bottom left, 3 bottom right.
     corner: int,
     mirror: bool,
+    // Keyboard shortcuts were recorded with this video.
+    has-keys: bool,
+    keystrokes: bool,
 }
 
 // Segmented control that follows `value` from Rust even after a click (a refused choice
@@ -348,6 +351,12 @@ export component VideoInspector inherits Rectangle {
                         label: "Mirror";
                         checked: root.camera.mirror;
                         toggled(on) => { root.camera-edit("mirror", on ? 1 : 0); }
+                    }
+
+                    if root.camera.has-keys: ToggleRow {
+                        label: "Show keyboard shortcuts";
+                        checked: root.camera.keystrokes;
+                        toggled(on) => { root.camera-edit("keystrokes", on ? 1 : 0); }
                     }
                 }
             }

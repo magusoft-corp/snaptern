@@ -17,6 +17,8 @@ struct Active {
     recorder: Recorder,
     /// The webcam, when "Record camera" is on.
     camera: Option<snaptern_capture::CameraRecorder>,
+    /// Keyboard shortcuts, when "Record keyboard shortcuts" is on.
+    keys: Option<snaptern_capture::KeyRecorder>,
     hud: RecordingHud,
     timer: slint::Timer,
 }
@@ -79,6 +81,11 @@ pub fn start(app: &Rc<App>, target: RecordTarget) {
             },
         )
         .flatten();
+    let keys = if settings.record_keystrokes {
+        snaptern_capture::KeyRecorder::start(&screen_output)
+    } else {
+        None
+    };
     // E.g. a Wayland compositor without cursor metadata (the cursor goes into the video).
     if let Some(w) = recorder.warnings().first() {
         crate::toast::show(&format!("Recording: {w}"));
@@ -131,6 +138,7 @@ pub fn start(app: &Rc<App>, target: RecordTarget) {
         *a.borrow_mut() = Some(Active {
             recorder,
             camera,
+            keys,
             hud,
             timer,
         })
@@ -285,10 +293,16 @@ fn toggle_pause() {
                 if let Some(c) = a.camera.as_mut() {
                     c.resume();
                 }
+                if let Some(k) = a.keys.as_ref() {
+                    k.resume();
+                }
             } else {
                 a.recorder.pause();
                 if let Some(c) = a.camera.as_mut() {
                     c.pause();
+                }
+                if let Some(k) = a.keys.as_ref() {
+                    k.pause();
                 }
             }
             a.hud.set_paused(a.recorder.is_paused());
@@ -307,6 +321,11 @@ fn take() -> Option<Recorder> {
         && let Err(e) = camera.stop()
     {
         log::warn!("camera: {e}");
+    }
+    if let Some(keys) = active.keys
+        && let Err(e) = keys.stop()
+    {
+        log::warn!("keyboard shortcuts: {e}");
     }
     Some(active.recorder)
 }
@@ -330,6 +349,7 @@ pub fn discard() {
         Ok(path) => {
             let _ = std::fs::remove_file(&path);
             let _ = std::fs::remove_file(snaptern_core::video::camera_path(&path));
+            let _ = std::fs::remove_file(snaptern_core::keys::keys_path(&path));
             crate::toast::show_info("Recording discarded");
         }
         Err(e) => log::warn!("discarding recording: {e}"),

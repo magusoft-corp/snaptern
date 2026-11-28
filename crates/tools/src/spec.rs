@@ -344,6 +344,10 @@ pub struct VideoStyleSpec {
     /// default when that file exists; `{"enabled": false}` hides it.
     #[serde(default)]
     pub camera: Option<CameraSpec>,
+    /// Show the keyboard shortcuts recorded in `<video>.keys.json` (default true when that
+    /// file exists).
+    #[serde(default)]
+    pub keystrokes: Option<bool>,
 }
 
 /// Webcam picture-in-picture.

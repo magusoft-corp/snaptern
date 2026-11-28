@@ -373,6 +373,8 @@ pub fn camera_model(project: &VideoProject) -> VideoCameraModel {
             Corner::BottomRight => 3,
         },
         mirror: c.mirror,
+        has_keys: !project.keys.is_empty(),
+        keystrokes: project.keystrokes.enabled,
     }
 }
 
@@ -835,6 +837,10 @@ impl Styler {
             let (w, h) = image.dimensions();
             snaptern_render::draw_camera(&mut image, w, h, frame, &overlay);
         }
+        if let Some((key, age)) = project.keystrokes.visible_at(&project.keys, position) {
+            let (w, h) = image.dimensions();
+            snaptern_render::draw_keystroke(&mut image, w, h, &key.keys, age, &project.keystrokes);
+        }
         let view = ViewMap {
             content,
             visible: ViewMap::IDENTITY.visible,
@@ -892,6 +898,16 @@ pub fn export_styled(
             && let Some(cam) = feed.frame_at(source_t - project.camera.offset)
         {
             snaptern_render::draw_camera(out, canvas.0, canvas.1, cam, &project.camera);
+        }
+        if let Some((key, age)) = project.keystrokes.visible_at(&project.keys, source_t) {
+            snaptern_render::draw_keystroke(
+                out,
+                canvas.0,
+                canvas.1,
+                &key.keys,
+                age,
+                &project.keystrokes,
+            );
         }
         prev = Some((camera, cursor));
     };
@@ -1001,8 +1017,9 @@ impl Editor {
                 sty.saved = Some(st.project.clone());
             }
             None => {
-                // A webcam recorded with the screen shows from the start.
+                // A webcam or shortcuts recorded with the screen show from the start.
                 st.project.camera.enabled = snaptern_core::video::camera_path(&source).is_file();
+                st.project.keystrokes.enabled = !st.project.keys.is_empty();
                 if let Some(preset) = self.app.settings.borrow().video_style.clone() {
                     st.project.backdrop = preset.backdrop;
                     st.project.cursor = preset.cursor;
@@ -1367,6 +1384,12 @@ impl Editor {
     fn camera_edit(&self, key: &str, value: f32) {
         let key_name = format!("camera-{key}");
         self.style_edit(&key_name, |st| {
+            if key == "keystrokes" {
+                let on = value > 0.5;
+                let changed = st.project.keystrokes.enabled != on;
+                st.project.keystrokes.enabled = on;
+                return changed;
+            }
             apply_camera_edit(&mut st.project.camera, key, value)
         });
         self.sync_style();

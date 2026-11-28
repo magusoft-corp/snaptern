@@ -1,0 +1,136 @@
+//! Keyboard shortcut label drawn at the bottom centre of a composed video frame.
+
+use snaptern_core::video::KeystrokeStyle;
+use snaptern_core::{Annotation, Color, Point, Shape, Style, TextAlign};
+
+/// Seconds a label fades in and out.
+const FADE_IN: f64 = 0.08;
+const FADE_OUT: f64 = 0.25;
+
+/// "Ctrl+Shift+K" → "Ctrl + Shift + K" (macOS: "⌃ ⇧ K" style symbols for modifiers).
+pub fn display_label(keys: &str) -> String {
+    let parts: Vec<&str> = keys.split('+').collect();
+    if cfg!(target_os = "macos") {
+        parts
+            .iter()
+            .map(|p| match *p {
+                "Ctrl" => "⌃",
+                "Alt" => "⌥",
+                "Shift" => "⇧",
+                "Cmd" | "Super" => "⌘",
+                other => other,
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        parts.join(" + ")
+    }
+}
+
+/// Draws `keys` shown for `age` seconds onto `out` (`width × height` straight-alpha RGBA).
+pub fn draw_keystroke(
+    out: &mut [u8],
+    width: u32,
+    height: u32,
+    keys: &str,
+    age: f64,
+    style: &KeystrokeStyle,
+) {
+    if width == 0 || height == 0 || age < 0.0 || age >= style.duration {
+        return;
+    }
+    let fade = (age / FADE_IN)
+        .min((style.duration - age) / FADE_OUT)
+        .clamp(0.0, 1.0) as f32;
+    let short = width.min(height) as f32;
+    let font = (short * 0.05 * style.size.clamp(0.5, 2.0)).max(10.0);
+    let label = display_label(keys);
+    let pad = (font * 0.9).ceil();
+    // Render on a roomy canvas, then place the pill by its drawn bounds.
+    let text_w = label.chars().count() as f32 * font * 0.75;
+    let (cw, ch) = (
+        (text_w + pad * 4.0).ceil() as u32,
+        (font * 2.0 + pad * 2.0).ceil() as u32,
+    );
+    let text = Annotation::new(
+        1,
+        Shape::Text {
+            origin: Point::new(pad, pad),
+            text: label,
+            font_size: font,
+            bold: true,
+            align: TextAlign::Left,
+            background: Some(Color::rgba(20, 20, 24, 215)),
+        },
+        Style {
+            stroke: Color::WHITE,
+            shadow: false,
+            ..Style::default()
+        },
+    );
+    let pill = crate::render_overlay(&[text], cw, ch, None);
+    let (mut bx0, mut by0, mut bx1, mut by1) = (cw, ch, 0, 0);
+    for (x, y, p) in pill.enumerate_pixels() {
+        if p.0[3] > 0 {
+            bx0 = bx0.min(x);
+            by0 = by0.min(y);
+            bx1 = bx1.max(x + 1);
+            by1 = by1.max(y + 1);
+        }
+    }
+    if bx1 <= bx0 || by1 <= by0 {
+        return;
+    }
+    let (pw, ph) = ((bx1 - bx0).min(width), (by1 - by0).min(height));
+    let x0 = (width - pw) / 2;
+    let y0 = height.saturating_sub(ph + (short * 0.06) as u32);
+    for y in 0..ph {
+        for x in 0..pw {
+            let src = pill.get_pixel(bx0 + x, by0 + y).0;
+            let a = f32::from(src[3]) / 255.0 * fade;
+            if a <= 0.0 {
+                continue;
+            }
+            let i = (((y0 + y) * width + x0 + x) * 4) as usize;
+            for c in 0..3 {
+                out[i + c] =
+                    (f32::from(out[i + c]) * (1.0 - a) + f32::from(src[c]) * a).round() as u8;
+            }
+            out[i + 3] =
+                (f32::from(out[i + 3]) + (255.0 - f32::from(out[i + 3])) * a).round() as u8;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn label_is_drawn_bottom_centre_and_fades() {
+        let (w, h) = (640u32, 360u32);
+        let style = KeystrokeStyle {
+            enabled: true,
+            ..Default::default()
+        };
+        let blank = vec![255u8; (w * h * 4) as usize];
+        let mut out = blank.clone();
+        draw_keystroke(&mut out, w, h, "Ctrl+S", 0.5, &style);
+        let dark = |o: &[u8], x: u32, y: u32| o[((y * w + x) * 4) as usize] < 128;
+        assert!(
+            dark(&out, w / 2, h - 40) || dark(&out, w / 2 - 30, h - 40),
+            "pill near the bottom"
+        );
+        assert!(!dark(&out, w / 2, 20), "top untouched");
+        let mut gone = blank.clone();
+        draw_keystroke(&mut gone, w, h, "Ctrl+S", style.duration + 0.1, &style);
+        assert_eq!(gone, blank);
+    }
+
+    #[test]
+    fn labels_read_naturally() {
+        if !cfg!(target_os = "macos") {
+            assert_eq!(display_label("Ctrl+Shift+K"), "Ctrl + Shift + K");
+        }
+    }
+}

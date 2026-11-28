@@ -395,6 +395,10 @@ impl Editor {
                 st.project.cursor.click_effect = ClickEffect::Ripple;
             }
             st.project.clicks = clicks;
+            st.project.keys =
+                snaptern_core::keys::KeyTrack::load(&snaptern_core::keys::keys_path(&source))
+                    .map(|t| t.strokes)
+                    .unwrap_or_default();
             st.info = info.clone();
             st.loaded = true;
             st.saved = Some(st.project.clone());

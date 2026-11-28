@@ -42,6 +42,7 @@ mod compose;
 mod cursor;
 mod editor;
 mod effects;
+mod keystroke;
 mod pixels;
 mod text;
 mod vector;
@@ -56,6 +57,7 @@ pub use background::{
 pub use camera::{camera_rect, draw_camera};
 pub use compose::{ComposeSpec, Compositor, FrameState, apply_markups};
 pub use cursor::{CursorSprite, cursor_sprite};
+pub use keystroke::{display_label, draw_keystroke};
 
 use editor::EditorCache;
 use effects::Stage;

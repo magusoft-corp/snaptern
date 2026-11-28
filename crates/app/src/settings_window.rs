@@ -415,6 +415,8 @@ fn populate(app: &Rc<App>, ui: &SettingsUi, live: bool) {
     w.set_record_system_audio(s.record_system_audio && system_audio.is_ok());
     w.set_record_show_clicks(s.record_show_clicks);
     w.set_record_camera(s.record_camera);
+    w.set_record_keystrokes(s.record_keystrokes);
+    w.set_keystrokes_supported(snaptern_capture::keystrokes_supported());
     w.set_camera_supported(snaptern_capture::camera_supported());
     w.set_record_cursor_index(record_cursor_index(s.record_cursor));
     w.set_clicks_supported(snaptern_capture::cursor_tracking_supported());
@@ -460,6 +462,7 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
                     "record-system-audio" => s.record_system_audio = value,
                     "record-show-clicks" => s.record_show_clicks = value,
                     "record-camera" => s.record_camera = value,
+                    "record-keystrokes" => s.record_keystrokes = value,
                     "ocr-join-lines" => s.ocr_join_lines = value,
                     other => log::warn!("unknown setting {other}"),
                 }
