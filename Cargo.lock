@@ -5420,6 +5420,7 @@ dependencies = [
  "snaptern-render",
  "tempfile",
  "tray-icon",
+ "zbus 5.19.0",
 ]
 
 [[package]]

@@ -24,10 +24,12 @@ mod tray;
 // Capture UX helpers (capture-ux agent).
 mod countdown;
 mod ipc;
+mod notice;
 mod permission;
 mod scrolling;
 mod selection;
 mod toast;
+mod welcome;
 mod window_flags;
 
 // Headless rendering of every screen to PNG for docs (`--screenshots DIR`).

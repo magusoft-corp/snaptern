@@ -1,0 +1,237 @@
+// First-run welcome: asks for the screen-capture permission, offers launch at login and
+// shows the global shortcuts. Owner: lead.
+
+import { Theme, PillButton, Toggle, Separator } from "theme.slint";
+
+export struct WelcomeShortcut {
+    keys: string,
+    label: string,
+}
+
+component StepRow inherits Rectangle {
+    in property <image> icon;
+    in property <color> tint;
+    in property <string> title;
+    in property <string> detail;
+    min-height: 58px;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 8px;
+                background: tint;
+                Image {
+                    source: icon;
+                    width: 18px;
+                    height: 18px;
+                    colorize: #ffffff;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: title;
+                font-size: Theme.font-body;
+                font-weight: 600;
+                color: Theme.text;
+            }
+            Text {
+                text: detail;
+                font-size: Theme.font-small + 0.5px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+        }
+        @children
+    }
+}
+
+export component WelcomeWindow inherits Window {
+    title: "Welcome to Snaptern";
+    background: Theme.window-bg;
+    default-font-family: Theme.font-family;
+    preferred-width: 540px;
+    min-width: 500px;
+
+    // 0 = not asked yet, 1 = allowed, 2 = waiting / needs action in system settings, 3 = denied.
+    in property <int> screen-state;
+    in property <string> screen-detail;
+    in property <bool> needs-restart;
+    in-out property <bool> launch-at-login: true;
+    in property <[WelcomeShortcut]> shortcuts;
+    in property <string> shortcuts-detail;
+    callback request-screen();
+    callback open-settings();
+    callback done();
+
+    VerticalLayout {
+        padding: 28px;
+        padding-bottom: 20px;
+        spacing: 18px;
+
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            Rectangle {
+                width: 60px;
+                height: 60px;
+                border-radius: 15px;
+                background: @linear-gradient(160deg, #5e5ce6 0%, #0a84ff 100%);
+                drop-shadow-blur: 10px;
+                drop-shadow-color: #0a84ff55;
+                drop-shadow-offset-y: 3px;
+                Image {
+                    source: @image-url("icons/aperture.svg");
+                    width: 32px;
+                    height: 32px;
+                    colorize: #ffffff;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                Text {
+                    text: "Welcome to Snaptern";
+                    font-size: Theme.font-title;
+                    font-weight: 700;
+                    color: Theme.text;
+                }
+                Text {
+                    text: "Screenshots and recordings that stay on your computer. Let's get you set up.";
+                    font-size: Theme.font-body;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        Rectangle {
+            background: Theme.dark ? #ffffff0d : #ffffff;
+            border-radius: Theme.radius;
+            border-width: 0.5px;
+            border-color: Theme.separator;
+            VerticalLayout {
+                StepRow {
+                    icon: @image-url("icons/monitor.svg");
+                    tint: #ff9f0a;
+                    title: "Screen capture";
+                    detail: root.screen-detail;
+                    VerticalLayout {
+                        alignment: center;
+                        if root.screen-state == 1: HorizontalLayout {
+                            spacing: 5px;
+                            Rectangle {
+                                width: 16px;
+                                height: 16px;
+                                y: 1px;
+                                border-radius: 8px;
+                                background: Theme.green;
+                                Image {
+                                    source: @image-url("icons/check.svg");
+                                    width: 10px;
+                                    height: 10px;
+                                    colorize: #ffffff;
+                                }
+                            }
+                            Text {
+                                text: "Allowed";
+                                color: Theme.text-secondary;
+                                font-size: Theme.font-body;
+                                vertical-alignment: center;
+                            }
+                        }
+                        if root.screen-state == 0 || root.screen-state == 3: PillButton {
+                            primary: true;
+                            text: root.screen-state == 3 ? "Try Again" : "Allow…";
+                            clicked => { root.request-screen(); }
+                        }
+                        if root.screen-state == 2: PillButton {
+                            icon: @image-url("icons/external-link.svg");
+                            text: "Open Settings";
+                            clicked => { root.open-settings(); }
+                        }
+                    }
+                }
+                Separator { }
+                StepRow {
+                    icon: @image-url("icons/keyboard.svg");
+                    tint: #5e5ce6;
+                    title: "Keyboard shortcuts";
+                    detail: root.shortcuts-detail;
+                }
+                HorizontalLayout {
+                    padding-left: 56px;
+                    padding-right: 12px;
+                    padding-bottom: 12px;
+                    VerticalLayout {
+                        spacing: 6px;
+                        for s in root.shortcuts: HorizontalLayout {
+                            spacing: 10px;
+                            Rectangle {
+                                width: 108px;
+                                height: 22px;
+                                border-radius: 5px;
+                                background: Theme.dark ? #ffffff14 : #0000000d;
+                                border-width: 0.5px;
+                                border-color: Theme.border;
+                                Text {
+                                    text: s.keys;
+                                    font-size: Theme.font-small + 0.5px;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                }
+                            }
+                            Text {
+                                text: s.label;
+                                font-size: Theme.font-body;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+                Separator { }
+                StepRow {
+                    icon: @image-url("icons/power.svg");
+                    tint: #30d158;
+                    title: "Open at login";
+                    detail: "Start Snaptern quietly in the menu bar so the shortcuts always work.";
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle {
+                            label: "Open at login";
+                            checked <=> root.launch-at-login;
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            if root.needs-restart: Text {
+                text: "Reopen Snaptern after allowing screen capture.";
+                font-size: Theme.font-small + 0.5px;
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            PillButton {
+                primary: true;
+                text: "Get Started";
+                clicked => { root.done(); }
+            }
+        }
+    }
+}

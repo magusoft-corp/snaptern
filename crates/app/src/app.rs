@@ -64,6 +64,7 @@ impl App {
         crate::tray::install(self);
         // Warm up lazily-initialized subsystems once the first window is up.
         std::thread::spawn(snaptern_capture::warm_up);
+        std::thread::spawn(crate::notice::cleanup_cache);
         slint::Timer::single_shot(
             std::time::Duration::from_millis(400),
             snaptern_render::warm_up,
@@ -76,6 +77,7 @@ impl App {
     /// Executes a command from the CLI, tray, hotkey or a second instance.
     pub fn dispatch(self: &Rc<Self>, command: Command) {
         match command {
+            Command::Home if crate::welcome::needed(self) => crate::welcome::open(self),
             Command::Home => crate::home::open(self),
             Command::Capture(mode, delay) => crate::capture_flow::start(self, mode, delay),
             Command::Record => crate::capture_flow::start_recording(self),

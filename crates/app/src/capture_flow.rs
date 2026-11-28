@@ -147,6 +147,10 @@ pub fn after_capture(app: &Rc<App>, image: image::RgbaImage, scale_factor: f32) 
         None
     };
     match action {
+        AfterCapture::Notify => {
+            let copied = copy;
+            crate::notice::capture_taken(app, image, scale_factor, copied, saved)
+        }
         // Quick markup happens inside the overlay; captures that never showed the
         // overlay (screen, window, repeat) open the editor instead.
         AfterCapture::OpenEditor | AfterCapture::QuickMarkup => {
@@ -269,7 +273,12 @@ pub fn save_path(
             height,
         },
     );
-    unique_path(&settings.save_dir, &name, ext)
+    let dir = if kind == "Recording" {
+        &settings.video_dir
+    } else {
+        &settings.save_dir
+    };
+    unique_path(dir, &name, ext)
 }
 
 fn unique_path(dir: &Path, name: &str, ext: &str) -> PathBuf {
@@ -391,6 +400,7 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     crate::toast::shots(shot);
     crate::scrolling::shots(shot);
     crate::permission::shots(shot);
+    crate::notice::shots(shot);
     let _ = app;
 }
 

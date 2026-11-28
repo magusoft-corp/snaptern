@@ -97,6 +97,7 @@ pub fn render_all(dir: &Path) -> anyhow::Result<()> {
             None => eprintln!("could not render {name}"),
         }
     };
+    crate::welcome::shots(&app, &mut shot);
     crate::home::shots(&app, &mut shot);
     crate::overlay::shots(&app, &mut shot);
     crate::editor::shots(&app, &mut shot);

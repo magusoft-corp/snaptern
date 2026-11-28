@@ -247,3 +247,139 @@ export component ScrollingHud inherits Window {
         }
     }
 }
+
+// Floating "Screenshot copied — click to edit" card in the screen corner (like the macOS
+// screenshot thumbnail). Used where system notifications can't report clicks.
+export component CaptureNotice inherits Window {
+    title: "Snaptern";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    default-font-family: Theme.font-family;
+    in property <length> stage-width;
+    in property <length> stage-height;
+    width: stage-width > 0 ? stage-width : 412px;
+    height: stage-height > 0 ? stage-height : 112px;
+
+    in property <image> thumbnail;
+    in property <string> heading: "Screenshot copied";
+    in property <string> detail: "Click to edit and annotate";
+    in property <bool> can-save: true;
+    in property <bool> shown: true;
+    in property <image> backdrop;
+    out property <bool> hovered: card-touch.has-hover || close-touch.has-hover;
+    callback open();
+    callback save();
+    callback dismiss();
+
+    Image {
+        source: backdrop;
+        width: 100%;
+        height: 100%;
+        image-fit: cover;
+    }
+
+    card := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 380px;
+        height: 80px;
+        border-radius: 14px;
+        background: Theme.dark ? #2a2a2cf2 : #fbfbfdf2;
+        border-width: 0.5px;
+        border-color: Theme.dark ? #ffffff26 : #0000001f;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #00000047;
+        drop-shadow-offset-y: 6px;
+        opacity: shown ? 1 : 0;
+        animate opacity { duration: 200ms; }
+
+        card-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open(); }
+        }
+
+        HorizontalLayout {
+            padding: 10px;
+            spacing: 12px;
+            Rectangle {
+                width: 84px;
+                border-radius: 8px;
+                clip: true;
+                background: Theme.dark ? #ffffff14 : #0000000d;
+                Image {
+                    source: thumbnail;
+                    width: 100%;
+                    height: 100%;
+                    image-fit: contain;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 3px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Rectangle {
+                        width: 15px;
+                        height: 15px;
+                        y: 1px;
+                        border-radius: 7.5px;
+                        background: Theme.green;
+                        Image {
+                            source: @image-url("icons/check.svg");
+                            width: 10px;
+                            height: 10px;
+                            colorize: #ffffff;
+                        }
+                    }
+                    Text {
+                        text: heading;
+                        color: Theme.text;
+                        font-size: Theme.font-body;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                }
+                Text {
+                    text: detail;
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-small + 1px;
+                    overflow: elide;
+                }
+            }
+            if can-save: VerticalLayout {
+                alignment: center;
+                PillButton {
+                    text: "Save";
+                    icon: @image-url("icons/download.svg");
+                    clicked => { root.save(); }
+                }
+            }
+        }
+
+        // Close button on the top-left corner, shown on hover (macOS notification style).
+        Rectangle {
+            x: -7px;
+            y: -7px;
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: Theme.dark ? #4a4a4c : #ffffff;
+            border-width: 0.5px;
+            border-color: Theme.border;
+            drop-shadow-blur: 4px;
+            drop-shadow-color: #00000033;
+            opacity: root.hovered ? 1 : 0;
+            animate opacity { duration: 120ms; }
+            Image {
+                source: @image-url("icons/x.svg");
+                width: 11px;
+                height: 11px;
+                colorize: Theme.text-secondary;
+            }
+            close-touch := TouchArea {
+                clicked => { root.dismiss(); }
+            }
+        }
+    }
+}

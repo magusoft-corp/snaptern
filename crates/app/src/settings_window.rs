@@ -130,14 +130,16 @@ fn populate(app: &Rc<App>, ui: &SettingsUi, live: bool) {
     };
     w.set_launch_at_login(at_login);
     w.set_after_capture(match s.after_capture {
-        AfterCapture::OpenEditor => 0,
-        AfterCapture::QuickMarkup => 1,
-        AfterCapture::CopyOnly => 2,
-        AfterCapture::SaveOnly => 3,
+        AfterCapture::Notify => 0,
+        AfterCapture::OpenEditor => 1,
+        AfterCapture::QuickMarkup => 2,
+        AfterCapture::CopyOnly => 3,
+        AfterCapture::SaveOnly => 4,
     });
     w.set_auto_copy(s.auto_copy);
     w.set_auto_save(s.auto_save);
     w.set_save_dir(display_path(&s.save_dir).into());
+    w.set_video_dir(display_path(&s.video_dir).into());
     w.set_reveal_label(reveal_label().into());
     w.set_filename_template(s.filename_template.as_str().into());
     w.set_filename_preview(filename_preview(&s).into());
@@ -256,10 +258,11 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
                     }
                     "after-capture" => {
                         s.after_capture = match value {
-                            1 => AfterCapture::QuickMarkup,
-                            2 => AfterCapture::CopyOnly,
-                            3 => AfterCapture::SaveOnly,
-                            _ => AfterCapture::OpenEditor,
+                            1 => AfterCapture::OpenEditor,
+                            2 => AfterCapture::QuickMarkup,
+                            3 => AfterCapture::CopyOnly,
+                            4 => AfterCapture::SaveOnly,
+                            _ => AfterCapture::Notify,
                         }
                     }
                     "image-format" => {
@@ -329,20 +332,46 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
     w.on_choose_save_dir({
         let app = app.clone();
         let weak = Rc::downgrade(ui);
-        move || {
+        move |kind| {
             let app = app.clone();
             let weak = weak.clone();
+            let videos = kind == 1;
+            let current = {
+                let s = app.settings.borrow();
+                if videos {
+                    s.video_dir.clone()
+                } else {
+                    s.save_dir.clone()
+                }
+            };
             let dialog = rfd::AsyncFileDialog::new()
-                .set_title("Choose the save folder")
-                .set_directory(existing_ancestor(&app.settings.borrow().save_dir));
+                .set_title(if videos {
+                    "Choose the recordings folder"
+                } else {
+                    "Choose the screenshots folder"
+                })
+                .set_directory(existing_ancestor(&current));
             let _ = slint::spawn_local(async move {
                 let Some(folder) = dialog.pick_folder().await else {
                     return;
                 };
-                app.settings.borrow_mut().save_dir = folder.path().to_path_buf();
+                let path = folder.path().to_path_buf();
+                {
+                    let mut s = app.settings.borrow_mut();
+                    if videos {
+                        s.video_dir = path.clone();
+                    } else {
+                        s.save_dir = path.clone();
+                    }
+                }
                 app.save_settings();
                 if let Some(ui) = weak.upgrade() {
-                    ui.window.set_save_dir(display_path(folder.path()).into());
+                    let shown = display_path(&path).into();
+                    if videos {
+                        ui.window.set_video_dir(shown);
+                    } else {
+                        ui.window.set_save_dir(shown);
+                    }
                 }
             });
         }
@@ -350,8 +379,15 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
 
     w.on_reveal_save_dir({
         let app = app.clone();
-        move || {
-            let dir = app.settings.borrow().save_dir.clone();
+        move |kind| {
+            let dir = {
+                let s = app.settings.borrow();
+                if kind == 1 {
+                    s.video_dir.clone()
+                } else {
+                    s.save_dir.clone()
+                }
+            };
             let _ = std::fs::create_dir_all(&dir);
             reveal_in_folder(&dir);
         }
@@ -793,8 +829,13 @@ fn auto_launch() -> Option<auto_launch::AutoLaunch> {
         .ok()
 }
 
-/// Registers or removes the login item; `false` when the OS refused.
-fn set_launch_at_login(enabled: bool) -> bool {
+/// Registers or removes the login item; `false` when the OS refused. Development builds
+/// never register themselves.
+pub(crate) fn set_launch_at_login(enabled: bool) -> bool {
+    if cfg!(debug_assertions) {
+        log::info!("debug build: not changing the login item (launch at login = {enabled})");
+        return true;
+    }
     let Some(auto) = auto_launch() else {
         return false;
     };
@@ -1070,7 +1111,8 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     let ui = new_window(app, false);
     let w = &ui.window;
     // Show a typical install: the lite model bundle and a readable save folder.
-    w.set_save_dir("~/Pictures/Snaptern".into());
+    w.set_save_dir("~/Pictures/Screenshots".into());
+    w.set_video_dir("~/Videos/Screencasts".into());
     w.set_models_dir("~/.local/share/snaptern/models".into());
     w.set_wayland(false);
     let mut languages = language_rows(&app.settings.borrow().ocr_languages);

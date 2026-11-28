@@ -1329,7 +1329,7 @@ impl Editor {
             let st = self.state.borrow();
             (
                 st.project.clone(),
-                self.app.settings.borrow().save_dir.clone(),
+                self.app.settings.borrow().video_dir.clone(),
             )
         };
         let _ = std::fs::create_dir_all(&default_dir);

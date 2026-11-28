@@ -95,7 +95,7 @@ pub fn show(app: &Rc<App>, retry: Option<crate::cli::CaptureMode>) {
     });
 }
 
-fn open_settings() {
+pub fn open_settings() {
     #[cfg(target_os = "macos")]
     {
         let url = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";

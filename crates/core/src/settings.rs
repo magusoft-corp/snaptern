@@ -30,7 +30,9 @@ impl ImageFormat {
 /// What happens right after a screenshot is taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum AfterCapture {
+    /// Copy to the clipboard and show a notification; clicking it opens the editor.
     #[default]
+    Notify,
     OpenEditor,
     QuickMarkup,
     CopyOnly,
@@ -52,6 +54,21 @@ pub struct Hotkeys {
 impl Default for Hotkeys {
     fn default() -> Self {
         Self {
+            capture_area: "Alt+Shift+4".into(),
+            capture_screen: "Alt+Shift+3".into(),
+            capture_window: "Alt+Shift+6".into(),
+            repeat_area: "Alt+Shift+7".into(),
+            record_screen: "Alt+Shift+5".into(),
+            ocr_area: "Alt+Shift+2".into(),
+            color_picker: "Alt+Shift+C".into(),
+        }
+    }
+}
+
+impl Hotkeys {
+    /// Defaults of settings version 1 (before the switch to Alt+Shift).
+    fn v1_defaults() -> Self {
+        Self {
             capture_area: "CmdOrCtrl+Shift+4".into(),
             capture_screen: "CmdOrCtrl+Shift+3".into(),
             capture_window: "CmdOrCtrl+Shift+6".into(),
@@ -61,13 +78,37 @@ impl Default for Hotkeys {
             color_picker: "CmdOrCtrl+Shift+C".into(),
         }
     }
+
+    fn fields_mut(&mut self) -> [&mut String; 7] {
+        [
+            &mut self.capture_area,
+            &mut self.capture_screen,
+            &mut self.capture_window,
+            &mut self.repeat_area,
+            &mut self.record_screen,
+            &mut self.ocr_area,
+            &mut self.color_picker,
+        ]
+    }
 }
+
+/// Current settings schema version; older files are migrated in [`Settings::load_from`].
+pub const SETTINGS_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Schema version of the file this was loaded from (missing = 1).
+    #[serde(default = "version_1")]
+    pub version: u32,
+    /// The first-run welcome (permissions, launch at login) has been shown.
+    #[serde(default)]
+    pub onboarded: bool,
     pub theme: Theme,
+    /// Folder for screenshots.
     pub save_dir: PathBuf,
+    /// Folder for screen recordings and exported videos.
+    pub video_dir: PathBuf,
     pub filename_template: String,
     pub image_format: ImageFormat,
     pub jpeg_quality: u8,
@@ -96,14 +137,17 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            version: SETTINGS_VERSION,
+            onboarded: false,
             theme: Theme::System,
             save_dir: default_save_dir(),
+            video_dir: default_video_dir(),
             filename_template: crate::template::DEFAULT_TEMPLATE.into(),
             image_format: ImageFormat::Png,
             jpeg_quality: 90,
             auto_copy: true,
             auto_save: false,
-            after_capture: AfterCapture::OpenEditor,
+            after_capture: AfterCapture::Notify,
             show_cursor: false,
             window_shadow: true,
             delay_seconds: 0,
@@ -117,7 +161,7 @@ impl Default for Settings {
             ocr_join_lines: false,
             ocr_languages: vec!["en".into(), "latin".into()],
             use_physical_pixels: false,
-            launch_at_login: false,
+            launch_at_login: true,
             counter: 0,
             default_stroke_width: 4.0,
             default_color: "#FF3B30".into(),
@@ -125,7 +169,41 @@ impl Default for Settings {
     }
 }
 
+fn version_1() -> u32 {
+    1
+}
+
+fn home() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// The OS's usual screenshot folder: `~/Pictures/Screenshots` on Linux (GNOME, KDE…) and
+/// Windows (Snipping Tool), the Desktop on macOS.
 pub fn default_save_dir() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        return dirs::desktop_dir().unwrap_or_else(home);
+    }
+    dirs::picture_dir()
+        .unwrap_or_else(|| home().join("Pictures"))
+        .join("Screenshots")
+}
+
+/// The OS's usual screen-recording folder: `~/Videos/Screencasts` on Linux (GNOME),
+/// `Videos\Screen Recordings` on Windows (Snipping Tool), the Desktop on macOS.
+pub fn default_video_dir() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        return dirs::desktop_dir().unwrap_or_else(home);
+    }
+    let videos = dirs::video_dir().unwrap_or_else(|| home().join("Videos"));
+    if cfg!(windows) {
+        videos.join("Screen Recordings")
+    } else {
+        videos.join("Screencasts")
+    }
+}
+
+/// Screenshot folder default of settings version 1.
+fn v1_save_dir() -> PathBuf {
     dirs::picture_dir()
         .or_else(dirs::desktop_dir)
         .or_else(dirs::home_dir)
@@ -140,6 +218,16 @@ pub fn config_dir() -> PathBuf {
     }
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
+        .join("snaptern")
+}
+
+/// Per-user cache directory, e.g. `~/.cache/snaptern` (pending captures, thumbnails).
+pub fn cache_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("SNAPTERN_CACHE_DIR") {
+        return PathBuf::from(dir);
+    }
+    dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
         .join("snaptern")
 }
 
@@ -164,10 +252,42 @@ impl Settings {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        std::fs::read(path)
+        let mut settings: Self = std::fs::read(path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        settings.migrate();
+        settings
+    }
+
+    /// Moves values that were still the old defaults to the current defaults; values the
+    /// user changed are kept.
+    pub fn migrate(&mut self) {
+        if self.version < 2 {
+            let defaults = Self::default();
+            let mut old = Hotkeys::v1_defaults();
+            let mut new = Hotkeys::default();
+            for ((cur, old), new) in self
+                .hotkeys
+                .fields_mut()
+                .into_iter()
+                .zip(old.fields_mut())
+                .zip(new.fields_mut())
+            {
+                if cur == old {
+                    *cur = std::mem::take(new);
+                }
+            }
+            if self.save_dir == v1_save_dir() {
+                self.save_dir = defaults.save_dir;
+            }
+            if self.after_capture == AfterCapture::OpenEditor {
+                self.after_capture = AfterCapture::Notify;
+            }
+            self.launch_at_login = true;
+            self.auto_copy = true;
+            self.version = SETTINGS_VERSION;
+        }
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -209,5 +329,35 @@ mod tests {
             Settings::load_from(&dir.path().join("missing.json")),
             Settings::default()
         );
+    }
+
+    #[test]
+    fn migrates_v1_defaults_but_keeps_custom_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.json");
+        let v1 = serde_json::json!({
+            "save_dir": v1_save_dir(),
+            "after_capture": "OpenEditor",
+            "launch_at_login": false,
+            "hotkeys": { "capture_area": "CmdOrCtrl+Shift+4", "capture_screen": "Ctrl+Alt+S" }
+        });
+        std::fs::write(&path, v1.to_string()).unwrap();
+        let s = Settings::load_from(&path);
+        assert_eq!(s.version, SETTINGS_VERSION);
+        assert_eq!(s.hotkeys.capture_area, "Alt+Shift+4");
+        assert_eq!(s.hotkeys.capture_screen, "Ctrl+Alt+S");
+        assert_eq!(s.save_dir, default_save_dir());
+        assert_eq!(s.video_dir, default_video_dir());
+        assert_eq!(s.after_capture, AfterCapture::Notify);
+        assert!(s.launch_at_login);
+        assert!(!s.onboarded);
+    }
+
+    #[test]
+    fn linux_defaults_follow_gnome() {
+        if cfg!(target_os = "linux") {
+            assert!(default_save_dir().ends_with("Screenshots"));
+            assert!(default_video_dir().ends_with("Screencasts"));
+        }
     }
 }

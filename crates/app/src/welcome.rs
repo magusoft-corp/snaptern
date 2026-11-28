@@ -1,0 +1,183 @@
+//! First-run welcome: screen-capture permission, launch at login, shortcut overview.
+//! Shown once (until `settings.onboarded`), in place of the Home window.
+
+use crate::app::App;
+use crate::{WelcomeShortcut, WelcomeWindow};
+use slint::{ComponentHandle, ModelRc, VecModel};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+thread_local! {
+    static WINDOW: RefCell<Option<WelcomeWindow>> = const { RefCell::new(None) };
+}
+
+const ALLOWED: i32 = 1;
+const PENDING: i32 = 2;
+const DENIED: i32 = 3;
+
+/// Whether the first-run welcome should be shown instead of the Home window.
+pub fn needed(app: &App) -> bool {
+    !app.settings.borrow().onboarded
+}
+
+fn screen_detail(state: i32) -> &'static str {
+    if cfg!(target_os = "macos") {
+        match state {
+            ALLOWED => "Snaptern may capture your screen.",
+            PENDING => {
+                "Turn on Snaptern in System Settings › Privacy & Security › Screen & System Audio Recording."
+            }
+            _ => "macOS asks you once to let Snaptern capture the screen.",
+        }
+    } else if cfg!(target_os = "linux") && snaptern_capture::is_wayland() {
+        match state {
+            ALLOWED => "Your desktop allows Snaptern to take screenshots.",
+            PENDING => "Confirm the request in your desktop's dialog…",
+            DENIED => "The request was denied. Try again and choose Allow.",
+            _ => "Your desktop asks you once to allow screenshots.",
+        }
+    } else {
+        "No extra permission is needed on this system."
+    }
+}
+
+fn initial_state() -> i32 {
+    if cfg!(target_os = "macos") {
+        if snaptern_capture::has_permission() {
+            ALLOWED
+        } else {
+            0
+        }
+    } else if cfg!(target_os = "linux") && snaptern_capture::is_wayland() {
+        0
+    } else {
+        ALLOWED
+    }
+}
+
+fn set_state(w: &WelcomeWindow, state: i32) {
+    w.set_screen_state(state);
+    w.set_screen_detail(screen_detail(state).into());
+}
+
+fn shortcut_rows(app: &App) -> Vec<WelcomeShortcut> {
+    let h = app.settings.borrow().hotkeys.clone();
+    [
+        (h.capture_area, "Capture an area"),
+        (h.capture_screen, "Capture the screen"),
+        (h.capture_window, "Capture a window"),
+        (h.record_screen, "Record the screen"),
+        (h.ocr_area, "Copy text from the screen"),
+    ]
+    .into_iter()
+    .filter(|(keys, _)| !keys.is_empty())
+    .map(|(keys, label)| WelcomeShortcut {
+        keys: crate::settings_window::format_shortcut(&keys).into(),
+        label: label.into(),
+    })
+    .collect()
+}
+
+fn shortcuts_detail() -> &'static str {
+    if cfg!(target_os = "linux") && snaptern_capture::is_wayland() {
+        "Your desktop may ask you to confirm them. Change them any time in Settings."
+    } else {
+        "They work from any app. Change them any time in Settings."
+    }
+}
+
+pub fn open(app: &Rc<App>) {
+    WINDOW.with(|cell| {
+        if let Some(w) = cell.borrow().as_ref() {
+            let _ = w.show();
+            return;
+        }
+        let Ok(w) = WelcomeWindow::new() else {
+            crate::home::open(app);
+            return;
+        };
+        crate::settings_window::track_appearance(app, &w);
+        set_state(&w, initial_state());
+        w.set_launch_at_login(app.settings.borrow().launch_at_login);
+        w.set_shortcuts(ModelRc::new(VecModel::from(shortcut_rows(app))));
+        w.set_shortcuts_detail(shortcuts_detail().into());
+
+        let weak = w.as_weak();
+        w.on_request_screen(move || {
+            let Some(w) = weak.upgrade() else { return };
+            request_screen(&w);
+        });
+        w.on_open_settings(crate::permission::open_settings);
+        let weak = w.as_weak();
+        let app2 = app.clone();
+        w.on_done(move || {
+            if let Some(w) = weak.upgrade() {
+                finish(&app2, w.get_launch_at_login());
+                let _ = w.hide();
+            }
+        });
+        let app3 = app.clone();
+        w.window().on_close_requested(move || {
+            let on = WINDOW.with(|c| c.borrow().as_ref().is_none_or(|w| w.get_launch_at_login()));
+            finish(&app3, on);
+            slint::CloseRequestResponse::HideWindow
+        });
+        let _ = w.show();
+        *cell.borrow_mut() = Some(w);
+    });
+}
+
+fn request_screen(w: &WelcomeWindow) {
+    if cfg!(target_os = "macos") {
+        if snaptern_capture::request_permission() {
+            set_state(w, ALLOWED);
+        } else {
+            // macOS shows its prompt (first time) or expects the user in System Settings;
+            // the grant only takes effect after a restart.
+            set_state(w, PENDING);
+            w.set_needs_restart(true);
+        }
+        return;
+    }
+    // Wayland: a first portal screenshot makes the desktop ask (and remember) the grant.
+    set_state(w, PENDING);
+    let weak = w.as_weak();
+    std::thread::spawn(move || {
+        let ok = snaptern_capture::capture_all_displays().is_ok();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(w) = weak.upgrade() {
+                set_state(&w, if ok { ALLOWED } else { DENIED });
+            }
+        });
+    });
+}
+
+fn finish(app: &Rc<App>, launch_at_login: bool) {
+    if app.settings.borrow().onboarded {
+        return;
+    }
+    {
+        let mut s = app.settings.borrow_mut();
+        s.onboarded = true;
+        s.launch_at_login = launch_at_login;
+    }
+    if !crate::settings_window::set_launch_at_login(launch_at_login) {
+        log::warn!("could not change the login item");
+    }
+    app.save_settings();
+    crate::home::open(app);
+}
+
+/// Demo state for `--screenshots`.
+pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
+    if let Ok(w) = WelcomeWindow::new() {
+        set_state(&w, 0);
+        // Show the macOS-style first-run state: permission still to be granted.
+        w.set_screen_detail("macOS asks you once to let Snaptern capture the screen.".into());
+        w.set_shortcuts(ModelRc::new(VecModel::from(shortcut_rows(app))));
+        w.set_shortcuts_detail(shortcuts_detail().into());
+        shot("welcome", w.window(), 540, 560);
+        set_state(&w, ALLOWED);
+        shot("welcome-allowed", w.window(), 540, 560);
+    }
+}
