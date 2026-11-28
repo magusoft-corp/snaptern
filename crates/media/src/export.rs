@@ -25,6 +25,7 @@ pub enum ExportMethod {
 
 /// Chooses the export method for `project` with `options`, given the probed source.
 ///
+/// Styled projects (`VideoProject::is_styled`) always re-encode through [`crate::export_composed`].
 /// A trim is stream-copied when there are no cuts, no visible markups inside the kept range,
 /// no resize or frame-rate change, and the source codecs fit the target container.
 /// MP4 trims are frame-accurate even when the start is not on a keyframe: the preceding GOP
@@ -55,6 +56,9 @@ fn can_stream_copy(
     info: &MediaInfo,
     keyframes: Option<&[f64]>,
 ) -> bool {
+    if project.is_styled() {
+        return false;
+    }
     let segments = project.segments();
     if segments.len() != 1 || !visible_markups(project, &segments).is_empty() {
         return false;
@@ -263,9 +267,9 @@ fn output_size(info: &MediaInfo, options: &ExportOptions) -> (u32, u32) {
 }
 
 /// Holds the temporary output file and deletes it unless the export succeeded.
-struct PartialOutput {
-    path: PathBuf,
-    keep: bool,
+pub(crate) struct PartialOutput {
+    pub path: PathBuf,
+    pub keep: bool,
 }
 
 impl Drop for PartialOutput {
@@ -276,7 +280,7 @@ impl Drop for PartialOutput {
     }
 }
 
-fn partial_path(output: &Path) -> PathBuf {
+pub(crate) fn partial_path(output: &Path) -> PathBuf {
     let name = output
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -623,7 +627,7 @@ impl Job<'_> {
 
 /// Runs ffmpeg with `-progress pipe:1`, mapping `out_time_us` over `total` seconds onto `lo..hi`.
 /// Returning `false` from `progress` kills ffmpeg and yields [`MediaError::Cancelled`].
-fn run(
+pub(crate) fn run(
     args: &[String],
     total: f64,
     progress: ProgressFn,
@@ -667,7 +671,7 @@ fn run(
 
 /// Like [`run`] for jobs whose output only appears at the end (palettegen): progress comes from
 /// the frame times a `showinfo` filter in the graph logs.
-fn run_frames(
+pub(crate) fn run_frames(
     args: &[String],
     total: f64,
     progress: ProgressFn,
