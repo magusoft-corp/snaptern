@@ -14,13 +14,14 @@ mod gallery;
 mod livetext;
 mod model;
 mod ocr;
-mod tips;
+pub(crate) mod tips;
 mod view;
 
 use crate::app::App;
+use crate::tooltip::{Frames, TipContent, Tooltips};
 use crate::{
     EdBackdrop, EdBackdropPreset, EdBackdropView, EdColorInfo, EdHandle, EdQr, EdRect, EdRuler,
-    EdStyle, EdTextEdit, EdTip, EditorWindow,
+    EdStyle, EdTextEdit, EditorWindow,
 };
 use model::{Capabilities, Editor, Mods, Outcome, Tool};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -44,12 +45,6 @@ thread_local! {
 }
 
 static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-/// Delay before a toolbar tooltip appears, and before it grows its animated preview.
-const TIP_DELAY: Duration = Duration::from_millis(500);
-const TIP_EXPAND_DELAY: Duration = Duration::from_millis(1500);
-/// Moving between toolbar buttons within this time shows the next tooltip right away.
-const TIP_REGRACE: Duration = Duration::from_millis(400);
 
 /// Opens an image file or a `.snaptern` project in a new editor window. An image opens
 /// in viewer mode with the other images of its folder, like Windows Photos.
@@ -236,20 +231,7 @@ struct EditorWin {
     /// Full recognition result for `live_for`, reused by the Copy Text sheet.
     live_result: RefCell<Option<ocr::Recognized>>,
     text_drag: Cell<bool>,
-    // ----- tooltips -----
-    tip: RefCell<TipState>,
-    tip_show_timer: Timer,
-    tip_expand_timer: Timer,
-    tip_anim_timer: Timer,
-}
-
-#[derive(Default)]
-struct TipState {
-    key: String,
-    shown: bool,
-    hidden_at: Option<Instant>,
-    frames: Option<Rc<Vec<slint::Image>>>,
-    frame: usize,
+    tips: Rc<Tooltips<EditorWindow>>,
 }
 
 fn new_editor(app: &App, doc: Document, path: Option<PathBuf>) -> Editor {
@@ -273,6 +255,7 @@ impl EditorWin {
         };
         let ed = new_editor(app, doc, path);
         let physical = app.settings.borrow().use_physical_pixels;
+        let tips = Tooltips::new(&window);
         let win = Rc::new(EditorWin {
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             app: app.clone(),
@@ -299,10 +282,7 @@ impl EditorWin {
             live_running: Cell::new(false),
             live_result: RefCell::new(None),
             text_drag: Cell::new(false),
-            tip: RefCell::new(TipState::default()),
-            tip_show_timer: Timer::default(),
-            tip_expand_timer: Timer::default(),
-            tip_anim_timer: Timer::default(),
+            tips,
         });
         win.init_static();
         win.install_callbacks();
@@ -366,7 +346,8 @@ impl EditorWin {
             let weak = weak();
             move |key, on, x, y, w, h| {
                 if let Some(this) = weak.upgrade() {
-                    this.tip_hover(&key, on, EdRect { x, y, w, h });
+                    this.tips
+                        .hover(&key, on, EdRect { x, y, w, h }, || tip_content(&key));
                 }
             }
         });
@@ -1071,7 +1052,7 @@ impl EditorWin {
     // ----- input --------------------------------------------------------------------
 
     fn select_tool(self: &Rc<Self>, tool: Tool) {
-        self.tip_hide();
+        self.tips.hide();
         if tool != Tool::Select {
             self.live.borrow_mut().clear_selection();
         }
@@ -1631,7 +1612,7 @@ impl EditorWin {
     // ----- actions ------------------------------------------------------------------
 
     fn action(self: &Rc<Self>, action: &str) -> bool {
-        self.tip_hide();
+        self.tips.hide();
         match action {
             "undo" => {
                 self.ed.borrow_mut().undo();
@@ -1999,140 +1980,8 @@ impl EditorWin {
         self.schedule();
     }
 
-    // ----- tooltips -----------------------------------------------------------------
-
-    fn tip_hover(self: &Rc<Self>, key: &str, on: bool, anchor: EdRect) {
-        if !on {
-            if self.tip.borrow().key == key {
-                self.tip_hide();
-            }
-            return;
-        }
-        let Some(info) = tips::info(key) else {
-            self.tip_hide();
-            return;
-        };
-        let quick = {
-            let t = self.tip.borrow();
-            t.shown || t.hidden_at.is_some_and(|at| at.elapsed() < TIP_REGRACE)
-        };
-        self.tip_hide();
-        self.tip.borrow_mut().key = key.to_string();
-        self.window.set_tip(EdTip {
-            visible: false,
-            expanded: false,
-            has_preview: info.preview.is_some(),
-            title: info.title.into(),
-            shortcut: info.shortcut.into(),
-            description: info.description.into(),
-            anchor,
-        });
-        if quick {
-            self.tip_show();
-        } else {
-            let weak = Rc::downgrade(self);
-            self.tip_show_timer
-                .start(TimerMode::SingleShot, TIP_DELAY, move || {
-                    if let Some(this) = weak.upgrade() {
-                        this.tip_show();
-                    }
-                });
-        }
-        if let Some(preview) = info.preview {
-            let weak = Rc::downgrade(self);
-            self.tip_expand_timer
-                .start(TimerMode::SingleShot, TIP_EXPAND_DELAY, move || {
-                    if let Some(this) = weak.upgrade() {
-                        this.tip_expand(preview);
-                    }
-                });
-        }
-    }
-
-    fn tip_show(&self) {
-        if self.tip.borrow().key.is_empty() {
-            return;
-        }
-        self.tip.borrow_mut().shown = true;
-        let mut tip = self.window.get_tip();
-        tip.visible = true;
-        self.window.set_tip(tip);
-    }
-
-    fn tip_expand(self: &Rc<Self>, preview: tips::Preview) {
-        if self.tip.borrow().key.is_empty() {
-            return;
-        }
-        let frames = TIP_FRAMES.with(|cache| {
-            cache
-                .borrow_mut()
-                .entry(preview)
-                .or_insert_with(|| {
-                    Rc::new(
-                        tips::frames(preview)
-                            .iter()
-                            .map(crate::imaging::to_slint)
-                            .collect(),
-                    )
-                })
-                .clone()
-        });
-        let Some(first) = frames.first().cloned() else {
-            return;
-        };
-        self.window.set_tip_frame(first);
-        {
-            let mut t = self.tip.borrow_mut();
-            t.shown = true;
-            t.frames = Some(frames);
-            t.frame = 0;
-        }
-        let mut tip = self.window.get_tip();
-        tip.visible = true;
-        tip.expanded = true;
-        self.window.set_tip(tip);
-        let weak = Rc::downgrade(self);
-        self.tip_anim_timer.start(
-            TimerMode::Repeated,
-            Duration::from_millis(tips::FRAME_MS),
-            move || {
-                let Some(this) = weak.upgrade() else { return };
-                let next = {
-                    let mut t = this.tip.borrow_mut();
-                    let Some(frames) = t.frames.clone() else {
-                        return;
-                    };
-                    t.frame = (t.frame + 1) % frames.len();
-                    frames[t.frame].clone()
-                };
-                this.window.set_tip_frame(next);
-            },
-        );
-    }
-
-    fn tip_hide(&self) {
-        self.tip_show_timer.stop();
-        self.tip_expand_timer.stop();
-        self.tip_anim_timer.stop();
-        {
-            let mut t = self.tip.borrow_mut();
-            if t.shown {
-                t.hidden_at = Some(Instant::now());
-            }
-            t.shown = false;
-            t.key.clear();
-            t.frames = None;
-        }
-        let mut tip = self.window.get_tip();
-        if tip.visible || tip.expanded {
-            tip.visible = false;
-            tip.expanded = false;
-            self.window.set_tip(tip);
-        }
-    }
-
     fn on_close(&self) {
-        self.tip_hide();
+        self.tips.hide();
         let doc = {
             let mut ed = self.ed.borrow_mut();
             ed.finish_interaction();
@@ -2165,4 +2014,40 @@ fn apca_level(lc: f32) -> &'static str {
         l if l >= 30.0 => "Spot text only",
         _ => "Too low",
     }
+}
+
+/// Toolbar tooltips (see [`tips::info`]); `label:<text>` is a plain one-line tip.
+fn tip_content(key: &str) -> Option<TipContent> {
+    if let Some(text) = key.strip_prefix("label:") {
+        return Some(TipContent::label(text));
+    }
+    let info = tips::info(key)?;
+    Some(TipContent {
+        title: info.title.into(),
+        shortcut: info.shortcut.into(),
+        description: info.description.into(),
+        preview: tip_preview(key),
+    })
+}
+
+/// The looping preview of the tool or action behind a tooltip key (`tool:<index>`, `undo`…),
+/// rendered on first use and cached. The video editor reuses them for the same tools.
+pub(crate) fn tip_preview(key: &str) -> Option<Frames> {
+    let preview = tips::info(key)?.preview?;
+    Some(Rc::new(move || {
+        Some(TIP_FRAMES.with(|cache| {
+            cache
+                .borrow_mut()
+                .entry(preview)
+                .or_insert_with(|| {
+                    Rc::new(
+                        tips::frames(preview)
+                            .iter()
+                            .map(crate::imaging::to_slint)
+                            .collect(),
+                    )
+                })
+                .clone()
+        }))
+    }))
 }

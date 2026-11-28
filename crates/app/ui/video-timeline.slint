@@ -152,6 +152,8 @@ export component Timeline inherits Rectangle {
     callback markup-time(id: int, start: float, end: float, final: bool);
     callback markup-selected(id: int);
     callback remove-cut(index: int);
+    // The restore button of a removed range was entered or left (for the shared tooltip).
+    callback tip-hover(string, bool, length, length, length, length);
 
     property <length> pad: 30px;
     property <length> track-x: pad;
@@ -377,6 +379,7 @@ export component Timeline inherits Rectangle {
                 enabled: root.enabled;
                 mouse-cursor: pointer;
                 clicked => { root.remove-cut(i); }
+                changed has-hover => { root.tip-hover("restore", self.has-hover, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
             }
         }
     }

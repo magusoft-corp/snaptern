@@ -3,10 +3,19 @@
 use super::{Editor, decoder, model};
 use image::RgbaImage;
 use slint::ComponentHandle;
+use slint::LogicalPosition;
+use slint::platform::WindowEvent;
 use snaptern_core::video::VideoProject;
 use snaptern_core::{Annotation, Color, Point, Rect, Shape, Style, TimeRange};
 use snaptern_media::{MediaError, MediaInfo};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Controls hovered for the tooltip shots (logical px in the 1200 × 760 window).
+pub(super) const TOOL_ARROW: (f32, f32) = (395.0, 26.0);
+pub(super) const PLAY: (f32, f32) = (600.0, 563.0);
+pub(super) const RESTORE: (f32, f32) = (521.0, 642.0);
+pub(super) const EXPORT: (f32, f32) = (1143.0, 26.0);
 
 pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     let editor = Editor::new(
@@ -142,6 +151,35 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     editor.sync_all();
     editor.render_preview();
     shot("video", w.window(), 1200, 760);
+
+    // Tooltips, hovered with real pointer events: they draw above the canvas and the
+    // timeline and stay inside the window.
+    let hover = |x: f32, y: f32, wait_ms: u64| {
+        w.window().show().ok();
+        w.window().dispatch_event(WindowEvent::PointerExited);
+        w.window().dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x, y),
+        });
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(wait_ms) {
+            std::thread::sleep(Duration::from_millis(40));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    let wait_expand =
+        (crate::tooltip::EXPAND_DELAY + Duration::from_millis(200)).as_millis() as u64;
+    let wait_show = (crate::tooltip::DELAY + Duration::from_millis(200)).as_millis() as u64;
+    hover(TOOL_ARROW.0, TOOL_ARROW.1, wait_expand);
+    editor.tips.freeze(13);
+    shot("video-tooltip-tool", w.window(), 1200, 760);
+    hover(PLAY.0, PLAY.1, wait_show);
+    shot("video-tooltip-transport", w.window(), 1200, 760);
+    hover(RESTORE.0, RESTORE.1, wait_show);
+    shot("video-tooltip-timeline", w.window(), 1200, 760);
+    hover(EXPORT.0, EXPORT.1, wait_show);
+    shot("video-tooltip-edge", w.window(), 1200, 760);
+    w.window().dispatch_event(WindowEvent::PointerExited);
+    editor.tips.hide();
 
     editor.open_export();
     shot("video-export-options", w.window(), 1200, 760);

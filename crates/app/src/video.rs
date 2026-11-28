@@ -4,6 +4,7 @@
 mod decoder;
 mod demo;
 mod model;
+mod tips;
 
 pub use demo::shots;
 
@@ -11,6 +12,7 @@ use crate::app::App;
 use crate::settings_window::{
     display_path, existing_ancestor, reveal_in_folder, reveal_label, track_appearance,
 };
+use crate::tooltip::Tooltips;
 use crate::{VideoCut, VideoHandle, VideoMarkup, VideoTick, VideoWindow};
 use decoder::{Decoder, Event, Job};
 use image::RgbaImage;
@@ -117,6 +119,7 @@ struct Editor {
     decoder: Option<Decoder>,
     reverse_timer: slint::Timer,
     toast_timer: slint::Timer,
+    tips: Rc<Tooltips<VideoWindow>>,
 }
 
 thread_local! {
@@ -200,6 +203,17 @@ impl Editor {
         window.set_hatch(crate::imaging::to_slint(&model::hatch_tile()));
         window.set_reveal_label(reveal_label().into());
         window.set_loading(true);
+        let tips = Tooltips::new(&window);
+        window.on_tip_hover({
+            let weak = Rc::downgrade(&tips);
+            move |key, on, x, y, w, h| {
+                if let Some(tooltips) = weak.upgrade() {
+                    tooltips.hover(&key, on, crate::tooltip::anchor(x, y, w, h), || {
+                        tips::content(&key)
+                    });
+                }
+            }
+        });
 
         let decoder = decode.then(|| {
             Decoder::spawn(path.to_path_buf(), move |event| {
@@ -239,6 +253,7 @@ impl Editor {
             decoder,
             reverse_timer: slint::Timer::default(),
             toast_timer: slint::Timer::default(),
+            tips,
         })
     }
 
@@ -818,6 +833,8 @@ impl Editor {
     }
 
     fn remove_cut(&self, index: usize) {
+        // The restore button goes away under the pointer, so its tooltip can't see it leave.
+        self.tips.hide();
         {
             let mut st = self.state.borrow_mut();
             if index >= st.project.cuts.len() {
@@ -1277,6 +1294,7 @@ impl Editor {
         if !self.state.borrow().loaded {
             return;
         }
+        self.tips.hide();
         self.pause();
         self.window.set_export_state(0);
         self.window.set_export_open(true);
@@ -1440,6 +1458,7 @@ impl Editor {
 
     /// Stops background work and frees the window after the current event.
     fn closed(&self) {
+        self.tips.hide();
         self.reverse_timer.stop();
         self.cancel_export();
         if let Some(decoder) = &self.decoder {
@@ -1577,6 +1596,45 @@ fn connect(editor: &Rc<Editor>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hovering_a_toolbar_button_reports_it_for_the_shared_tooltip() {
+        let _ = crate::shots::install_platform();
+        let w = VideoWindow::new().unwrap();
+        w.set_loading(false);
+        let colors: Vec<slint::Color> = COLORS.iter().copied().map(to_slint_color).collect();
+        w.set_colors(ModelRc::from(colors.as_slice()));
+        // Lay the window out at its demo size, then hover it like a user would.
+        assert!(crate::shots::render_window(w.window(), 1200, 760).is_some());
+        w.show().unwrap();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        w.on_tip_hover({
+            let events = events.clone();
+            move |key, on, x, y, width, height| {
+                events
+                    .borrow_mut()
+                    .push((key.to_string(), on, x, y, width, height));
+            }
+        });
+        let (px, py) = demo::TOOL_ARROW;
+        w.window()
+            .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(px, py),
+            });
+        // `changed` handlers run on the next update.
+        slint::platform::update_timers_and_animations();
+        w.window()
+            .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(600.0, 300.0),
+            });
+        slint::platform::update_timers_and_animations();
+        let events = events.borrow();
+        assert_eq!(events.len(), 2, "{events:?}");
+        let (key, on, x, y, width, height) = events[0].clone();
+        assert_eq!((key.as_str(), on), ("tool:1", true));
+        assert!(x <= px && px <= x + width && y <= py && py <= y + height);
+        assert_eq!((events[1].0.as_str(), events[1].1), ("tool:1", false));
+    }
 
     #[test]
     fn models_are_updated_in_place_when_rows_match() {

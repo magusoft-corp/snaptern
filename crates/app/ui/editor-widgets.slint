@@ -221,6 +221,8 @@ export component ColorValueRow inherits HorizontalLayout {
     in property <string> label;
     in property <string> value;
     callback copy();
+    // Hover of the copy button, for the window's shared tooltip.
+    callback tip-hover(string, bool, length, length, length, length);
     spacing: 6px;
     height: 26px;
     Text {
@@ -250,6 +252,8 @@ export component ColorValueRow inherits HorizontalLayout {
         icon-size: 14px;
         icon: @image-url("icons/copy.svg");
         tooltip: "Copy " + root.label;
+        external-tip: true;
+        hover-changed(h) => { root.tip-hover("label:Copy " + root.label, h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
         clicked => { root.copy(); }
     }
 }
@@ -315,7 +319,8 @@ export component TipCard inherits Rectangle {
     in property <length> window-width;
     in property <length> window-height;
 
-    width: 232px;
+    // Label-only tips (no description) hug their text.
+    width: tip.description == "" && !tip.expanded ? min(232px, layout.preferred-width) : 232px;
     height: layout.preferred-height;
     property <length> below: tip.anchor.y + tip.anchor.h + 8px;
     x: max(8px, min(tip.anchor.x + tip.anchor.w / 2 - self.width / 2, window-width - self.width - 8px));
@@ -334,6 +339,7 @@ export component TipCard inherits Rectangle {
     layout := VerticalLayout {
         padding: 12px;
         padding-top: 9px;
+        padding-bottom: tip.description == "" && !tip.expanded ? 9px : 12px;
         spacing: 4px;
         HorizontalLayout {
             spacing: 8px;
@@ -360,7 +366,7 @@ export component TipCard inherits Rectangle {
                 }
             }
         }
-        Text {
+        if tip.description != "": Text {
             text: tip.description;
             font-size: Theme.font-small + 0.5px;
             color: Theme.text-secondary;

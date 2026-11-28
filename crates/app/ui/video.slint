@@ -1,5 +1,6 @@
 import { Theme, ToolButton, PillButton, Segmented, ColorSwatch, VSeparator, Sheet, Toggle, Toast } from "theme.slint";
 import { VideoMarkup, VideoCut, VideoTick, Timeline } from "video-timeline.slint";
+import { EdTip, TipCard } from "editor-widgets.slint";
 
 export struct VideoHandle {
     x: float,
@@ -12,7 +13,12 @@ component TransportButton inherits Rectangle {
     in property <string> label;
     in property <bool> large: false;
     in property <bool> enabled: true;
+    // Hovered and not clicked since the pointer arrived, for the shared tooltip.
+    out property <bool> hovered: touch.has-hover && armed;
     callback clicked();
+    callback hover-changed(bool);
+    property <bool> armed: true;
+    changed hovered => { self.hover-changed(self.hovered); }
     width: large ? 36px : 28px;
     height: self.width;
     border-radius: self.width / 2;
@@ -32,6 +38,16 @@ component TransportButton inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+        changed pressed => {
+            if self.pressed {
+                root.armed = false;
+            }
+        }
+        changed has-hover => {
+            if !self.has-hover {
+                root.armed = true;
+            }
+        }
     }
 }
 
@@ -133,6 +149,10 @@ export component VideoWindow inherits Window {
     in property <string> toast-text;
     in property <bool> toast-shown;
 
+    // Shared tooltip, drawn last so nothing covers or clips it (see tooltip.rs).
+    in property <EdTip> tip;
+    in property <image> tip-frame;
+
     callback tool-selected(tool: int);
     callback color-selected(index: int);
     callback undo();
@@ -159,6 +179,8 @@ export component VideoWindow inherits Window {
     callback export-reveal();
     callback export-copy-path();
     callback close-requested();
+    // A control with a tooltip was entered or left (anchor in window coordinates).
+    callback tip-hover(string, bool, length, length, length, length);
 
     public function focus-keys() {
         keys.focus();
@@ -216,6 +238,8 @@ export component VideoWindow inherits Window {
                         ToolButton {
                             icon: item.icon;
                             tooltip: item.tip;
+                            external-tip: true;
+                            hover-changed(h) => { root.tip-hover("tool:" + i, h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             checked: root.tool == i;
                             enabled: root.ready;
                             clicked => {
@@ -272,6 +296,8 @@ export component VideoWindow inherits Window {
                         ToolButton {
                             icon: @image-url("icons/undo-2.svg");
                             tooltip: "Undo";
+                            external-tip: true;
+                            hover-changed(h) => { root.tip-hover("undo", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             enabled: root.can-undo;
                             clicked => { root.undo(); }
                         }
@@ -282,6 +308,8 @@ export component VideoWindow inherits Window {
                         ToolButton {
                             icon: @image-url("icons/redo-2.svg");
                             tooltip: "Redo";
+                            external-tip: true;
+                            hover-changed(h) => { root.tip-hover("redo", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             enabled: root.can-redo;
                             clicked => { root.redo(); }
                         }
@@ -295,6 +323,7 @@ export component VideoWindow inherits Window {
                     text: "Export";
                     primary: root.ready;
                     enabled: root.ready;
+                    hover-changed(h) => { root.tip-hover("export", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                     clicked => {
                         root.export-open = true;
                         root.export-options-changed();
@@ -530,6 +559,7 @@ export component VideoWindow inherits Window {
                         TransportButton {
                             icon: @image-url("icons/skip-back.svg");
                             label: "Go to start";
+                            hover-changed(h) => { root.tip-hover("start", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             enabled: root.ready;
                             clicked => { root.jump(false); }
                         }
@@ -540,6 +570,7 @@ export component VideoWindow inherits Window {
                         TransportButton {
                             icon: @image-url("icons/step-back.svg");
                             label: "Previous frame";
+                            hover-changed(h) => { root.tip-hover("prev-frame", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             enabled: root.ready;
                             clicked => { root.step(-1); }
                         }
@@ -551,6 +582,7 @@ export component VideoWindow inherits Window {
                             large: true;
                             icon: root.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
                             label: root.playing ? "Pause" : "Play";
+                            hover-changed(h) => { root.tip-hover("play", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             enabled: root.ready;
                             clicked => { root.toggle-play(); }
                         }
@@ -561,6 +593,7 @@ export component VideoWindow inherits Window {
                         TransportButton {
                             icon: @image-url("icons/step-forward.svg");
                             label: "Next frame";
+                            hover-changed(h) => { root.tip-hover("next-frame", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             enabled: root.ready;
                             clicked => { root.step(1); }
                         }
@@ -571,6 +604,7 @@ export component VideoWindow inherits Window {
                         TransportButton {
                             icon: @image-url("icons/skip-forward.svg");
                             label: "Go to end";
+                            hover-changed(h) => { root.tip-hover("end", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             enabled: root.ready;
                             clicked => { root.jump(true); }
                         }
@@ -596,6 +630,7 @@ export component VideoWindow inherits Window {
                         alignment: center;
                         PillButton {
                             text: "Mark In";
+                            hover-changed(h) => { root.tip-hover("mark-in", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             enabled: root.ready;
                             clicked => { root.mark(false); }
                         }
@@ -605,6 +640,7 @@ export component VideoWindow inherits Window {
                         alignment: center;
                         PillButton {
                             text: "Mark Out";
+                            hover-changed(h) => { root.tip-hover("mark-out", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             enabled: root.ready;
                             clicked => { root.mark(true); }
                         }
@@ -615,6 +651,7 @@ export component VideoWindow inherits Window {
                         PillButton {
                             icon: @image-url("icons/scissors.svg");
                             text: "Cut";
+                            hover-changed(h) => { root.tip-hover("cut", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             enabled: root.ready && root.mark-in >= 0 && root.mark-out > root.mark-in;
                             clicked => { root.cut-selection(); }
                         }
@@ -640,6 +677,7 @@ export component VideoWindow inherits Window {
                 markup-time(id, start, end, final) => { root.markup-time(id, start, end, final); }
                 markup-selected(id) => { root.markup-selected(id); }
                 remove-cut(index) => { root.remove-cut(index); }
+                tip-hover(key, on, x, y, w, h) => { root.tip-hover(key, on, x, y, w, h); }
             }
         }
     }
@@ -860,5 +898,12 @@ export component VideoWindow inherits Window {
                 }
             }
         }
+    }
+
+    TipCard {
+        tip: root.tip;
+        frame: root.tip-frame;
+        window-width: root.width;
+        window-height: root.height;
     }
 }

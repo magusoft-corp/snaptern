@@ -6,6 +6,7 @@ slint::include_modules!();
 mod app;
 mod cli;
 mod imaging;
+mod tooltip;
 
 // Window controllers — one module per window (see AGENTS.md for ownership).
 mod editor;
