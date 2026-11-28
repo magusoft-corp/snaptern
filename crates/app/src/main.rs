@@ -34,6 +34,7 @@ mod permission;
 mod scrolling;
 mod selection;
 mod toast;
+mod update;
 mod welcome;
 mod window_flags;
 #[cfg(target_os = "linux")]

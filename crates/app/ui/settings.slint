@@ -403,6 +403,11 @@ export component SettingsWindow inherits Window {
     // General
     in-out property <int> appearance;
     in-out property <bool> launch-at-login;
+    in-out property <bool> check-updates;
+    in property <string> update-status;
+    in property <bool> update-available;
+    callback check-updates-now();
+    callback download-update();
     in-out property <int> after-capture;
     in-out property <bool> auto-copy;
     in-out property <bool> auto-save;
@@ -556,6 +561,41 @@ export component SettingsWindow inherits Window {
                             label: "Launch at login";
                             checked <=> root.launch-at-login;
                             toggled(on) => { root.set-bool("launch-at-login", on); }
+                        }
+
+                        RowSeparator { }
+
+                        SwitchRow {
+                            label: "Check for updates automatically";
+                            checked <=> root.check-updates;
+                            toggled(on) => { root.set-bool("check-updates", on); }
+                        }
+
+                        RowSeparator { }
+
+                        FormRow {
+                            min-height: self.detail != "" ? 46px : 36px;
+                            label: "Snaptern " + root.version;
+                            detail: root.update-status;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                if root.update-available: VerticalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        primary: true;
+                                        icon: @image-url("icons/download.svg");
+                                        text: "Download";
+                                        clicked => { root.download-update(); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        text: "Check Now";
+                                        clicked => { root.check-updates-now(); }
+                                    }
+                                }
+                            }
                         }
                     }
 

@@ -266,6 +266,11 @@ export component CaptureNotice inherits Window {
     in property <string> heading: "Screenshot copied";
     in property <string> detail: "Click to edit and annotate";
     in property <bool> can-save: true;
+    // The same card announces updates: another button, no check badge.
+    in property <string> action-text: "Save";
+    in property <image> action-icon: @image-url("icons/download.svg");
+    in property <bool> badge: true;
+    in property <string> open-label: "Open screenshot in editor";
     in property <bool> shown: true;
     in property <image> backdrop;
     out property <bool> hovered: card-touch.has-hover || close-touch.has-hover;
@@ -296,7 +301,7 @@ export component CaptureNotice inherits Window {
         animate opacity { duration: 200ms; }
 
         accessible-role: button;
-        accessible-label: "Open screenshot in editor";
+        accessible-label: root.open-label;
         accessible-action-default => { root.open(); }
 
         card-touch := TouchArea {
@@ -324,7 +329,7 @@ export component CaptureNotice inherits Window {
                 spacing: 3px;
                 HorizontalLayout {
                     spacing: 6px;
-                    Rectangle {
+                    if badge: Rectangle {
                         width: 15px;
                         height: 15px;
                         y: 1px;
@@ -355,8 +360,8 @@ export component CaptureNotice inherits Window {
             if can-save: VerticalLayout {
                 alignment: center;
                 PillButton {
-                    text: "Save";
-                    icon: @image-url("icons/download.svg");
+                    text: root.action-text;
+                    icon: root.action-icon;
                     clicked => { root.save(); }
                 }
             }

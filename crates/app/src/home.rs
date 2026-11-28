@@ -202,6 +202,18 @@ pub fn take_clipboard_image() -> Option<image::RgbaImage> {
     CLIP.with(|c| c.borrow_mut().take())
 }
 
+/// Shows or hides the new-release banner on the launcher (if open).
+pub fn refresh_update() {
+    if let Some(home) = HOME.with(|h| h.borrow().clone()) {
+        set_update(&home.window);
+    }
+}
+
+fn set_update(window: &HomeWindow) {
+    let version = crate::update::available().map(|r| r.version);
+    window.set_update_version(version.unwrap_or_default().into());
+}
+
 /// Reloads the recent list if the launcher is open (call after `App::add_recent`).
 pub fn refresh(app: &Rc<App>) {
     if let Some(home) = HOME.with(|h| h.borrow().clone()) {
@@ -247,6 +259,7 @@ fn new_window(app: &Rc<App>) -> Rc<Home> {
         DELAYS.iter().position(|d| *d >= delay).unwrap_or(3) as i32
     });
     window.set_delay_index(delay_index);
+    set_update(&window);
     Rc::new(Home {
         window,
         recents,
@@ -258,6 +271,8 @@ fn new_window(app: &Rc<App>) -> Rc<Home> {
 fn create(app: &Rc<App>) -> Rc<Home> {
     let home = new_window(app);
     let window = &home.window;
+    window.on_update_download(crate::update::download);
+    window.on_update_skip(crate::update::skip);
 
     window.on_capture({
         let app = app.clone();
@@ -789,7 +804,11 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
         .collect();
     home.recents.set_vec(rows);
     home.window.set_has_last(true);
+    home.window.set_update_version("".into());
     shot("home", home.window.window(), 720, 520);
+    home.window.set_update_version("0.4.0".into());
+    shot("home-update", home.window.window(), 720, 520);
+    home.window.set_update_version("".into());
     let clip = crate::shots::demo_image(1440, 900);
     home.window
         .set_clip_image(crate::imaging::to_slint(&clip_thumbnail(&clip)));

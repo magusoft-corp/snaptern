@@ -48,7 +48,7 @@ const SHORTCUT_TITLES: [&str; 7] = [
     "Pick a color",
 ];
 
-const LICENSES: [(&str, &str); 16] = [
+const LICENSES: [(&str, &str); 17] = [
     ("Slint", "GPL-3.0"),
     ("FFmpeg", "LGPL-2.1 / GPL"),
     ("ONNX Runtime", "MIT"),
@@ -65,6 +65,10 @@ const LICENSES: [(&str, &str); 16] = [
     ("rfd, open, auto-launch, zip", "MIT"),
     ("chrono, serde", "MIT / Apache-2.0"),
     ("interprocess", "0BSD / Apache-2.0"),
+    (
+        "ureq, rustls, ring, webpki-roots",
+        "MIT / Apache-2.0, ISC, CDLA-Permissive-2.0",
+    ),
 ];
 
 struct SettingsUi {
@@ -96,6 +100,14 @@ pub fn open(app: &Rc<App>) {
     });
     refresh_shortcut_status();
     crate::hotkeys::bind_now();
+}
+
+/// Shows the result of an update check under the version in Settings › General (if open).
+pub fn set_update_status(text: &str, available: bool) {
+    if let Some(ui) = SETTINGS.with(|s| s.borrow().clone()) {
+        ui.window.set_update_status(text.into());
+        ui.window.set_update_available(available);
+    }
 }
 
 /// Updates the Wayland global-shortcut status line in Settings (if open).
@@ -271,6 +283,21 @@ fn populate(app: &Rc<App>, ui: &SettingsUi, live: bool) {
         s.launch_at_login
     };
     w.set_launch_at_login(at_login);
+    w.set_check_updates(s.updates.enabled);
+    let latest = s
+        .updates
+        .latest_version
+        .as_deref()
+        .filter(|v| crate::update::is_newer(v, env!("CARGO_PKG_VERSION")));
+    w.set_update_available(latest.is_some());
+    w.set_update_status(
+        match (latest, s.updates.last_check) {
+            (Some(v), _) => crate::update::available_text(v),
+            (None, Some(_)) => "Snaptern is up to date".to_string(),
+            (None, None) => String::new(),
+        }
+        .into(),
+    );
     w.set_after_capture(match s.after_capture {
         AfterCapture::Notify => 0,
         AfterCapture::OpenEditor => 1,
@@ -366,6 +393,7 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
                 let mut s = app.settings.borrow_mut();
                 match key.as_str() {
                     "launch-at-login" => s.launch_at_login = value,
+                    "check-updates" => s.updates.enabled = value,
                     "auto-copy" => s.auto_copy = value,
                     "auto-save" => s.auto_save = value,
                     "show-cursor" => s.show_cursor = value,
@@ -377,6 +405,9 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
                     "ocr-join-lines" => s.ocr_join_lines = value,
                     other => log::warn!("unknown setting {other}"),
                 }
+            }
+            if key == "check-updates" {
+                crate::update::set_enabled(value);
             }
             if key == "launch-at-login" && !set_launch_at_login(value) {
                 // The OS refused: show the real state again.
@@ -619,6 +650,9 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
         let _ = std::fs::create_dir_all(&dir);
         let _ = open::that_detached(dir);
     });
+
+    w.on_check_updates_now(|| crate::update::check(true));
+    w.on_download_update(crate::update::download);
 
     w.on_open_link(|id| match id.as_str() {
         "licenses" => open_license_texts(),
@@ -1290,6 +1324,9 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     ui.languages.set_vec(languages);
     w.set_background_model_installed(true);
     w.set_background_model_name("U²-Netp — small and fast".into());
+    w.set_check_updates(true);
+    w.set_update_status("Snaptern is up to date".into());
+    w.set_update_available(false);
 
     let names = [
         "settings-general",
@@ -1326,6 +1363,11 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     shot("settings-licenses", w.window(), 760, 560);
     w.set_licenses_open(false);
     w.set_section(0);
+    w.set_update_status(crate::update::available_text("0.4.0").into());
+    w.set_update_available(true);
+    shot("settings-general-update", w.window(), 760, 560);
+    w.set_update_status("Snaptern is up to date".into());
+    w.set_update_available(false);
     w.global::<crate::Theme>().invoke_set_appearance(2);
     shot("settings-general-dark", w.window(), 760, 560);
 }

@@ -92,6 +92,36 @@ impl Hotkeys {
     }
 }
 
+/// Automatic check for new releases on GitHub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateCheck {
+    /// Check at startup and once a day while running.
+    pub enabled: bool,
+    /// Unix time (seconds) of the last successful check.
+    pub last_check: Option<u64>,
+    /// Newest released version seen at the last check, and its release page.
+    pub latest_version: Option<String>,
+    pub latest_url: Option<String>,
+    /// The user chose "Skip this version" for this release.
+    pub skipped_version: Option<String>,
+    /// A notification was already shown for this release.
+    pub notified_version: Option<String>,
+}
+
+impl Default for UpdateCheck {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            last_check: None,
+            latest_version: None,
+            latest_url: None,
+            skipped_version: None,
+            notified_version: None,
+        }
+    }
+}
+
 /// Current settings schema version; older files are migrated in [`Settings::load_from`].
 pub const SETTINGS_VERSION: u32 = 2;
 
@@ -132,6 +162,7 @@ pub struct Settings {
     pub counter: u32,
     pub default_stroke_width: f32,
     pub default_color: String,
+    pub updates: UpdateCheck,
 }
 
 impl Default for Settings {
@@ -165,6 +196,7 @@ impl Default for Settings {
             counter: 0,
             default_stroke_width: 4.0,
             default_color: "#FF3B30".into(),
+            updates: UpdateCheck::default(),
         }
     }
 }
@@ -325,6 +357,11 @@ mod tests {
         let partial = Settings::load_from(&path);
         assert_eq!(partial.delay_seconds, 5);
         assert!(partial.auto_copy);
+        assert!(partial.updates.enabled);
+        std::fs::write(&path, r#"{"updates": {"skipped_version": "1.2.0"}}"#).unwrap();
+        let updates = Settings::load_from(&path).updates;
+        assert!(updates.enabled);
+        assert_eq!(updates.skipped_version.as_deref(), Some("1.2.0"));
         assert_eq!(
             Settings::load_from(&dir.path().join("missing.json")),
             Settings::default()
