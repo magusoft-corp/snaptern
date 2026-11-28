@@ -56,6 +56,7 @@ fn accelerator<'a>(hotkeys: &'a Hotkeys, action: &str) -> &'a str {
 }
 
 /// "CmdOrCtrl+Shift+4" → the portal's preferred-trigger syntax ("CTRL+SHIFT+4").
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn portal_trigger(accel: &str) -> String {
     accel
         .split('+')

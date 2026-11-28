@@ -38,6 +38,11 @@ ashpd = { version = "0.14", default-features = false, features = ["async-io", "g
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSURL", "NSThread"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder"] }
+
 [build-dependencies]
 slint-build = "~1.19"
 

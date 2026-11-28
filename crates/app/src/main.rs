@@ -24,6 +24,8 @@ mod tray;
 // Capture UX helpers (capture-ux agent).
 mod countdown;
 mod ipc;
+#[cfg(target_os = "macos")]
+mod macos_open;
 mod notice;
 mod permission;
 mod scrolling;

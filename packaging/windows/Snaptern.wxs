@@ -16,11 +16,47 @@
                                   Advertise="yes" WorkingDirectory="INSTALLFOLDER" Icon="Snaptern.exe" />
                     </File>
                 </Component>
+                <!-- "Open with" / Default Apps registration for images (doesn't take over existing defaults). -->
+                <Component Id="ImageAssociations">
+                    <RegistryValue Root="HKLM" Key="Software\Classes\Snaptern.Image" Value="Image (Snaptern)" Type="string" KeyPath="yes" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\Snaptern.Image\DefaultIcon" Value="&quot;[INSTALLFOLDER]snaptern.exe&quot;,0" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\Snaptern.Image\shell\open\command" Value="&quot;[INSTALLFOLDER]snaptern.exe&quot; &quot;%1&quot;" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\Applications\snaptern.exe\shell\open\command" Value="&quot;[INSTALLFOLDER]snaptern.exe&quot; &quot;%1&quot;" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\Applications\snaptern.exe" Name="FriendlyAppName" Value="Snaptern" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Magusoft\Snaptern\Capabilities" Name="ApplicationName" Value="Snaptern" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Magusoft\Snaptern\Capabilities" Name="ApplicationDescription" Value="Screenshots, screen recordings and an image viewer" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\RegisteredApplications" Name="Snaptern" Value="Software\Magusoft\Snaptern\Capabilities" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\.png\OpenWithProgids" Name="Snaptern.Image" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\Applications\snaptern.exe\SupportedTypes" Name=".png" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Magusoft\Snaptern\Capabilities\FileAssociations" Name=".png" Value="Snaptern.Image" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\.jpg\OpenWithProgids" Name="Snaptern.Image" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\Applications\snaptern.exe\SupportedTypes" Name=".jpg" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Magusoft\Snaptern\Capabilities\FileAssociations" Name=".jpg" Value="Snaptern.Image" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\.jpeg\OpenWithProgids" Name="Snaptern.Image" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\Applications\snaptern.exe\SupportedTypes" Name=".jpeg" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Magusoft\Snaptern\Capabilities\FileAssociations" Name=".jpeg" Value="Snaptern.Image" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\.webp\OpenWithProgids" Name="Snaptern.Image" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\Applications\snaptern.exe\SupportedTypes" Name=".webp" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Magusoft\Snaptern\Capabilities\FileAssociations" Name=".webp" Value="Snaptern.Image" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\.bmp\OpenWithProgids" Name="Snaptern.Image" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\Applications\snaptern.exe\SupportedTypes" Name=".bmp" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Magusoft\Snaptern\Capabilities\FileAssociations" Name=".bmp" Value="Snaptern.Image" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\.gif\OpenWithProgids" Name="Snaptern.Image" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\Applications\snaptern.exe\SupportedTypes" Name=".gif" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Magusoft\Snaptern\Capabilities\FileAssociations" Name=".gif" Value="Snaptern.Image" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\.tif\OpenWithProgids" Name="Snaptern.Image" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\Applications\snaptern.exe\SupportedTypes" Name=".tif" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Magusoft\Snaptern\Capabilities\FileAssociations" Name=".tif" Value="Snaptern.Image" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\.tiff\OpenWithProgids" Name="Snaptern.Image" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\Applications\snaptern.exe\SupportedTypes" Name=".tiff" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Magusoft\Snaptern\Capabilities\FileAssociations" Name=".tiff" Value="Snaptern.Image" Type="string" />
+                </Component>
             </Directory>
         </StandardDirectory>
 
         <Feature Id="SnapternFeature" Title="Snaptern">
             <ComponentRef Id="SnapternExecutable" />
+            <ComponentRef Id="ImageAssociations" />
             <Files Directory="INSTALLFOLDER" Include="!(bindpath.Payload)\**">
                 <Exclude Files="!(bindpath.Payload)\snaptern.exe" />
             </Files>

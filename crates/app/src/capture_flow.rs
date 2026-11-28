@@ -426,6 +426,13 @@ mod tests {
         std::fs::write(&p, b"x").unwrap();
         let p2 = save_path(&settings, "Screenshot", "png", (640, 480), now);
         assert_eq!(p2, dir.join("Screenshot 005 640x480 (2).png"));
+        let videos = dir.join("videos");
+        let settings = Settings {
+            video_dir: videos.clone(),
+            ..settings
+        };
+        let r = save_path(&settings, "Recording", "mp4", (640, 480), now);
+        assert_eq!(r, videos.join("Recording 005 640x480.mp4"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

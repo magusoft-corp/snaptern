@@ -59,6 +59,8 @@ impl App {
     /// Runs the initial command, then the event loop until the user quits.
     pub fn run(self: &Rc<Self>, command: Command) -> anyhow::Result<()> {
         crate::window_flags::install_backend();
+        #[cfg(target_os = "macos")]
+        crate::macos_open::install(self);
         crate::ipc::listen(self);
         crate::hotkeys::install(self);
         crate::tray::install(self);
@@ -69,7 +71,20 @@ impl App {
             std::time::Duration::from_millis(400),
             snaptern_render::warm_up,
         );
-        self.dispatch(command);
+        // Launched from Finder with files: those arrive as an Apple Event right after the
+        // loop starts; show Home only when none came.
+        if cfg!(target_os = "macos") && command == Command::Home {
+            let app = self.clone();
+            slint::Timer::single_shot(std::time::Duration::from_millis(300), move || {
+                #[cfg(target_os = "macos")]
+                if crate::macos_open::received_files() {
+                    return;
+                }
+                app.dispatch(Command::Home);
+            });
+        } else {
+            self.dispatch(command);
+        }
         slint::run_event_loop_until_quit()?;
         Ok(())
     }
