@@ -170,6 +170,9 @@ mod portal {
     //! `snaptern_capture::start_portal_registration`). So the shortcuts are bound right
     //! away only when GNOME already knows them; otherwise binding waits until a Snaptern
     //! window is in front ([`super::bind_now`]: Home, the welcome window, Settings).
+    //! Once the user cancels the dialog, only Settings › Shortcuts › Set Up Shortcuts…
+    //! ([`super::set_up`]) asks again; otherwise the dialog would come straight back as
+    //! soon as the Snaptern window behind it regains focus.
 
     use super::*;
     use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
@@ -194,7 +197,8 @@ mod portal {
     }
 
     static STATUS: Mutex<Status> = Mutex::new(Status::Starting);
-    static BIND: OnceLock<Mutex<Sender<()>>> = OnceLock::new();
+    /// Bind requests; `true` when the user asked for it (Set Up Shortcuts…).
+    static BIND: OnceLock<Mutex<Sender<bool>>> = OnceLock::new();
 
     pub fn status() -> Status {
         *STATUS.lock().unwrap_or_else(|e| e.into_inner())
@@ -207,14 +211,14 @@ mod portal {
     }
 
     /// Asks the portal to bind (and the desktop to confirm) the shortcuts now; call while a
-    /// Snaptern window has focus.
-    pub fn bind_now() {
+    /// Snaptern window has focus. `explicit`: the user asked, so ask again after a cancel.
+    pub fn request(explicit: bool) {
         // Queued while starting too: the request is used once approval turns out to be needed.
         if !matches!(status(), Status::Active | Status::Asking)
             && let Some(tx) = BIND.get()
             && let Ok(tx) = tx.lock()
         {
-            let _ = tx.send(());
+            let _ = tx.send(explicit);
         }
     }
 
@@ -256,7 +260,7 @@ mod portal {
         }
     }
 
-    fn run(shortcuts: Vec<NewShortcut>, bind: Receiver<()>) {
+    fn run(shortcuts: Vec<NewShortcut>, bind: Receiver<bool>) {
         snaptern_capture::wait_for_registration();
         let known = gnome_knows_app();
         if known == Some(false) {
@@ -281,10 +285,13 @@ mod portal {
                     });
                 }
             }
-            // Try again when asked (Settings › Shortcuts › Set Up, or a window in front).
-            while bind.try_recv().is_ok() {}
-            if bind.recv().is_err() {
-                return;
+            // Try again only when the user asks (Settings › Shortcuts › Set Up Shortcuts…).
+            loop {
+                match bind.recv() {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(_) => return,
+                }
             }
         }
     }
@@ -326,25 +333,53 @@ mod portal {
 pub fn bind_now() {
     #[cfg(target_os = "linux")]
     if snaptern_capture::is_wayland() && !disabled() {
-        portal::bind_now();
+        portal::request(false);
     }
 }
 
-/// One-line status of the Wayland global shortcuts for Settings; `None` off Wayland.
-pub fn wayland_status() -> Option<&'static str> {
+/// Wayland: the user asked to set up the global shortcuts (Settings › Shortcuts); asks the
+/// desktop again even after an earlier cancel. No-op elsewhere.
+pub fn set_up() {
+    #[cfg(target_os = "linux")]
+    if snaptern_capture::is_wayland() && !disabled() {
+        portal::request(true);
+    }
+}
+
+/// State of the Wayland global shortcuts as Settings shows it (`wayland-state` in settings.slint).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub enum WaylandState {
+    Busy = 0,
+    NeedsApproval = 1,
+    Active = 2,
+    /// No portal, or turned off: custom desktop shortcuts are the way.
+    Unavailable = 3,
+}
+
+pub const NEEDS_APPROVAL_TEXT: &str =
+    "Your desktop hasn't confirmed the shortcuts yet. Choose Set Up Shortcuts to confirm them.";
+pub const ACTIVE_TEXT: &str = "The shortcuts work in every app.";
+pub const UNAVAILABLE_TEXT: &str =
+    "Your desktop doesn't offer global shortcuts to apps. Add them as custom shortcuts instead.";
+
+/// State and one-line status of the Wayland global shortcuts for Settings; `None` off Wayland.
+pub fn wayland_status() -> Option<(WaylandState, &'static str)> {
     #[cfg(target_os = "linux")]
     if snaptern_capture::is_wayland() {
         use portal::Status;
         return Some(match portal::status() {
-            _ if disabled() => "Global shortcuts are turned off (SNAPTERN_NO_GLOBAL_SHORTCUTS).",
-            Status::Starting | Status::Asking => "Registering the shortcuts with your desktop…",
-            Status::NeedsApproval => {
-                "Your desktop hasn't confirmed the shortcuts yet. Choose Set Up Shortcuts to confirm them."
-            }
-            Status::Active => "The shortcuts work in every app.",
-            Status::Unavailable => {
-                "Your desktop doesn't offer global shortcuts to apps. Add them as custom shortcuts instead."
-            }
+            _ if disabled() => (
+                WaylandState::Unavailable,
+                "Global shortcuts are turned off (SNAPTERN_NO_GLOBAL_SHORTCUTS).",
+            ),
+            Status::Starting | Status::Asking => (
+                WaylandState::Busy,
+                "Registering the shortcuts with your desktop…",
+            ),
+            Status::NeedsApproval => (WaylandState::NeedsApproval, NEEDS_APPROVAL_TEXT),
+            Status::Active => (WaylandState::Active, ACTIVE_TEXT),
+            Status::Unavailable => (WaylandState::Unavailable, UNAVAILABLE_TEXT),
         });
     }
     None

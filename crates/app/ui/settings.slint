@@ -429,7 +429,9 @@ export component SettingsWindow inherits Window {
     in property <string> shortcut-error;
     in property <bool> wayland;
     in property <string> wayland-status;
-    in property <bool> wayland-ok;
+    // 0 registering, 1 needs the desktop's confirmation, 2 active, 3 unavailable (custom shortcuts).
+    in property <int> wayland-state;
+    property <bool> wayland-ok: wayland-state == 2;
     in property <bool> gnome;
     callback wayland-setup();
     callback open-system-shortcuts();
@@ -751,7 +753,7 @@ export component SettingsWindow inherits Window {
                         HorizontalLayout {
                             spacing: 8px;
                             alignment: start;
-                            if !root.wayland-ok: PillButton {
+                            if root.wayland-state == 1: PillButton {
                                 primary: true;
                                 text: "Set Up Shortcuts…";
                                 clicked => { root.wayland-setup(); }
@@ -761,7 +763,7 @@ export component SettingsWindow inherits Window {
                                 text: "Open System Settings";
                                 clicked => { root.open-system-shortcuts(); }
                             }
-                            if !root.wayland-ok && root.gnome: PillButton {
+                            if root.wayland-state == 3 && root.gnome: PillButton {
                                 text: "Add as Custom Shortcuts";
                                 clicked => { root.add-custom-shortcuts(); }
                             }

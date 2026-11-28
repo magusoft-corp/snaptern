@@ -103,10 +103,9 @@ pub fn refresh_shortcut_status() {
     let Some(ui) = SETTINGS.with(|s| s.borrow().clone()) else {
         return;
     };
-    if let Some(status) = crate::hotkeys::wayland_status() {
-        ui.window.set_wayland_status(status.into());
-        ui.window
-            .set_wayland_ok(status == "The shortcuts work in every app.");
+    if let Some((state, text)) = crate::hotkeys::wayland_status() {
+        ui.window.set_wayland_state(state as i32);
+        ui.window.set_wayland_status(text.into());
     }
 }
 
@@ -310,9 +309,9 @@ fn populate(app: &Rc<App>, ui: &SettingsUi, live: bool) {
     w.set_shortcuts(ModelRc::from(ui.shortcuts.clone()));
     w.set_wayland(snaptern_capture::is_wayland());
     w.set_gnome(is_gnome());
-    if let Some(status) = crate::hotkeys::wayland_status() {
-        w.set_wayland_status(status.into());
-        w.set_wayland_ok(status == "The shortcuts work in every app.");
+    if let Some((state, text)) = crate::hotkeys::wayland_status() {
+        w.set_wayland_state(state as i32);
+        w.set_wayland_status(text.into());
     }
     let commands: Vec<SharedString> = [
         "snaptern area",
@@ -564,7 +563,7 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
     });
 
     w.on_wayland_setup(|| {
-        crate::hotkeys::bind_now();
+        crate::hotkeys::set_up();
         refresh_shortcut_status();
     });
     w.on_open_system_shortcuts(open_system_shortcuts);
@@ -1308,9 +1307,19 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     // Extra states: recording a shortcut on Wayland, the licenses sheet and dark mode.
     w.set_section(2);
     w.set_wayland(true);
+    w.set_wayland_state(crate::hotkeys::WaylandState::Active as i32);
+    w.set_wayland_status(crate::hotkeys::ACTIVE_TEXT.into());
     set_recording(&ui, Some(1));
     shot("settings-shortcuts-recording", w.window(), 760, 560);
     set_recording(&ui, None);
+    w.set_gnome(true);
+    w.set_wayland_state(crate::hotkeys::WaylandState::NeedsApproval as i32);
+    w.set_wayland_status(crate::hotkeys::NEEDS_APPROVAL_TEXT.into());
+    shot("settings-shortcuts-wayland", w.window(), 760, 560);
+    w.set_wayland_state(crate::hotkeys::WaylandState::Unavailable as i32);
+    w.set_wayland_status(crate::hotkeys::UNAVAILABLE_TEXT.into());
+    shot("settings-shortcuts-wayland-custom", w.window(), 760, 560);
+    w.set_gnome(false);
     w.set_wayland(false);
     w.set_section(5);
     w.set_licenses_open(true);
