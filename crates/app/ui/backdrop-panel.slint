@@ -321,7 +321,7 @@ export component BackdropPanel inherits VerticalLayout {
                 value-text: Math.round(root.model.shadow * 100) + "%";
                 changed(v) => { root.edit("shadow", v / 100); }
             }
-            if root.model.can-blur: SliderRow {
+            if root.model.can-blur && root.tab != 1 && root.tab != 2: SliderRow {
                 label: "Blur";
                 minimum: 0;
                 maximum: 64;

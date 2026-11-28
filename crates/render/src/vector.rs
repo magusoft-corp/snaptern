@@ -118,7 +118,12 @@ impl Painter {
     pub fn annotation(&mut self, annotation: &Annotation) {
         let style = &annotation.style;
         let width = style.width.max(0.0);
-        let opacity = style.opacity.clamp(0.0, 1.0);
+        // A redaction is always opaque: anything less would show what it hides.
+        let opacity = if matches!(annotation.shape, Shape::Redact { .. }) {
+            1.0
+        } else {
+            style.opacity.clamp(0.0, 1.0)
+        };
         if opacity <= 0.0 || !opacity.is_finite() {
             return;
         }

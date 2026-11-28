@@ -118,7 +118,8 @@ export component Inspector inherits Rectangle {
                     }
                 }
 
-                if style.show-color: SliderRow {
+                // A see-through redaction would show what it hides.
+                if style.show-color && style.target != "Redact": SliderRow {
                     label: "Opacity";
                     minimum: 10;
                     maximum: 100;

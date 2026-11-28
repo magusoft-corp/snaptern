@@ -287,7 +287,7 @@ export component VideoWindow inherits Window {
                         { icon: @image-url("icons/type.svg"), tip: "Text (T)" },
                         { icon: @image-url("icons/highlighter.svg"), tip: "Highlight (H)" },
                         { icon: @image-url("icons/droplets.svg"), tip: "Blur (B)" },
-                        { icon: @image-url("icons/hash.svg"), tip: "Step (C)" },
+                        { icon: @image-url("icons/hash.svg"), tip: "Step (N)" },
                     ];
                     for item[i] in tools.items: VerticalLayout {
                         alignment: center;
@@ -1249,7 +1249,7 @@ export component VideoWindow inherits Window {
                 { keys: "I  O", what: "Mark the start and end of a range" },
                 { keys: "X", what: "Cut the marked range" },
                 { keys: "Esc", what: "Deselect; press again to clear the marks" },
-                { keys: "V  A  R  T  H  B  C", what: "Select, Arrow, Rectangle, Text, Highlight, Blur, Step tools" },
+                { keys: "V  A  R  T  H  B  N", what: "Select, Arrow, Rectangle, Text, Highlight, Blur, Step tools" },
                 { keys: "Delete", what: "Delete the selected markup" },
                 { keys: root.mac ? "⌘Z  ⇧⌘Z" : "Ctrl+Z  Ctrl+Shift+Z", what: "Undo, redo" },
                 { keys: root.mac ? "⌘E" : "Ctrl+E", what: "Export" },
@@ -1294,9 +1294,10 @@ export component VideoWindow inherits Window {
         }
     }
 
-    // Above the sheets, just over the transport bar.
+    // Above the sheets, at the top of the preview (captions and shortcut labels sit at
+    // its bottom).
     Toast {
-        y: timeline.y - 46px - self.height - 14px;
+        y: 64px;
         text: root.toast-text;
         shown: root.toast-shown;
     }

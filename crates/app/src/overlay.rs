@@ -808,7 +808,7 @@ impl Session {
             }
             "ocr" => {
                 let Some(img) = s.base_crop() else { return };
-                self.remember_area(idx);
+                // Text boxes aren't screenshot areas: "Capture last area again" keeps its own.
                 close();
                 crate::capture_flow::recognize_and_copy(&app, img);
             }
@@ -1298,7 +1298,7 @@ fn hint(mode: Mode, windows: bool, window_mode: bool) -> &'static str {
             "Drag to select  ·  Click a window  ·  Space for windows"
         }
         Mode::Area | Mode::Window => "Drag to select  ·  Shift for square  ·  Esc to cancel",
-        Mode::Ocr => "Select the text to copy",
+        Mode::Ocr => "Select the text to copy  ·  Esc to cancel",
         Mode::Record if windows => {
             "Drag to record an area  ·  Click a window  ·  Enter for full screen  ·  Esc to cancel"
         }

@@ -1689,7 +1689,7 @@ impl Editor {
                 "t" => self.set_tool(Tool::Text),
                 "h" => self.set_tool(Tool::Highlight),
                 "b" => self.set_tool(Tool::Blur),
-                "c" => self.set_tool(Tool::Counter),
+                "n" => self.set_tool(Tool::Counter),
                 _ => return false,
             }
         }

@@ -42,7 +42,7 @@ pub fn content(key: &str) -> Option<TipContent> {
             ),
             6 => (
                 "Step",
-                "C",
+                "N",
                 "Click to drop numbered steps (1, 2, 3…) for walkthroughs.",
                 8,
             ),
