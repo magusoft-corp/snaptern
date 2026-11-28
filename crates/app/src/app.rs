@@ -173,6 +173,24 @@ impl App {
     }
 }
 
+/// Continuation of a "save changes?" question: true when the window may close (saved or
+/// discarded), false when the user cancelled.
+pub type CloseDecision = Box<dyn FnOnce(bool)>;
+
+/// Quits the app once every window with unsaved changes was saved or discarded; the user
+/// is asked about each in turn, and Cancel on any of them keeps the app running.
+pub fn request_quit() {
+    crate::editor::confirm_close_all(Box::new(|quit| {
+        if quit {
+            crate::video::confirm_close_all(Box::new(|quit| {
+                if quit {
+                    let _ = slint::quit_event_loop();
+                }
+            }));
+        }
+    }));
+}
+
 fn is_video(path: &std::path::Path) -> bool {
     let ext = path
         .extension()

@@ -28,6 +28,8 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
             ..MediaInfo::default()
         };
         st.loaded = true;
+        // As opened: everything below counts as unsaved edits.
+        st.saved = Some(st.project.clone());
         st.position = 4.4;
         st.frame = Some(crate::shots::demo_image(1280, 720));
         st.project.set_trim(1.6, 21.8);
@@ -155,6 +157,16 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     w.set_export_state(2);
     shot("video-export-done", w.window(), 1200, 760);
     w.set_export_open(false);
+    w.set_export_state(0);
+
+    // Closing with unsaved edits: the save-changes sheet, light and dark.
+    assert!(editor.is_modified(), "demo project has edits");
+    editor.confirm_close(Box::new(|_| {}));
+    shot("video-save-prompt", w.window(), 1200, 760);
+    w.global::<crate::Theme>().invoke_set_appearance(2);
+    shot("video-save-prompt-dark", w.window(), 1200, 760);
+    w.global::<crate::Theme>().invoke_set_appearance(1);
+    editor.save_prompt_answered(2);
 
     let missing = Editor::new(
         app,
