@@ -1,0 +1,18 @@
+{
+  "annotations": [
+    { "type": "arrow", "from": [30, 100], "to": [170, 100] },
+    { "type": "line", "from": [230, 100], "to": [370, 100], "color": "#007AFF", "line": "dashed" },
+    { "type": "rect", "rect": [430, 50, 140, 100], "radius": 8 },
+    { "type": "ellipse", "rect": [630, 50, 140, 100], "color": "#34C759", "fill": "#34C7594D" },
+    { "type": "highlight", "rect": [830, 90, 140, 20] },
+    { "type": "freehand", "points": [[40, 300], [70, 240], [100, 300], [130, 240], [160, 300], [130, 360], [70, 360]],
+      "color": "#AF52DE", "sketch": true },
+    { "type": "text", "at": [220, 280], "text": "Hello", "size": 32, "bold": true, "background": "#111827" },
+    { "type": "step", "at": [500, 300] },
+    { "type": "blur", "rect": [630, 250, 140, 100] },
+    { "type": "pixelate", "rect": [830, 250, 140, 100] },
+    { "type": "redact", "rect": [30, 450, 140, 100] },
+    { "type": "magnify", "source": [110, 310], "at": [300, 500], "radius": 50, "zoom": 3 },
+    { "type": "image", "path": "LOGO_PATH", "rect": [440, 440, 40, 0] }
+  ]
+}
