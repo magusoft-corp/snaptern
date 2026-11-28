@@ -262,3 +262,130 @@ fn start_fails_fast_with_ffmpeg_error() {
     assert!(msg.contains("ffmpeg"), "{msg}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+fn xtool(cmd: &str, args: &[&str]) -> bool {
+    Command::new(cmd)
+        .args(args)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Frame at `t` seconds as an RGBA image.
+fn frame_at(video: &Path, t: f64, dir: &Path) -> image::RgbaImage {
+    let png = dir.join(format!("frame-{t}.png"));
+    let ok = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-ss", &t.to_string(), "-i"])
+        .arg(video)
+        .args(["-frames:v", "1"])
+        .arg(&png)
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(ok, "ffmpeg frame extraction");
+    image::open(&png).unwrap().to_rgba8()
+}
+
+/// Pixels within `r` of `(cx, cy)` that differ clearly from the solid background.
+fn foreign_pixels(img: &image::RgbaImage, cx: u32, cy: u32, r: u32) -> usize {
+    let bg = img.get_pixel(5, 5).0;
+    let mut n = 0;
+    for y in cy.saturating_sub(r)..(cy + r).min(img.height()) {
+        for x in cx.saturating_sub(r)..(cx + r).min(img.width()) {
+            let p = img.get_pixel(x, y).0;
+            if (0..3).any(|i| (p[i] as i32 - bg[i] as i32).abs() > 40) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// Records with `mode` while xdotool moves the pointer, clicks quickly and the root cursor
+/// changes to a text cursor; returns the track and a frame with the pointer at (200, 150).
+fn record_with_pointer(mode: RecordCursor, name: &str) -> Option<(CursorTrack, image::RgbaImage)> {
+    if !xtool("xdotool", &["version"]) || !xtool("xsetroot", &["-version"]) {
+        eprintln!("skipping: xsetroot / xdotool are not available");
+        return None;
+    }
+    let dir = tmp_dir(name);
+    let out = dir.join("clip.mp4");
+    let mut cfg = record_config(out.clone());
+    cfg.cursor = Some(mode);
+    // Set up the screen only once the recorder is connected: Xvfb resets itself (root
+    // background, pointer position) when its last client disconnects.
+    let rec = Recorder::start(cfg).unwrap();
+    assert!(xtool(
+        "xsetroot",
+        &["-solid", "#3366cc", "-cursor_name", "left_ptr"]
+    ));
+    // Xvfb only draws the pointer while the XTest client that moved it is connected, so
+    // this xdotool stays alive until after the frame checked below.
+    let mut mover = Command::new("xdotool")
+        .args(["mousemove", "200", "150", "sleep", "1.5"])
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(1000));
+    // Shorter than one 16 ms poll: only the XInput2 events can see it.
+    assert!(xtool("xdotool", &["mousedown", "1", "mouseup", "1"]));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(xtool("xdotool", &["click", "3"]));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(xtool("xsetroot", &["-cursor_name", "xterm"]));
+    assert!(xtool("xdotool", &["mousemove", "300", "200"]));
+    std::thread::sleep(Duration::from_millis(500));
+    rec.stop().unwrap();
+    let _ = mover.wait();
+    let _ = xtool("xsetroot", &["-cursor_name", "left_ptr"]);
+    let track = CursorTrack::load(&cursor_track_path(&out)).unwrap();
+    // Region origin is (10, 20): the pointer at (200, 150) is at (190, 130) in the video.
+    let frame = frame_at(&out, 0.8, &dir);
+    let _ = std::fs::remove_dir_all(dir);
+    Some((track, frame))
+}
+
+#[test]
+fn editable_cursor_track_has_clicks_shapes_and_clean_frames() {
+    if !x11_available() {
+        return;
+    }
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((track, frame)) = record_with_pointer(RecordCursor::Editable, "editable") else {
+        return;
+    };
+    assert_eq!(track.version, 2);
+    assert!(!track.cursor_in_video);
+    assert!(
+        track.samples.iter().any(|s| (s.x, s.y) == (190.0, 130.0)),
+        "{:?}",
+        track.samples
+    );
+    let lefts = track
+        .samples
+        .windows(2)
+        .filter(|w| w[0].buttons & 1 == 0 && w[1].buttons & 1 != 0)
+        .count();
+    let rights = track
+        .samples
+        .windows(2)
+        .filter(|w| w[0].buttons & 2 == 0 && w[1].buttons & 2 != 0)
+        .count();
+    assert_eq!((lefts, rights), (1, 1), "{:?}", track.samples);
+    assert_eq!(track.samples.last().unwrap().buttons, 0);
+    let shapes: Vec<u8> = track.samples.iter().map(|s| s.shape).collect();
+    assert!(shapes.contains(&shape::TEXT), "shapes {shapes:?}");
+    assert!(track.samples.windows(2).all(|w| w[0].t <= w[1].t));
+    let foreign = foreign_pixels(&frame, 190, 130, 14);
+    assert_eq!(foreign, 0, "system cursor found in an Editable recording");
+}
+
+#[test]
+fn baked_cursor_is_in_the_frames() {
+    if !x11_available() {
+        return;
+    }
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((track, frame)) = record_with_pointer(RecordCursor::Baked, "baked") else {
+        return;
+    };
+    assert!(track.cursor_in_video);
+    assert!(foreign_pixels(&frame, 190, 130, 14) > 10);
+}

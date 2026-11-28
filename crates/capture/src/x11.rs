@@ -517,29 +517,6 @@ impl X11 {
         }
         None
     }
-
-    /// Pointer position (root coordinates) and pressed buttons (bit 0 left, 1 right, 2 middle).
-    pub fn pointer(&self) -> Option<(i32, i32, u8)> {
-        let reply = self
-            .conn
-            .wait_for_reply(
-                self.conn
-                    .send_request(&x::QueryPointer { window: self.root }),
-            )
-            .ok()?;
-        let mask = reply.mask();
-        let mut buttons = 0u8;
-        if mask.contains(x::KeyButMask::BUTTON1) {
-            buttons |= 1;
-        }
-        if mask.contains(x::KeyButMask::BUTTON3) {
-            buttons |= 2;
-        }
-        if mask.contains(x::KeyButMask::BUTTON2) {
-            buttons |= 4;
-        }
-        Some((reply.root_x() as i32, reply.root_y() as i32, buttons))
-    }
 }
 
 struct Atoms {

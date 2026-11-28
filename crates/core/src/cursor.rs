@@ -89,7 +89,8 @@ pub enum RecordCursor {
 }
 
 impl RecordCursor {
-    /// Mapping used for configs and settings written before `record_cursor` existed.
+    /// Mapping for a `RecordConfig` without `cursor` (callers that only know the old
+    /// boolean, e.g. the CLI's `show_cursor`).
     pub fn from_show_cursor(show_cursor: bool) -> Self {
         if show_cursor {
             RecordCursor::Baked
