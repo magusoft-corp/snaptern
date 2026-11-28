@@ -3,6 +3,7 @@
 use super::{Editor, decoder, model};
 use image::RgbaImage;
 use slint::ComponentHandle;
+use snaptern_core::cursor_track::Click;
 use snaptern_core::video::VideoProject;
 use snaptern_core::{Annotation, Color, Point, Rect, Shape, Style, TimeRange};
 use snaptern_media::{MediaError, MediaInfo};
@@ -111,8 +112,30 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
             },
             style,
         );
+        // A fourth markup over the same seconds gets its own lane.
+        st.position = 3.0;
+        Editor::add_markup(
+            &mut st,
+            Shape::Counter {
+                center: Point::new(1380.0, 300.0),
+                number: 2,
+                radius: 34.0,
+            },
+            Style {
+                stroke: Color::BLUE,
+                width: 5.0,
+                ..Style::default()
+            },
+        );
         st.position = 4.4;
         st.selected = Some(1);
+        // A click recorded just before the playhead, shown as a ripple.
+        st.project.clicks = vec![Click {
+            t: 4.25,
+            x: 1240.0,
+            y: 470.0,
+        }];
+        st.project.show_clicks = true;
         let snapshot = st.project.clone();
         st.undo.push(snapshot);
     }
@@ -143,17 +166,28 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     editor.render_preview();
     shot("video", w.window(), 1200, 760);
 
+    w.set_shortcuts_open(true);
+    shot("video-shortcuts", w.window(), 1200, 760);
+    w.set_shortcuts_open(false);
+
     editor.open_export();
     shot("video-export-options", w.window(), 1200, 760);
+    w.set_export_notice("Export cancelled. Nothing was saved.".into());
+    shot("video-export-cancelled", w.window(), 1200, 760);
+    w.set_export_notice("".into());
     w.set_export_message("~/Pictures/Snaptern/Recording 2026-11-27 at 09.12.40 edited.mp4".into());
     w.set_export_progress(0.42);
     w.set_export_state(1);
     shot("video-export", w.window(), 1200, 760);
-    w.set_export_message(
-        "Saved to ~/Pictures/Snaptern/Recording 2026-11-27 at 09.12.40 edited.mp4".into(),
-    );
+    w.set_export_message("Recording 2026-11-27 at 09.12.40 edited.mp4".into());
+    w.set_export_detail("in ~/Pictures/Snaptern".into());
     w.set_export_state(2);
     shot("video-export-done", w.window(), 1200, 760);
+    w.set_export_message(
+        "The video couldn't be exported.\nffmpeg failed: Conversion failed!".into(),
+    );
+    w.set_export_state(3);
+    shot("video-export-failed", w.window(), 1200, 760);
     w.set_export_open(false);
 
     let missing = Editor::new(

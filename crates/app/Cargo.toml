@@ -32,6 +32,7 @@ mouse_position = "0.1"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 open = "5"
 auto-launch = "0.6"
+cpal = "0.18"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "global_shortcuts"] }

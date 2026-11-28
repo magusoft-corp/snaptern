@@ -1,6 +1,7 @@
 //! Video editor window: preview player, trim / cut timeline, timed markups and export.
 //! Owner: home-settings-video agent.
 
+mod audio;
 mod decoder;
 mod demo;
 mod model;
@@ -16,6 +17,7 @@ use decoder::{Decoder, Event, Job};
 use image::RgbaImage;
 use slint::platform::Key;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use snaptern_core::cursor_track::{self, Click, CursorTrack};
 use snaptern_core::video::{ExportOptions, VideoFormat, VideoProject};
 use snaptern_core::{Annotation, AnnotationId, Color, Point, Rect, Shape, Style, TimeRange};
 use snaptern_media::{ExportMethod, MediaError, MediaInfo};
@@ -38,8 +40,15 @@ const COLORS: [Color; 6] = [
 ];
 /// How long a new markup stays on screen, in seconds.
 const MARKUP_SECONDS: f64 = 3.0;
-const LANES: usize = 3;
+/// Markup lanes always shown; more appear when markups overlap further.
+const MIN_LANES: i32 = 3;
 const UNDO_LIMIT: usize = 100;
+/// Playback rates offered by the rate button (J/L still go up to 4×).
+const RATES: [f64; 4] = [1.0, 1.5, 2.0, 0.5];
+/// Head start for playback with sound, so ffmpeg has the first samples ready on time.
+const AUDIO_LEAD: Duration = Duration::from_millis(120);
+/// Two presses on a markup within this time edit it (text).
+const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tool {
@@ -90,6 +99,10 @@ struct State {
     playing: bool,
     /// 1, 2 or 4; negative while playing backwards.
     speed: f64,
+    /// Playback rate chosen with the rate button.
+    rate: f64,
+    /// Preview sound off (M).
+    muted: bool,
     /// Serial of the decoder request whose frames are wanted.
     serial: u64,
     frame: Option<RgbaImage>,
@@ -102,6 +115,10 @@ struct State {
     mark_out: Option<f64>,
     /// Where the text being typed will be placed (project pixels).
     text_at: Option<Point>,
+    /// The text markup being edited, when the field was reopened on an existing one.
+    editing: Option<AnnotationId>,
+    /// Last press on a markup, for double-clicks.
+    last_press: Option<(AnnotationId, Instant)>,
     next_id: AnnotationId,
     export: Option<ExportJob>,
     exported: Option<PathBuf>,
@@ -115,6 +132,8 @@ struct Editor {
     cuts: Rc<VecModel<VideoCut>>,
     state: RefCell<State>,
     decoder: Option<Decoder>,
+    /// Opened on the first play with sound.
+    audio: RefCell<Option<audio::Output>>,
     reverse_timer: slint::Timer,
     toast_timer: slint::Timer,
 }
@@ -153,11 +172,33 @@ pub fn open(app: &Rc<App>, path: &Path) {
     let path = path.to_path_buf();
     std::thread::spawn(move || {
         let info = snaptern_media::probe(&path);
+        let clicks = info
+            .as_ref()
+            .map(|info| recorded_clicks(&path, info.width, info.height))
+            .unwrap_or_default();
         post(id, move |editor| match info {
-            Ok(info) => editor.loaded(info),
+            Ok(info) => editor.loaded(info, clicks),
             Err(e) => editor.fail(&e),
         });
     });
+}
+
+/// Clicks from the cursor track recorded next to `video`, in video pixels.
+fn recorded_clicks(video: &Path, width: u32, height: u32) -> Vec<Click> {
+    let Ok(track) = CursorTrack::load(&cursor_track::path_for(video)) else {
+        return Vec::new();
+    };
+    let sx = width as f32 / track.width.max(1) as f32;
+    let sy = height as f32 / track.height.max(1) as f32;
+    track
+        .clicks()
+        .into_iter()
+        .map(|c| Click {
+            x: c.x * sx,
+            y: c.y * sy,
+            ..c
+        })
+        .collect()
 }
 
 fn friendly_error(error: &MediaError) -> (String, String) {
@@ -199,6 +240,8 @@ impl Editor {
         window.set_colors(ModelRc::from(colors.as_slice()));
         window.set_hatch(crate::imaging::to_slint(&model::hatch_tile()));
         window.set_reveal_label(reveal_label().into());
+        window.set_mac(cfg!(target_os = "macos"));
+        window.set_rate_text(model::format_rate(1.0).into());
         window.set_loading(true);
 
         let decoder = decode.then(|| {
@@ -222,6 +265,8 @@ impl Editor {
                 position: 0.0,
                 playing: false,
                 speed: 1.0,
+                rate: 1.0,
+                muted: false,
                 serial: 0,
                 frame: None,
                 tool: Tool::Select,
@@ -232,11 +277,14 @@ impl Editor {
                 mark_in: None,
                 mark_out: None,
                 text_at: None,
+                editing: None,
+                last_press: None,
                 next_id: 1,
                 export: None,
                 exported: None,
             }),
             decoder,
+            audio: RefCell::new(None),
             reverse_timer: slint::Timer::default(),
             toast_timer: slint::Timer::default(),
         })
@@ -251,11 +299,14 @@ impl Editor {
         self.window.set_error_message(message.into());
     }
 
-    fn loaded(self: &Rc<Self>, info: MediaInfo) {
+    fn loaded(self: &Rc<Self>, info: MediaInfo, clicks: Vec<Click>) {
+        let show_clicks = self.app.settings.borrow().record_show_clicks;
         let source = {
             let mut st = self.state.borrow_mut();
             let source = st.project.source.clone();
             st.project = VideoProject::new(source.clone(), info.duration, info.width, info.height);
+            st.project.show_clicks = show_clicks && !clicks.is_empty();
+            st.project.clicks = clicks;
             st.info = info;
             st.loaded = true;
             source
@@ -372,6 +423,7 @@ impl Editor {
                         st.position = *end;
                     }
                 }
+                self.stop_audio();
                 self.sync_position();
             }
             Event::Failed { serial, message } => {
@@ -380,6 +432,7 @@ impl Editor {
                 if serial == st.serial {
                     st.playing = false;
                     drop(st);
+                    self.stop_audio();
                     self.sync_position();
                 }
             }
@@ -388,6 +441,7 @@ impl Editor {
 
     fn pause(&self) {
         self.reverse_timer.stop();
+        self.stop_audio();
         let mut st = self.state.borrow_mut();
         if !st.playing {
             return;
@@ -408,15 +462,19 @@ impl Editor {
     fn play(&self, speed: f64) {
         self.reverse_timer.stop();
         let fps = self.fps();
-        {
-            let mut st = self.state.borrow_mut();
+        let segments = {
+            let st = self.state.borrow();
             if !st.loaded {
                 return;
             }
-            let segments = model::segments_from(&st.project, st.position);
-            let Some(&(start, _)) = segments.first() else {
-                return;
-            };
+            model::segments_from(&st.project, st.position)
+        };
+        let Some(&(start, _)) = segments.first() else {
+            return;
+        };
+        let start_at = self.start_audio(&segments, speed);
+        {
+            let mut st = self.state.borrow_mut();
             st.position = start;
             st.playing = true;
             st.speed = speed;
@@ -425,10 +483,89 @@ impl Editor {
                     segments,
                     fps,
                     speed,
+                    start_at,
                 });
             }
         }
         self.sync_position();
+    }
+
+    /// Starts the sound for a forward play of `segments`; returns when the first frame is due.
+    fn start_audio(&self, segments: &[(f64, f64)], speed: f64) -> Instant {
+        let (wanted, source) = {
+            let st = self.state.borrow();
+            (
+                st.info.has_audio && !st.muted && self.decoder.is_some(),
+                st.project.source.clone(),
+            )
+        };
+        if !wanted {
+            self.stop_audio();
+            return Instant::now();
+        }
+        let mut audio = self.audio.borrow_mut();
+        if audio.is_none() {
+            *audio = audio::Output::open();
+        }
+        let Some(out) = audio.as_ref() else {
+            return Instant::now();
+        };
+        let start_at = Instant::now() + AUDIO_LEAD;
+        let generation = out.ring.start(start_at);
+        out.ring.set_muted(false);
+        out.resume();
+        audio::feed(
+            Arc::clone(&out.ring),
+            generation,
+            source,
+            segments.to_vec(),
+            speed,
+        );
+        start_at
+    }
+
+    fn stop_audio(&self) {
+        if let Some(out) = self.audio.borrow().as_ref() {
+            out.pause();
+        }
+    }
+
+    fn toggle_mute(&self) {
+        let (muted, playing, speed) = {
+            let mut st = self.state.borrow_mut();
+            st.muted = !st.muted;
+            (st.muted, st.playing, st.speed)
+        };
+        self.window.set_muted(muted);
+        let running = self
+            .audio
+            .borrow()
+            .as_ref()
+            .is_some_and(|out| out.ring.is_running());
+        if let Some(out) = self.audio.borrow().as_ref() {
+            out.ring.set_muted(muted);
+        }
+        // Unmuted mid-play without a sound run: restart from here so it starts in sync.
+        if !muted && playing && speed > 0.0 && !running {
+            self.play(speed);
+        }
+        self.toast(if muted { "Sound off" } else { "Sound on" });
+    }
+
+    /// Next playback rate (1×, 1.5×, 2×, 0.5×); applies at once while playing.
+    fn cycle_rate(&self) {
+        let (rate, playing, speed) = {
+            let mut st = self.state.borrow_mut();
+            let i = RATES.iter().position(|r| *r == st.rate).unwrap_or(0);
+            st.rate = RATES[(i + 1) % RATES.len()];
+            (st.rate, st.playing, st.speed)
+        };
+        self.window.set_rate_text(model::format_rate(rate).into());
+        if playing && speed > 0.0 {
+            self.play(rate);
+        } else {
+            self.sync_position();
+        }
     }
 
     /// Plays backwards by seeking; coarse, but good enough to find a spot (J key).
@@ -447,6 +584,7 @@ impl Editor {
             st.playing = true;
             st.speed = -speed;
         }
+        self.stop_audio();
         let weak = Rc::downgrade(self);
         const TICK: f64 = 0.1;
         self.reverse_timer.start(
@@ -472,10 +610,14 @@ impl Editor {
     }
 
     fn toggle_play(&self) {
-        if self.state.borrow().playing {
+        let (playing, rate) = {
+            let st = self.state.borrow();
+            (st.playing, st.rate)
+        };
+        if playing {
             self.pause();
         } else {
-            self.play(1.0);
+            self.play(rate);
         }
     }
 
@@ -514,13 +656,36 @@ impl Editor {
             .filter(|m| m.is_visible_at(Some(st.position)))
             .map(|m| model::scaled(m, scale))
             .collect();
-        let image = if visible.is_empty() {
+        let ripples: Vec<(f64, Click)> = if st.project.shows_clicks() {
+            st.project
+                .clicks
+                .iter()
+                .filter(|c| c.t <= st.position && st.position - c.t < cursor_track::RIPPLE_SECONDS)
+                .map(|c| ((st.position - c.t) / cursor_track::RIPPLE_SECONDS, *c))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let image = if visible.is_empty() && ripples.is_empty() {
             crate::imaging::to_slint(frame)
         } else {
-            let overlay =
-                snaptern_render::render_overlay(&visible, frame.width(), frame.height(), None);
             let mut composed = frame.clone();
-            model::blend_over(&mut composed, &overlay);
+            if !visible.is_empty() {
+                let overlay =
+                    snaptern_render::render_overlay(&visible, frame.width(), frame.height(), None);
+                model::blend_over(&mut composed, &overlay);
+            }
+            let height = (st.project.height as f32 * scale).round() as u32;
+            for (progress, click) in ripples {
+                let ripple = snaptern_media::click_ripple(progress, height);
+                let half = i64::from(ripple.width() / 2);
+                model::blend_at(
+                    &mut composed,
+                    &ripple,
+                    (click.x * scale).round() as i64 - half,
+                    (click.y * scale).round() as i64 - half,
+                );
+            }
             crate::imaging::to_slint(&composed)
         };
         self.window.set_frame(image);
@@ -542,8 +707,8 @@ impl Editor {
         w.set_time_text(model::format_time(st.position).into());
         w.set_playing(st.playing);
         w.set_speed_text(
-            if st.playing && st.speed != 1.0 {
-                format!("{}×", st.speed)
+            if st.playing && st.speed != st.rate {
+                model::format_rate(st.speed)
             } else {
                 String::new()
             }
@@ -570,10 +735,12 @@ impl Editor {
             })
             .collect();
         update_model(&self.cuts, cuts, |a, b| a == b);
+        w.set_has_clicks(!st.project.clicks.is_empty());
+        w.set_show_clicks(st.project.show_clicks);
         let output = st.project.output_duration();
         w.set_output_text(
             if st.loaded && (output - st.project.duration).abs() > 0.05 {
-                format!("Result {}", model::format_time(output))
+                format!("Edited length {}", model::format_time(output))
             } else {
                 String::new()
             }
@@ -586,10 +753,12 @@ impl Editor {
             let mut st = self.state.borrow_mut();
             // Lanes stay put during a drag, so bars don't jump under the pointer.
             if st.gesture.is_none() {
-                st.lanes = model::assign_lanes(&st.project.markups, LANES);
+                st.lanes = model::assign_lanes(&st.project.markups);
             }
         }
         let st = self.state.borrow();
+        let lanes = st.lanes.values().max().map_or(0, |l| l + 1);
+        self.window.set_lane_count(lanes.max(MIN_LANES));
         let rows: Vec<VideoMarkup> = st
             .project
             .markups
@@ -817,6 +986,58 @@ impl Editor {
         }
     }
 
+    /// Moves the ends of the removed range `index` (dragging its edges on the filmstrip).
+    fn cut_time(&self, index: usize, start: f64, end: f64, done: bool) {
+        self.pause();
+        self.begin_gesture();
+        {
+            let mut st = self.state.borrow_mut();
+            let duration = st.project.duration;
+            let Some(&(old_start, _)) = st.project.cuts.get(index) else {
+                return;
+            };
+            let start = start.clamp(0.0, duration);
+            let end = end.clamp(start + 0.05, duration.max(start + 0.05));
+            st.project.cuts[index] = (start, end);
+            if done {
+                // Ranges dragged over each other merge.
+                let cuts = std::mem::take(&mut st.project.cuts);
+                for (s, e) in cuts {
+                    st.project.add_cut(s, e);
+                }
+            }
+            // Show the frame under the edge being dragged.
+            st.position = if (start - old_start).abs() > 1e-9 {
+                start
+            } else {
+                end
+            };
+        }
+        if done {
+            self.end_gesture();
+            self.sync_history();
+        }
+        self.request_still();
+        self.sync_timeline();
+        self.sync_position();
+    }
+
+    /// Click ripples on or off (undoable, like any other edit).
+    fn toggle_clicks(&self) {
+        {
+            let mut st = self.state.borrow_mut();
+            if st.project.clicks.is_empty() {
+                return;
+            }
+            let before = st.project.clone();
+            st.project.show_clicks = !st.project.show_clicks;
+            Self::push_undo(&mut st, before);
+        }
+        self.sync_timeline();
+        self.sync_history();
+        self.render_preview();
+    }
+
     fn remove_cut(&self, index: usize) {
         {
             let mut st = self.state.borrow_mut();
@@ -905,6 +1126,29 @@ impl Editor {
                             .map(|m| Drag::Move { id: m.id, last: p })
                     })
                 };
+                // A second press on the same text markup reopens it for editing.
+                let now = Instant::now();
+                let pressed = match hit {
+                    Some(Drag::Move { id, .. }) => Some(id),
+                    _ => None,
+                };
+                let double = {
+                    let mut st = self.state.borrow_mut();
+                    let double = pressed.is_some_and(|id| {
+                        st.last_press
+                            .is_some_and(|(last, at)| last == id && now - at <= DOUBLE_CLICK)
+                    });
+                    st.last_press = if double {
+                        None
+                    } else {
+                        pressed.map(|id| (id, now))
+                    };
+                    double
+                };
+                if double && let Some(id) = pressed {
+                    self.edit_text(id);
+                    return;
+                }
                 if hit.is_some() {
                     self.begin_gesture();
                 }
@@ -919,9 +1163,11 @@ impl Editor {
                 let (w, h) = {
                     let mut st = self.state.borrow_mut();
                     st.text_at = Some(p);
+                    st.editing = None;
                     st.selected = None;
                     (st.project.width as f32, st.project.height as f32)
                 };
+                self.window.set_text_edit_text("".into());
                 self.window.set_text_edit_x(p.x / w);
                 self.window.set_text_edit_y(p.y / h);
                 self.window.set_text_edit_visible(true);
@@ -930,13 +1176,7 @@ impl Editor {
                 {
                     let mut st = self.state.borrow_mut();
                     let before = st.project.clone();
-                    let number = st
-                        .project
-                        .markups
-                        .iter()
-                        .filter(|m| matches!(m.shape, Shape::Counter { .. }))
-                        .count() as u32
-                        + 1;
+                    let number = model::next_counter(&st.project.markups);
                     let radius = (st.project.height as f32 / 34.0).max(10.0);
                     let style = Self::style(&st, 220.0);
                     Self::add_markup(
@@ -1049,6 +1289,40 @@ impl Editor {
         self.render_preview();
     }
 
+    /// Reopens the text field on an existing text markup.
+    fn edit_text(&self, id: AnnotationId) {
+        let (origin, text, w, h) = {
+            let st = self.state.borrow();
+            let Some(Shape::Text { origin, text, .. }) = st
+                .project
+                .markups
+                .iter()
+                .find(|m| m.id == id)
+                .map(|m| &m.shape)
+            else {
+                return;
+            };
+            (
+                *origin,
+                text.clone(),
+                st.project.width as f32,
+                st.project.height as f32,
+            )
+        };
+        {
+            let mut st = self.state.borrow_mut();
+            st.text_at = Some(origin);
+            st.editing = Some(id);
+            st.selected = Some(id);
+            st.drag = None;
+        }
+        self.window.set_text_edit_text(text.into());
+        self.window.set_text_edit_x(origin.x / w);
+        self.window.set_text_edit_y(origin.y / h);
+        self.window.set_text_edit_visible(true);
+        self.sync_markups();
+    }
+
     fn commit_text(&self, text: &str) {
         self.window.set_text_edit_visible(false);
         let text = text.trim();
@@ -1057,6 +1331,29 @@ impl Editor {
             let Some(origin) = st.text_at.take() else {
                 return;
             };
+            if let Some(id) = st.editing.take() {
+                let before = st.project.clone();
+                if text.is_empty() {
+                    st.project.markups.retain(|m| m.id != id);
+                    st.selected = None;
+                } else if let Some(Shape::Text { text: old, .. }) = st
+                    .project
+                    .markups
+                    .iter_mut()
+                    .find(|m| m.id == id)
+                    .map(|m| &mut m.shape)
+                {
+                    *old = text.to_string();
+                }
+                if before != st.project {
+                    Self::push_undo(&mut st, before);
+                }
+                drop(st);
+                self.sync_markups();
+                self.sync_history();
+                self.render_preview();
+                return;
+            }
             if text.is_empty() {
                 return;
             }
@@ -1089,7 +1386,10 @@ impl Editor {
     }
 
     fn cancel_text(&self) {
-        self.state.borrow_mut().text_at = None;
+        let mut st = self.state.borrow_mut();
+        st.text_at = None;
+        st.editing = None;
+        drop(st);
         self.window.set_text_edit_visible(false);
     }
 
@@ -1172,9 +1472,16 @@ impl Editor {
     // ----- keyboard ----------------------------------------------------------------------
 
     fn key(self: &Rc<Self>, text: &str, command: bool, shift: bool) -> bool {
+        if self.window.get_shortcuts_open() {
+            if text == SharedString::from(Key::Escape).as_str() || text == "?" {
+                self.window.set_shortcuts_open(false);
+            }
+            return true;
+        }
         if self.window.get_export_open() {
             if text == SharedString::from(Key::Escape).as_str()
                 && self.window.get_export_state() != 1
+                && !self.window.get_export_busy()
             {
                 self.window.set_export_open(false);
             }
@@ -1199,6 +1506,18 @@ impl Editor {
         } else if is(Key::Delete) || is(Key::Backspace) {
             self.delete_selected();
         } else if is(Key::Escape) {
+            // First Escape leaves the tool and selection, the next one clears the I/O marks.
+            let idle = {
+                let st = self.state.borrow();
+                st.selected.is_none() && st.tool == Tool::Select && st.text_at.is_none()
+            };
+            if idle {
+                let mut st = self.state.borrow_mut();
+                st.mark_in = None;
+                st.mark_out = None;
+                drop(st);
+                self.sync_timeline();
+            }
             self.cancel_text();
             self.set_tool(Tool::Select);
             self.state.borrow_mut().selected = None;
@@ -1208,16 +1527,18 @@ impl Editor {
         } else if is(Key::End) {
             self.jump(true);
         } else {
-            let (playing, speed) = {
+            let (playing, speed, rate) = {
                 let st = self.state.borrow();
-                (st.playing, st.speed)
+                (st.playing, st.speed, st.rate)
             };
             match lower.as_str() {
                 " " => self.toggle_play(),
+                "?" => self.window.set_shortcuts_open(true),
                 "k" => self.pause(),
                 // Pressing L or J again doubles the speed, up to 4×.
                 "l" if playing && speed > 0.0 => self.play((speed * 2.0).min(4.0)),
-                "l" => self.play(1.0),
+                "l" => self.play(rate),
+                "m" => self.toggle_mute(),
                 "j" if playing && speed < 0.0 => self.play_reverse((-speed * 2.0).min(4.0)),
                 "j" => self.play_reverse(1.0),
                 "i" => self.mark(false),
@@ -1250,7 +1571,51 @@ impl Editor {
 
     // ----- export ------------------------------------------------------------------------
 
+    /// Output heights and frame rates worth offering: never larger than the source.
+    fn export_choices(&self) -> (Vec<Option<u32>>, Vec<Option<u32>>) {
+        let st = self.state.borrow();
+        let heights = std::iter::once(None)
+            .chain(
+                [2160, 1080, 720]
+                    .into_iter()
+                    .filter(|h| *h < st.project.height)
+                    .map(Some),
+            )
+            .collect();
+        let rates = std::iter::once(None)
+            .chain(
+                [60, 30, 15]
+                    .into_iter()
+                    .filter(|fps| st.info.fps <= 0.0 || f64::from(*fps) < st.info.fps - 0.5)
+                    .map(Some),
+            )
+            .collect();
+        (heights, rates)
+    }
+
+    fn sync_export_choices(&self) {
+        let (heights, rates) = self.export_choices();
+        let label = |v: &Option<u32>, unit: &str| match v {
+            None => SharedString::from("Original"),
+            Some(2160) if unit == "p" => "4K".into(),
+            Some(n) if unit == "p" => format!("{n}p").into(),
+            Some(n) => format!("{n} fps").into(),
+        };
+        let w = &self.window;
+        let items: Vec<SharedString> = heights.iter().map(|h| label(h, "p")).collect();
+        w.set_export_resolution_items(ModelRc::from(items.as_slice()));
+        let items: Vec<SharedString> = rates.iter().map(|r| label(r, "fps")).collect();
+        w.set_export_fps_items(ModelRc::from(items.as_slice()));
+        if w.get_export_resolution() as usize >= heights.len() {
+            w.set_export_resolution(0);
+        }
+        if w.get_export_fps() as usize >= rates.len() {
+            w.set_export_fps(0);
+        }
+    }
+
     fn export_options(&self) -> ExportOptions {
+        let (heights, rates) = self.export_choices();
         let st = self.state.borrow();
         let w = &self.window;
         let format = match w.get_export_format() {
@@ -1258,12 +1623,10 @@ impl Editor {
             2 => VideoFormat::Gif,
             _ => VideoFormat::Mp4,
         };
-        // Never scale up or invent frames.
-        let height = [None, Some(2160), Some(1080), Some(720)]
-            [w.get_export_resolution().clamp(0, 3) as usize]
-            .filter(|h| *h < st.project.height);
-        let fps = [None, Some(60), Some(30), Some(15)][w.get_export_fps().clamp(0, 3) as usize]
-            .filter(|fps| st.info.fps <= 0.0 || f64::from(*fps) < st.info.fps - 0.5);
+        let pick =
+            |choices: &[Option<u32>], i: i32| choices.get(i.max(0) as usize).copied().flatten();
+        let height = pick(&heights, w.get_export_resolution());
+        let fps = pick(&rates, w.get_export_fps());
         ExportOptions {
             format,
             height,
@@ -1278,9 +1641,33 @@ impl Editor {
             return;
         }
         self.pause();
+        self.sync_export_choices();
+        self.window.set_export_notice("".into());
         self.window.set_export_state(0);
         self.window.set_export_open(true);
         self.refresh_export_note();
+    }
+
+    /// Rough output size: the source's bitrate scaled to the kept length, pixels and frame rate.
+    fn estimated_size(&self, options: &ExportOptions, method: ExportMethod) -> Option<f64> {
+        let st = self.state.borrow();
+        if options.format == VideoFormat::Gif || st.project.duration <= 0.0 {
+            return None;
+        }
+        let bytes = std::fs::metadata(&st.project.source).ok()?.len() as f64;
+        let mut estimate = bytes * st.project.output_duration() / st.project.duration;
+        if let ExportMethod::Reencode { .. } = method {
+            if let Some(h) = options.height {
+                let k = f64::from(h) / f64::from(st.project.height.max(1));
+                estimate *= k * k;
+            }
+            if let Some(fps) = options.fps
+                && st.info.fps > 0.0
+            {
+                estimate *= f64::from(fps) / st.info.fps;
+            }
+        }
+        Some(estimate)
     }
 
     /// Summary and hint under the export options.
@@ -1301,14 +1688,15 @@ impl Editor {
         } else {
             format!("{w} × {h}")
         };
-        self.window.set_export_summary(
-            format!(
-                "{} · {size}",
-                model::format_time(st.project.output_duration())
-            )
-            .into(),
-        );
         let method = snaptern_media::export_method(&st.project, &options, &st.info, None);
+        let length = model::format_time(st.project.output_duration());
+        drop(st);
+        let estimate = self
+            .estimated_size(&options, method)
+            .map(|bytes| format!(" · about {}", model::format_size(bytes)))
+            .unwrap_or_default();
+        self.window
+            .set_export_summary(format!("{length} · {size}{estimate}").into());
         let note = match (method, options.format) {
             (ExportMethod::StreamCopy, _) => {
                 "Lossless and instant: the video is trimmed without re-encoding.".to_string()
@@ -1344,9 +1732,15 @@ impl Editor {
             .set_directory(existing_ancestor(&default_dir))
             .set_file_name(format!("{stem} edited.{extension}"))
             .add_filter(extension.to_uppercase(), &[extension]);
+        // One save dialog at a time: the sheet's buttons wait for this one.
+        self.window.set_export_busy(true);
         let weak = Rc::downgrade(self);
         let _ = slint::spawn_local(async move {
-            let Some(file) = dialog.save_file().await else {
+            let file = dialog.save_file().await;
+            if let Some(editor) = weak.upgrade() {
+                editor.window.set_export_busy(false);
+            }
+            let Some(file) = file else {
                 return;
             };
             let mut output = file.path().to_path_buf();
@@ -1402,7 +1796,19 @@ impl Editor {
         match result {
             Ok(()) => {
                 w.set_export_progress(1.0);
-                w.set_export_message(format!("Saved to {}", display_path(&job.output)).into());
+                let name = job
+                    .output
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                w.set_export_message(name.into());
+                w.set_export_detail(
+                    job.output
+                        .parent()
+                        .map(|dir| format!("in {}", display_path(dir)))
+                        .unwrap_or_default()
+                        .into(),
+                );
                 w.set_export_state(2);
                 self.app.add_recent(job.output.clone());
                 crate::home::refresh(&self.app);
@@ -1412,6 +1818,7 @@ impl Editor {
                 let _ = std::fs::remove_file(&job.output);
                 if matches!(error, MediaError::Cancelled) || job.cancel.load(Ordering::Relaxed) {
                     // Back to the options, ready to try again.
+                    w.set_export_notice("Export cancelled. Nothing was saved.".into());
                     w.set_export_state(0);
                 } else {
                     let message = match &error {
@@ -1441,6 +1848,8 @@ impl Editor {
     /// Stops background work and frees the window after the current event.
     fn closed(&self) {
         self.reverse_timer.stop();
+        self.stop_audio();
+        self.audio.borrow_mut().take();
         self.cancel_export();
         if let Some(decoder) = &self.decoder {
             decoder.stop();
@@ -1536,6 +1945,12 @@ fn connect(editor: &Rc<Editor>) {
     on!(on_remove_cut, |e, index| e
         .remove_cut(index.max(0) as usize));
     on!(on_mark, |e, out| e.mark(out));
+    on!(on_cut_time, |e, index, start, end, done| e.cut_time(
+        index.max(0) as usize,
+        f64::from(start),
+        f64::from(end),
+        done
+    ));
     on!(on_cut_selection, |e| e.cut_selection());
     on!(on_canvas_pointer, |e, kind, x, y, display_width| e
         .canvas_pointer(kind, x, y, display_width));
@@ -1543,6 +1958,25 @@ fn connect(editor: &Rc<Editor>) {
     on!(on_text_cancelled, |e| e.cancel_text());
     on!(on_export_options_changed, |e| e.open_export());
     on!(on_export_start, |e| e.start_export());
+    on!(on_export_retry, |e| {
+        e.window.set_export_notice("".into());
+        e.window.set_export_state(0);
+        e.refresh_export_note();
+    });
+    on!(on_export_copy_error, |e| {
+        let message = e.window.get_export_message();
+        match crate::clipboard::copy_text(&message) {
+            Ok(()) => e.toast("Error copied"),
+            Err(error) => log::warn!("copying the error failed: {error}"),
+        }
+    });
+    on!(on_toggle_mute, |e| e.toggle_mute());
+    on!(on_cycle_rate, |e| e.cycle_rate());
+    on!(on_toggle_clicks, |e| e.toggle_clicks());
+    on!(on_deselect, |e| {
+        e.state.borrow_mut().selected = None;
+        e.sync_markups();
+    });
     on!(on_export_cancel, |e| e.cancel_export());
     on!(on_export_reveal, |e| {
         if let Some(path) = &e.state.borrow().exported {
@@ -1555,6 +1989,15 @@ fn connect(editor: &Rc<Editor>) {
             match crate::clipboard::copy_text(&path.to_string_lossy()) {
                 Ok(()) => e.toast("Path copied"),
                 Err(error) => log::warn!("copying the path failed: {error}"),
+            }
+        }
+    });
+    on!(on_export_copy_file, |e| {
+        let path = e.state.borrow().exported.clone();
+        if let Some(path) = path {
+            match crate::clipboard::copy_files(&[path]) {
+                Ok(()) => e.toast("Video copied: paste it into a chat, mail or folder"),
+                Err(error) => log::warn!("copying the video failed: {error}"),
             }
         }
     });
