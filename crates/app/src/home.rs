@@ -166,7 +166,10 @@ fn check_clipboard(home: &Home) {
         let found = match crate::clipboard::paste() {
             Some(crate::clipboard::Pasted::Image(img)) => {
                 let hash = image_hash(&img);
-                if shown == Some(hash) {
+                if crate::clipboard::is_own_image(hash) {
+                    // Snaptern's own capture is already first in Recent.
+                    Found::Nothing
+                } else if shown == Some(hash) {
                     Found::Same
                 } else {
                     let thumb = clip_thumbnail(&img);
@@ -203,11 +206,7 @@ fn check_clipboard(home: &Home) {
 }
 
 fn image_hash(img: &RgbaImage) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    img.dimensions().hash(&mut hasher);
-    img.as_raw().hash(&mut hasher);
-    hasher.finish()
+    crate::clipboard::image_hash(img)
 }
 
 fn clip_thumbnail(img: &RgbaImage) -> RgbaImage {

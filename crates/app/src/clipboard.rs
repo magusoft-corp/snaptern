@@ -98,7 +98,24 @@ fn worker() -> anyhow::Result<&'static Sender<Request>> {
 
 /// Puts the image on the clipboard. Returns once the request is queued; the encoding
 /// happens on the clipboard thread.
+/// Fingerprint of an image's pixels (to recognise one Snaptern copied itself).
+pub fn image_hash(img: &image::RgbaImage) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    img.dimensions().hash(&mut hasher);
+    img.as_raw().hash(&mut hasher);
+    hasher.finish()
+}
+
+static OWN_IMAGE: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+/// Whether `hash` ([`image_hash`]) is the image Snaptern itself put on the clipboard last.
+pub fn is_own_image(hash: u64) -> bool {
+    *OWN_IMAGE.lock().unwrap_or_else(|e| e.into_inner()) == Some(hash)
+}
+
 pub fn copy_image(image: &image::RgbaImage) -> anyhow::Result<()> {
+    *OWN_IMAGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(image_hash(image));
     worker()?
         .send(Request::Image(image.clone()))
         .map_err(|_| anyhow::anyhow!("clipboard unavailable"))

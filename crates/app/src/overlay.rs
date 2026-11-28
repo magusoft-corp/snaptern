@@ -784,6 +784,7 @@ impl Session {
                 self.remember_area(idx);
                 close();
                 crate::capture_flow::copy_and_confirm(&app, &img);
+                crate::notice::keep_unsaved(&app, &img);
             }
             "save" => {
                 let Some(img) = s.final_image() else { return };
@@ -796,6 +797,7 @@ impl Session {
                 let scale = s.scale;
                 self.remember_area(idx);
                 close();
+                crate::notice::keep_unsaved(&app, &img);
                 crate::editor::open_image(&app, img, scale);
             }
             "pin" => {

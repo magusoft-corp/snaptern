@@ -1094,8 +1094,11 @@ impl EditorWin {
         let (pw, ph) = (r.width.round(), r.height.round());
         let scale = ed.doc.state.scale_factor;
         let size = if (scale - 1.0).abs() > 0.01 {
+            // "@2x", "@1.5x", "@1.25x": at most two decimals.
+            let factor = format!("{scale:.2}");
+            let factor = factor.trim_end_matches('0').trim_end_matches('.');
             format!(
-                "{pw} × {ph} px  ·  {} × {} pt @{scale}x",
+                "{pw} × {ph} px  ·  {} × {} pt @{factor}x",
                 (pw / scale).round(),
                 (ph / scale).round()
             )
@@ -1625,6 +1628,10 @@ impl EditorWin {
                 'r' => self.action("rotate-cw"),
                 'w' => {
                     self.request_close();
+                    true
+                }
+                'q' => {
+                    self.app.quit();
                     true
                 }
                 _ => false,

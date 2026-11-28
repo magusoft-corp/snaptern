@@ -549,6 +549,15 @@ fn constrain_crop(old: Rect, moved: Rect, index: usize, aspect: f32, bounds: Rec
     }
 }
 
+/// Annotations that change what text recognition can read: inserted images add text,
+/// redact, blur and pixelate hide it.
+fn shapes_text(shape: &Shape) -> bool {
+    matches!(
+        shape,
+        Shape::Image { .. } | Shape::Redact { .. } | Shape::Blur { .. } | Shape::Pixelate { .. }
+    )
+}
+
 impl Editor {
     pub fn new(doc: Document) -> Self {
         let saved = (doc.state.clone(), doc.base.clone());
@@ -1260,8 +1269,15 @@ impl Editor {
             }
             _ => {}
         }
-        // Selection handles win over everything (curve arrows, resize shapes).
-        if let Some((id, index)) = self.handle_at(p, tol) {
+        // Selection handles win (curve arrows, resize shapes), but with a drawing tool only
+        // for a shape that tool made: a redact drag next to a selected blur is a new box.
+        if let Some((id, index)) = self.handle_at(p, tol).filter(|(id, _)| {
+            self.tool == Tool::Select
+                || self
+                    .doc
+                    .get(*id)
+                    .is_some_and(|a| Tool::for_shape(&a.shape) == self.tool)
+        }) {
             self.begin_gesture();
             self.drag = Some(Drag::Handle { id, index });
             return Outcome::None;
@@ -1326,8 +1342,15 @@ impl Editor {
                 Outcome::None
             }
             tool => {
-                // Grab an existing shape with a drawing tool when clicking on the selection.
-                if let Some(id) = hit.filter(|id| Some(*id) == self.selected) {
+                // Grab the selected shape when clicking on it with the tool that made it;
+                // another tool draws a new shape there.
+                if let Some(id) = hit.filter(|id| {
+                    Some(*id) == self.selected
+                        && self
+                            .doc
+                            .get(*id)
+                            .is_some_and(|a| Tool::for_shape(&a.shape) == tool)
+                }) {
                     self.begin_gesture();
                     self.drag = Some(Drag::Move { id, last: p });
                     return Outcome::None;
@@ -1741,34 +1764,38 @@ impl Editor {
         ]
         .iter()
         .for_each(|v| v.to_bits().hash(&mut h));
-        for a in &self.doc.state.annotations {
-            if let Shape::Image { image_id, rect } = &a.shape {
-                image_id.hash(&mut h);
-                [rect.x, rect.y, rect.width, rect.height]
-                    .iter()
-                    .for_each(|v| v.to_bits().hash(&mut h));
-            }
+        for a in self
+            .doc
+            .state
+            .annotations
+            .iter()
+            .filter(|a| shapes_text(&a.shape))
+        {
+            a.id.hash(&mut h);
+            let r = a.bounds();
+            [r.x, r.y, r.width, r.height]
+                .iter()
+                .for_each(|v| v.to_bits().hash(&mut h));
         }
         h.finish()
     }
 
     /// The pixels text recognition reads: the visible (cropped) part of the canvas with
-    /// inserted images, without annotations or backdrop. Returns the image and the
-    /// canvas position of its top-left pixel.
+    /// inserted images and with redacted, blurred or pixelated areas hidden (so text the
+    /// user covered is never copied or searched), without other annotations or backdrop.
+    /// Returns the image and the canvas position of its top-left pixel.
     pub fn text_source(&self) -> (Arc<RgbaImage>, Point) {
-        let has_images = self
+        let shaped = self
             .doc
             .state
             .annotations
             .iter()
-            .any(|a| matches!(a.shape, Shape::Image { .. }));
-        if !has_images && self.doc.state.crop.is_none() {
+            .any(|a| shapes_text(&a.shape));
+        if !shaped && self.doc.state.crop.is_none() {
             return (self.doc.base.clone(), self.doc.state.base_offset);
         }
         let mut doc = self.doc.clone();
-        doc.state
-            .annotations
-            .retain(|a| matches!(a.shape, Shape::Image { .. }));
+        doc.state.annotations.retain(|a| shapes_text(&a.shape));
         doc.state.backdrop.enabled = false;
         doc.state.rotation = Default::default();
         let size = doc.state.canvas;
@@ -1854,6 +1881,24 @@ mod tests {
         e.pointer_down(Point::new(a.0, a.1), 4.0, mods);
         e.pointer_move(Point::new((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), mods);
         e.pointer_up(Point::new(b.0, b.1), mods);
+    }
+
+    #[test]
+    fn another_tool_draws_next_to_the_selected_shape() {
+        let mut e = editor();
+        e.set_tool(Tool::Blur);
+        drag(&mut e, (10.0, 10.0), (60.0, 40.0), M);
+        let blur = e.doc.state.annotations[0].clone();
+        // Redact starting on the blur's corner handle: a new box, the blur stays.
+        e.set_tool(Tool::Redact);
+        drag(&mut e, (61.0, 42.0), (120.0, 90.0), M);
+        assert_eq!(e.doc.state.annotations.len(), 2);
+        assert_eq!(e.doc.state.annotations[0], blur);
+        // The same tool still resizes its own shape from the handle.
+        e.set_tool(Tool::Redact);
+        let before = e.doc.state.annotations.len();
+        drag(&mut e, (120.0, 90.0), (140.0, 100.0), M);
+        assert_eq!(e.doc.state.annotations.len(), before);
     }
 
     #[test]
@@ -2259,15 +2304,18 @@ mod tests {
         let (img, origin) = e.text_source();
         assert_eq!(img.dimensions(), (100, 50));
         assert_eq!(origin, Point::new(20.0, 10.0));
-        // Annotations aren't read, inserted images are.
+        // Drawn shapes aren't read; redacted areas stay hidden; inserted images are read.
         e.mutate(|doc| doc.state.crop = None);
-        e.set_tool(Tool::Redact);
+        e.set_tool(Tool::Rect);
         drag(&mut e, (0.0, 0.0), (50.0, 50.0), M);
+        e.set_tool(Tool::Redact);
+        drag(&mut e, (100.0, 60.0), (140.0, 90.0), M);
         let key = e.text_source_key();
         e.insert_image(RgbaImage::from_pixel(10, 10, image::Rgba([1, 2, 3, 255])));
         assert_ne!(e.text_source_key(), key);
         let (img, origin) = e.text_source();
         assert_eq!(img.get_pixel(5, 5).0, [200, 200, 200, 255]);
+        assert_ne!(img.get_pixel(120, 75).0, [200, 200, 200, 255], "redacted");
         let Shape::Image { rect: r, .. } = e.doc.state.annotations.last().unwrap().shape else {
             panic!("no image layer");
         };

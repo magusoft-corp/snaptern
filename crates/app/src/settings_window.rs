@@ -415,6 +415,8 @@ fn populate(app: &Rc<App>, ui: &SettingsUi, live: bool) {
     w.set_record_system_audio(s.record_system_audio && system_audio.is_ok());
     w.set_record_show_clicks(s.record_show_clicks);
     w.set_record_camera(s.record_camera);
+    w.set_capture_backdrop_set(s.capture_backdrop.is_some());
+    w.set_video_style_set(s.video_style.is_some());
     w.set_record_keystrokes(s.record_keystrokes);
     w.set_keystrokes_supported(snaptern_capture::keystrokes_supported());
     w.set_camera_supported(snaptern_capture::camera_supported());
@@ -633,6 +635,25 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
         }
     });
 
+    w.on_clear_default_look({
+        let app = app.clone();
+        let weak = w.as_weak();
+        move |kind| {
+            {
+                let mut s = app.settings.borrow_mut();
+                if kind == 0 {
+                    s.capture_backdrop = None;
+                } else {
+                    s.video_style = None;
+                }
+            }
+            app.save_settings();
+            if let Some(w) = weak.upgrade() {
+                w.set_capture_backdrop_set(app.settings.borrow().capture_backdrop.is_some());
+                w.set_video_style_set(app.settings.borrow().video_style.is_some());
+            }
+        }
+    });
     w.on_record_shortcut({
         let weak = Rc::downgrade(ui);
         move |index| {
@@ -807,6 +828,8 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
 }
 
 fn close(app: &Rc<App>) {
+    // A row still recording gives the shortcuts back.
+    crate::hotkeys::intercept(None);
     // Flush a pending debounced save, then free the window after this event.
     app.save_settings();
     slint::Timer::single_shot(Duration::ZERO, || {
@@ -835,6 +858,41 @@ fn set_recording(ui: &SettingsUi, index: Option<usize>) {
     ui.recording.set(index);
     ui.window
         .set_recording_index(index.map_or(-1, |i| i as i32));
+    crate::hotkeys::intercept(
+        index.map(|_| Rc::new(own_shortcut_pressed) as crate::hotkeys::Interceptor),
+    );
+}
+
+/// Action ids of the shortcut rows, in `SHORTCUT_TITLES` order.
+const SHORTCUT_ACTIONS: [&str; 7] = [
+    "capture-area",
+    "capture-screen",
+    "capture-window",
+    "repeat-area",
+    "record-screen",
+    "ocr-area",
+    "color-picker",
+];
+
+/// One of Snaptern's own shortcuts was pressed while a row records: say which row has it
+/// (pressing a row's own shortcut just keeps it).
+fn own_shortcut_pressed(action: &str) {
+    let Some(ui) = SETTINGS.with(|s| s.borrow().clone()) else {
+        return;
+    };
+    let Some(index) = ui.recording.get() else {
+        return;
+    };
+    match SHORTCUT_ACTIONS.iter().position(|a| *a == action) {
+        Some(other) if other == index => set_recording(&ui, None),
+        Some(other) => {
+            ui.window.set_shortcut_error(
+                format!("Already used by “{}”.", SHORTCUT_TITLES[other]).into(),
+            );
+            ui.window.set_shortcut_error_index(index as i32);
+        }
+        None => {}
+    }
 }
 
 fn key_recorded(app: &Rc<App>, ui: &SettingsUi, code: &str) {
@@ -998,6 +1056,15 @@ fn accelerator(mods: Mods, code: &str, mac: bool) -> Result<String, String> {
     } else {
         (mods.ctrl, mods.logo)
     };
+    // Ctrl+W, ⌘C…: every app uses these; a global shortcut would take them away.
+    if primary && !secondary && !mods.alt && !mods.shift && key.chars().count() == 1 {
+        let name = if mac { "⌘" } else { "Ctrl+" };
+        return Err(format!(
+            "{name}{} is used by other apps. Add {} to it.",
+            key.to_uppercase(),
+            if mac { "⇧ or ⌥" } else { "Shift or Alt" }
+        ));
+    }
     let mut parts = Vec::new();
     if primary {
         parts.push("CmdOrCtrl");
@@ -1633,6 +1700,18 @@ mod tests {
         };
         assert!(accelerator(shift, "Digit4", true).is_err());
         assert!(accelerator(Mods::default(), "Fn", false).is_err());
+        // Plain Ctrl/⌘ + a letter belongs to every app (Ctrl+W, ⌘C).
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
+        assert!(accelerator(ctrl, "KeyW", false).is_err());
+        let cmd = Mods {
+            logo: true,
+            ..Mods::default()
+        };
+        assert!(accelerator(cmd, "KeyC", true).is_err());
+        assert!(accelerator(ctrl, "F5", false).is_ok());
     }
 
     #[test]

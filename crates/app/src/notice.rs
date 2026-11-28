@@ -84,6 +84,34 @@ fn unsaved_in(dir: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, p)| p).collect()
 }
 
+/// Keeps a capture that wasn't saved (copied from quick markup, opened in the editor) in
+/// Recent for a day, like the ones announced by the capture card.
+pub fn keep_unsaved(app: &Rc<App>, image: &image::RgbaImage) {
+    let id = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.app = Rc::downgrade(app);
+        s.next_id += 1;
+        s.next_id
+    });
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let cached = captures_dir().join(format!("{stamp}-{}-{id}.png", std::process::id()));
+    let image = image.clone();
+    std::thread::spawn(move || {
+        let _ = std::fs::create_dir_all(captures_dir());
+        let _ = thumbnail(&image, 360).save(thumb_path(&cached));
+        match image.save(&cached) {
+            Ok(()) => {
+                let _ = slint::invoke_from_event_loop(|| {
+                    if let Some(app) = STATE.with(|s| s.borrow().app.upgrade()) {
+                        crate::home::refresh(&app);
+                    }
+                });
+            }
+            Err(e) => log::warn!("caching the capture failed: {e}"),
+        }
+    });
+}
+
 /// Whether `path` is an unsaved capture in the cache folder.
 pub fn is_unsaved_capture(path: &Path) -> bool {
     path.parent() == Some(captures_dir().as_path())

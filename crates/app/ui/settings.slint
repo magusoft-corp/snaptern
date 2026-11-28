@@ -464,6 +464,11 @@ export component SettingsWindow inherits Window {
     in-out property <bool> record-camera;
     in property <bool> camera-supported;
     in-out property <bool> record-keystrokes;
+    // A default look was saved with "Use for New Screenshots / Recordings".
+    in property <bool> capture-backdrop-set;
+    in property <bool> video-style-set;
+    // 0 screenshots, 1 recordings.
+    callback clear-default-look(int);
     in property <bool> keystrokes-supported;
     // 0 Editable, 1 In video, 2 Hidden (`record_cursor`).
     in-out property <int> record-cursor-index;
@@ -676,6 +681,17 @@ export component SettingsWindow inherits Window {
                             detail: "Save Only always saves.";
                             checked: true;
                             enabled: false;
+                        }
+
+                        if root.capture-backdrop-set: RowSeparator { }
+
+                        if root.capture-backdrop-set: FormRow {
+                            label: "Default backdrop";
+                            detail: "New screenshots open with the backdrop you chose in the editor.";
+                            PillButton {
+                                text: "Remove";
+                                clicked => { root.clear-default-look(0); }
+                            }
                         }
                     }
 
@@ -994,6 +1010,17 @@ export component SettingsWindow inherits Window {
                             detail: "Shows shortcuts like Ctrl+S on screen. Only key combinations and keys like Enter are kept, never what you type.";
                             checked <=> root.record-keystrokes;
                             toggled(on) => { root.set-bool("record-keystrokes", on); }
+                        }
+
+                        if root.video-style-set: RowSeparator { }
+
+                        if root.video-style-set: FormRow {
+                            label: "Default look";
+                            detail: "New recordings open with the backdrop, cursor and motion you chose in the editor.";
+                            PillButton {
+                                text: "Remove";
+                                clicked => { root.clear-default-look(1); }
+                            }
                         }
                     }
 

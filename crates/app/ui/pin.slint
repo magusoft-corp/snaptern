@@ -23,6 +23,7 @@ export component PinWindow inherits Window {
     // Wheel delta (logical px) and modifiers (alt, control/command).
     callback wheel(length, bool, bool);
     callback close-pin();
+    callback quit();
     callback copy();
     callback save();
     callback edit();
@@ -132,6 +133,10 @@ export component PinWindow inherits Window {
             }
             if (ev.modifiers.control || ev.modifiers.meta) && (ev.text == "c" || ev.text == "C") {
                 root.copy();
+                return accept;
+            }
+            if (ev.modifiers.control || ev.modifiers.meta) && (ev.text == "q" || ev.text == "Q") {
+                root.quit();
                 return accept;
             }
             return reject;

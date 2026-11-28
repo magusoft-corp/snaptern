@@ -18,6 +18,8 @@ struct Pin {
     image: Rc<image::RgbaImage>,
     /// Displayed image size (logical px) at zoom 1.
     base: (f32, f32),
+    /// HiDPI scale of the capture (physical pixels per point), for the editor.
+    scale: f32,
     zoom: Cell<f32>,
     label_timer: slint::Timer,
 }
@@ -57,6 +59,7 @@ pub fn pin_image_at(app: &Rc<App>, image: image::RgbaImage, at: Option<(f32, f32
         window,
         image: Rc::new(image),
         base,
+        scale,
         zoom: Cell::new(1.0),
         label_timer: slint::Timer::default(),
     });
@@ -100,6 +103,8 @@ fn wire(app: &Rc<App>, pin: &Rc<Pin>) {
     let w = &pin.window;
     let id = pin.id;
     w.on_close_pin(move || close(id));
+    let a = app.clone();
+    w.on_quit(move || a.quit());
     let weak = Rc::downgrade(pin);
     w.on_wheel(move |dy, alt, _ctrl| {
         let Some(pin) = weak.upgrade() else { return };
@@ -135,8 +140,7 @@ fn wire(app: &Rc<App>, pin: &Rc<Pin>) {
     let a = app.clone();
     w.on_edit(move || {
         if let Some(pin) = weak.upgrade() {
-            let scale = pin.image.width() as f32 / pin.base.0.max(1.0);
-            crate::editor::open_image(&a, (*pin.image).clone(), scale);
+            crate::editor::open_image(&a, (*pin.image).clone(), pin.scale);
             close(pin.id);
         }
     });

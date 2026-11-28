@@ -1614,6 +1614,7 @@ impl Editor {
                 "y" => self.undo(true),
                 "e" => self.open_export(),
                 "w" => self.close(),
+                "q" => self.app.quit(),
                 _ => return false,
             }
             return true;

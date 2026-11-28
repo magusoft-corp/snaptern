@@ -210,9 +210,15 @@ pub fn after_capture(app: &Rc<App>, image: image::RgbaImage, scale_factor: f32) 
         // Quick markup happens inside the overlay; captures that never showed the
         // overlay (screen, window, repeat) open the editor instead.
         AfterCapture::OpenEditor | AfterCapture::QuickMarkup => {
+            if saved.is_none() {
+                crate::notice::keep_unsaved(app, &image);
+            }
             crate::editor::open_capture(app, image, scale_factor, saved)
         }
         AfterCapture::CopyOnly | AfterCapture::SaveOnly => {
+            if saved.is_none() {
+                crate::notice::keep_unsaved(app, &image);
+            }
             // A failed copy already showed its error.
             if let Some(text) = confirmation(copied, saved.as_deref()) {
                 crate::toast::show(&text);

@@ -89,6 +89,27 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    /// While Settings records a shortcut, Snaptern's own shortcuts go here instead of
+    /// running (the global grab would otherwise swallow the key press).
+    static INTERCEPT: RefCell<Option<Interceptor>> = const { RefCell::new(None) };
+}
+
+/// Receives the action id of an intercepted shortcut.
+pub type Interceptor = Rc<dyn Fn(&str)>;
+
+/// Routes activations of Snaptern's shortcuts (by action id) to `f` instead of running them;
+/// `None` restores normal behaviour.
+pub fn intercept(f: Option<Interceptor>) {
+    INTERCEPT.with(|i| *i.borrow_mut() = f);
+}
+
+/// Hands `action` to the interceptor, if one is set.
+fn intercepted(action: &str) -> bool {
+    let Some(f) = INTERCEPT.with(|i| i.borrow().clone()) else {
+        return false;
+    };
+    f(action);
+    true
 }
 
 pub fn disabled() -> bool {
@@ -202,6 +223,7 @@ fn fire(id: u32) {
         Some((state.app.upgrade()?, action))
     });
     if let Some((app, action)) = found
+        && !intercepted(action)
         && let Some(cmd) = command_for(action)
     {
         app.dispatch(cmd);
@@ -398,6 +420,9 @@ mod portal {
             let id = ev.shortcut_id().to_string();
             log::info!("global shortcut activated: {id}");
             let _ = slint::invoke_from_event_loop(move || {
+                if super::intercepted(&id) {
+                    return;
+                }
                 let app = APP.with(|a| a.borrow().upgrade());
                 if let (Some(app), Some(cmd)) = (app, command_for(&id)) {
                     app.dispatch(cmd);
