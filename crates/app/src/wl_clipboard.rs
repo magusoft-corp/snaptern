@@ -197,9 +197,7 @@ fn start(display: *mut wayland_sys::client::wl_display) -> anyhow::Result<Worker
         .name("snaptern-wl-clipboard".into())
         .spawn(move || {
             use std::os::fd::AsRawFd;
-            let mut loops = 0u64;
             loop {
-                loops += 1;
                 if let Ok(mut s) = shared.lock() {
                     match queue.dispatch_pending(&mut s) {
                         Ok(n) if n > 0 => log::debug!("wayland clipboard: {n} events"),
@@ -210,9 +208,7 @@ fn start(display: *mut wayland_sys::client::wl_display) -> anyhow::Result<Worker
                         }
                     }
                 }
-                if loops % 20 == 0 {
-                    log::debug!("wayland clipboard loop {loops}");
-                }
+
                 let _ = queue.flush();
                 // Another reader (winit) may be reading the socket; then just retry.
                 let Some(guard) = queue.prepare_read() else {
