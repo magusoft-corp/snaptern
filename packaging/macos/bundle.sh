@@ -26,9 +26,11 @@ install -m 644 "$here/Info.plist" "$contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${version%%[-+]*}" "$contents/Info.plist"
 plutil -lint "$contents/Info.plist"
 
-# Sign each Mach-O explicitly, then seal the app bundle.
+# Sign each Mach-O explicitly (helpers first: signing the main executable checks the
+# other code next to it), then seal the app bundle.
 for file in "$macos/"*; do
-    codesign --force --sign - "$file"
+    [ "$(basename "$file")" = snaptern ] || codesign --force --sign - "$file"
 done
+codesign --force --sign - "$macos/snaptern"
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
