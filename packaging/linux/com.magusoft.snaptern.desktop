@@ -2,7 +2,8 @@
 Type=Application
 Name=Snaptern
 Comment=Capture and edit screenshots and screen recordings
-Exec=snaptern
+Exec=snaptern %F
 Icon=com.magusoft.snaptern
 Terminal=false
 Categories=Graphics;2DGraphics;RasterGraphics;
+MimeType=image/png;image/jpeg;image/webp;image/bmp;image/gif;image/tiff;
