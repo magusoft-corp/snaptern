@@ -14,7 +14,21 @@ scripts/gnome-headless/run.sh target/debug/snaptern scripts/gnome-headless/scena
 - `rd.py` — persistent virtual keyboard (evdev keycodes from a FIFO); `keys.py` one-shot.
 - `press_button.py NAME` — presses a Snaptern button through AT-SPI (accessibility).
 - `gtkread.py` — focused GTK 4 app printing the clipboard's mime types.
+- `atspi_dump.py [APP]` — prints the accessibility tree (windows, buttons, labels), e.g.
+  `atspi_dump.py global-shortcuts-provider` for GNOME's "Add Keyboard Shortcuts" dialog.
+
+Scenarios (each prints `PASS`/`FAIL` lines; run with `2>/dev/null` to hide session noise):
+
+| Scenario | Checks |
+|---|---|
+| `scenario-paste.sh` | Ctrl+V on Home opens a copied image |
+| `scenario-shortcuts-fresh.sh` | nothing approved: Home opens GNOME's dialog, Alt+A adds, Alt+Shift+4 fires |
+| `scenario-shortcuts-approved.sh` | approved in dconf, `--background`: binds with no dialog, Alt+Shift+4 fires |
+| `scenario-shortcuts-settings.sh` | `--background` + `snaptern settings`: cancel, status line, Set Up Shortcuts…, Add |
+| `scenario-shortcuts-cancel.sh` | after a cancel the dialog doesn't come back by itself, only via Set Up |
 
 Notes: the shell starts in the Activities overview (closed by `run.sh`); a window only
 has keyboard focus while a virtual keyboard exists (hence the persistent `rd.py`);
-GNOME's access dialogs default to Deny (Tab, Enter to allow).
+GNOME's access dialogs default to Deny (Tab, Enter to allow). GNOME's global-shortcuts
+dialog comes from `gnome-control-center-global-shortcuts-provider` (GTK): Alt+A adds,
+Alt+C cancels; it is shown only while the requesting app has focus.
