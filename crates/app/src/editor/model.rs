@@ -107,7 +107,7 @@ impl Tool {
             Tool::Pen => "Pen",
             Tool::Highlighter => "Highlighter",
             Tool::Text => "Text",
-            Tool::Counter => "Counter",
+            Tool::Counter => "Step",
             Tool::Blur => "Blur",
             Tool::Pixelate => "Pixelate",
             Tool::Redact => "Redact",
@@ -119,25 +119,38 @@ impl Tool {
         }
     }
 
-    pub fn hint(self) -> &'static str {
+    /// Status bar hint, with modifier and key names the platform way.
+    pub fn hint(self) -> String {
+        let shift = super::tips::key("shift");
         match self {
-            Tool::Select => "Click to select · drag to move · ⌫ deletes",
-            Tool::Arrow => "Drag to draw · ⇧ snaps to 45° · drag the middle handle to curve",
-            Tool::Line => "Drag to draw · ⇧ snaps to 45°",
-            Tool::Rect => "Drag to draw · ⇧ for a square",
-            Tool::Ellipse => "Drag to draw · ⇧ for a circle",
-            Tool::Pen => "Draw freely · hold still to turn the stroke into a shape",
-            Tool::Highlighter => "Drag across text to highlight it",
-            Tool::Text => "Click to add text · double-click text to edit",
-            Tool::Counter => "Click to place numbered steps",
-            Tool::Blur => "Drag over the area to blur",
-            Tool::Pixelate => "Drag over the area to pixelate",
-            Tool::Redact => "Drag to cover content with a solid box",
-            Tool::Spotlight => "Drag to highlight an area and dim the rest",
-            Tool::Magnifier => "Press on the detail, drag to place the loupe",
-            Tool::Ruler => "Drag to measure · ⇧ snaps to 45°",
-            Tool::Crop => "Drag the handles · Return to apply · Esc to cancel",
-            Tool::ColorPicker => "Click to pick · ⇧-click for background · drag for area colors",
+            Tool::Select => format!(
+                "Click to select · drag to move · {} deletes",
+                super::tips::key("backspace")
+            ),
+            Tool::Arrow => {
+                format!("Drag to draw · {shift} snaps to 45° · drag the middle handle to curve")
+            }
+            Tool::Line => format!("Drag to draw · {shift} snaps to 45°"),
+            Tool::Rect => format!("Drag to draw · {shift} for a square"),
+            Tool::Ellipse => format!("Drag to draw · {shift} for a circle"),
+            Tool::Pen => "Draw freely · hold still to turn the stroke into a shape".into(),
+            Tool::Highlighter => "Drag across text to highlight it".into(),
+            Tool::Text => "Click to add text · double-click text to edit".into(),
+            Tool::Counter => "Click to place numbered steps".into(),
+            Tool::Blur => "Drag over the area to blur".into(),
+            Tool::Pixelate => "Drag over the area to pixelate".into(),
+            Tool::Redact => "Drag to cover content with a solid box".into(),
+            Tool::Spotlight => "Drag to highlight an area and dim the rest".into(),
+            Tool::Magnifier => "Press on the detail, drag to place the loupe".into(),
+            Tool::Ruler => format!("Drag to measure · {shift} snaps to 45°"),
+            Tool::Crop => format!(
+                "Drag the handles · {} to apply · {} to cancel",
+                super::tips::key("return"),
+                super::tips::key("escape")
+            ),
+            Tool::ColorPicker => {
+                format!("Click to pick · {shift}-click for background · drag for area colors")
+            }
         }
     }
 
@@ -187,7 +200,7 @@ impl Capabilities {
             ),
             width: matches!(
                 tool,
-                Arrow | Line | Rect | Ellipse | Pen | Highlighter | Magnifier | Ruler
+                Arrow | Line | Rect | Ellipse | Pen | Highlighter | Counter | Magnifier | Ruler
             ),
             fill: matches!(tool, Rect | Ellipse),
             line_style: matches!(tool, Arrow | Line | Rect | Ellipse | Pen | Ruler),
@@ -283,6 +296,15 @@ pub struct TextDefaults {
     pub font_size: f32,
     pub bold: bool,
     pub background: Option<Color>,
+    pub align: TextAlign,
+}
+
+/// See [`Editor::save_target`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveTarget {
+    Image(PathBuf),
+    Project(PathBuf),
+    New,
 }
 
 pub struct Editor {
@@ -301,6 +323,8 @@ pub struct Editor {
     last_edit: Option<(String, Instant)>,
     /// Crop rect being edited while the crop tool is active.
     pub crop_draft: Option<Rect>,
+    /// Width / height ratio the crop keeps (None = free).
+    pub crop_aspect: Option<f32>,
     /// Text annotation being edited inline (not drawn by the renderer).
     pub editing: Option<AnnotationId>,
     /// Bumped on every change that affects rendering.
@@ -370,6 +394,11 @@ fn default_amount(tool: Tool) -> f32 {
     }
 }
 
+/// Radius of a numbered step for the inspector's Size (stroke width) value.
+pub fn counter_radius(width: f32) -> f32 {
+    (14.0 + width * 1.5).clamp(12.0, 40.0)
+}
+
 /// Snaps `p` so the segment from `origin` is a multiple of 45°.
 pub fn snap_45(origin: Point, p: Point) -> Point {
     let (dx, dy) = (p.x - origin.x, p.y - origin.y);
@@ -422,6 +451,103 @@ fn move_crop_handle(r: Rect, index: usize, p: Point) -> Rect {
     Rect::from_points(Point::new(x0, y0), Point::new(x1, y1))
 }
 
+/// Largest rect with `aspect` (width / height) centered in `r`.
+pub fn fit_aspect(r: Rect, aspect: f32) -> Rect {
+    if aspect <= 0.0 || r.is_empty() {
+        return r;
+    }
+    let (w, h) = if r.width / r.height > aspect {
+        (r.height * aspect, r.height)
+    } else {
+        (r.width, r.width / aspect)
+    };
+    let c = r.center();
+    Rect::new(c.x - w / 2.0, c.y - h / 2.0, w, h)
+}
+
+/// Rect of size `w × h` placed so that `anchor` sits at fraction (`fx`, `fy`) of it
+/// (0 = left/top edge, 0.5 = center, 1 = right/bottom edge), shrunk about the anchor
+/// (keeping its aspect) until it fits inside `bounds`.
+fn anchored_rect(anchor: Point, (fx, fy): (f32, f32), w: f32, h: f32, bounds: Rect) -> Rect {
+    let room = |a: f32, lo: f32, hi: f32, f: f32| {
+        if f <= 0.0 {
+            hi - a
+        } else if f >= 1.0 {
+            a - lo
+        } else {
+            2.0 * (a - lo).min(hi - a)
+        }
+    };
+    let max_w = room(anchor.x, bounds.x, bounds.right(), fx).max(1.0);
+    let max_h = room(anchor.y, bounds.y, bounds.bottom(), fy).max(1.0);
+    let s = (max_w / w.max(1e-3)).min(max_h / h.max(1e-3)).min(1.0);
+    let (w, h) = (w * s, h * s);
+    Rect::new(anchor.x - fx * w, anchor.y - fy * h, w, h)
+}
+
+/// Crop rect for a new drag from `start` to `p` that keeps `aspect`.
+fn aspect_drag(start: Point, p: Point, aspect: f32, bounds: Rect) -> Rect {
+    let (dx, dy) = (p.x - start.x, p.y - start.y);
+    let (mut w, mut h) = (dx.abs(), dy.abs());
+    if w / h.max(1e-3) > aspect {
+        h = w / aspect;
+    } else {
+        w = h * aspect;
+    }
+    let f = |d: f32| if d < 0.0 { 1.0 } else { 0.0 };
+    anchored_rect(start, (f(dx), f(dy)), w, h, bounds)
+}
+
+/// Re-applies `aspect` to a crop rect whose handle `index` (see [`crop_handles`]) moved,
+/// keeping the opposite corner or edge in place.
+fn constrain_crop(old: Rect, moved: Rect, index: usize, aspect: f32, bounds: Rect) -> Rect {
+    let (w, h) = (moved.width, moved.height);
+    match index {
+        0..=3 => {
+            let (w, h) = if w / h.max(1e-3) > aspect {
+                (w, w / aspect)
+            } else {
+                (h * aspect, h)
+            };
+            let (anchor, f) = match index {
+                0 => (Point::new(old.right(), old.bottom()), (1.0, 1.0)),
+                1 => (Point::new(old.x, old.bottom()), (0.0, 1.0)),
+                2 => (Point::new(old.x, old.y), (0.0, 0.0)),
+                _ => (Point::new(old.right(), old.y), (1.0, 0.0)),
+            };
+            anchored_rect(anchor, f, w, h, bounds)
+        }
+        4 => anchored_rect(
+            Point::new(old.center().x, old.bottom()),
+            (0.5, 1.0),
+            h * aspect,
+            h,
+            bounds,
+        ),
+        6 => anchored_rect(
+            Point::new(old.center().x, old.y),
+            (0.5, 0.0),
+            h * aspect,
+            h,
+            bounds,
+        ),
+        5 => anchored_rect(
+            Point::new(old.x, old.center().y),
+            (0.0, 0.5),
+            w,
+            w / aspect,
+            bounds,
+        ),
+        _ => anchored_rect(
+            Point::new(old.right(), old.center().y),
+            (1.0, 0.5),
+            w,
+            w / aspect,
+            bounds,
+        ),
+    }
+}
+
 impl Editor {
     pub fn new(doc: Document) -> Self {
         let styles = Tool::ALL.iter().map(|t| (*t, default_style(*t))).collect();
@@ -439,11 +565,13 @@ impl Editor {
                 font_size: 28.0,
                 bold: true,
                 background: None,
+                align: TextAlign::Left,
             },
             drag: None,
             gesture_before: None,
             last_edit: None,
             crop_draft: None,
+            crop_aspect: None,
             editing: None,
             generation: 1,
             base_generation: 1,
@@ -681,12 +809,25 @@ impl Editor {
         }
     }
 
+    /// Width slider: stroke width, or the size of a numbered step.
+    pub fn edit_width(&mut self, width: f32) {
+        self.edit_style("width", |s| s.width = width);
+        if let Some(id) = self.selected {
+            self.mutate_coalesced("width", |doc| {
+                if let Some(Shape::Counter { radius, .. }) = doc.get_mut(id).map(|a| &mut a.shape) {
+                    *radius = counter_radius(width);
+                }
+            });
+        }
+    }
+
     /// Text properties of the selection or the defaults.
     pub fn current_text(&self) -> TextDefaults {
         if let Some(Shape::Text {
             font_size,
             bold,
             background,
+            align,
             ..
         }) = self
             .selected
@@ -697,6 +838,7 @@ impl Editor {
                 font_size: *font_size,
                 bold: *bold,
                 background: *background,
+                align: *align,
             };
         }
         self.text.clone()
@@ -713,6 +855,7 @@ impl Editor {
                 font_size,
                 bold,
                 background,
+                align,
                 ..
             }) = doc.get_mut(id).map(|a| &mut a.shape)
             {
@@ -720,9 +863,11 @@ impl Editor {
                     font_size: *font_size,
                     bold: *bold,
                     background: *background,
+                    align: *align,
                 };
                 f(&mut t);
-                (*font_size, *bold, *background) = (t.font_size, t.bold, t.background);
+                (*font_size, *bold, *background, *align) =
+                    (t.font_size, t.bold, t.background, t.align);
             }
         });
     }
@@ -850,6 +995,55 @@ impl Editor {
         self.touch_view();
     }
 
+    /// Aspect ratio for the crop (None = free); reshapes the draft right away.
+    pub fn set_crop_aspect(&mut self, aspect: Option<f32>) {
+        self.crop_aspect = aspect.filter(|a| *a > 0.0);
+        if let (Some(a), Some(draft)) = (self.crop_aspect, self.crop_draft) {
+            self.crop_draft = Some(fit_aspect(draft, a));
+        }
+        self.touch_view();
+    }
+
+    /// Width / height of the full canvas, the "Original" crop aspect.
+    pub fn original_aspect(&self) -> f32 {
+        let c = self.doc.canvas_rect();
+        c.width / c.height.max(1.0)
+    }
+
+    /// Sets the crop draft's width or height (canvas pixels) from the inspector, keeping
+    /// its top-left corner and the chosen aspect, clamped to the canvas.
+    pub fn set_crop_size(&mut self, width: Option<f32>, height: Option<f32>) {
+        let Some(r) = self.crop_draft else { return };
+        let canvas = self.doc.canvas_rect();
+        let (mut w, mut h) = (width.unwrap_or(r.width), height.unwrap_or(r.height));
+        if let Some(a) = self.crop_aspect {
+            if width.is_some() {
+                h = w / a;
+            } else {
+                w = h * a;
+            }
+        }
+        let fitted = anchored_rect(
+            Point::new(r.x, r.y),
+            (0.0, 0.0),
+            w.max(1.0),
+            h.max(1.0),
+            canvas,
+        );
+        self.crop_draft = Some(if self.crop_aspect.is_some() {
+            fitted
+        } else {
+            // Free aspect: clamp each side on its own.
+            Rect::new(
+                r.x,
+                r.y,
+                w.clamp(1.0, canvas.right() - r.x),
+                h.clamp(1.0, canvas.bottom() - r.y),
+            )
+        });
+        self.touch_view();
+    }
+
     pub fn rotate(&mut self, clockwise: bool) {
         self.mutate(|doc| {
             doc.state.rotation = if clockwise {
@@ -877,13 +1071,15 @@ impl Editor {
         self.tool = Tool::Select;
     }
 
-    /// Pastes a copied annotation, offset so it doesn't cover the original.
-    pub fn paste_annotation(&mut self, a: &snaptern_core::Annotation) {
+    /// Pastes a copied annotation. The `nth` paste of the same copy (1, 2, 3…) is
+    /// offset `nth` steps, so repeated pastes cascade instead of stacking.
+    pub fn paste_annotation(&mut self, a: &snaptern_core::Annotation, nth: u32) {
         self.finish_interaction();
+        let step = 16.0 * nth.max(1) as f32;
         let id = self.mutate(|doc| {
             let id = doc.add(a.shape.clone(), a.style.clone());
             if let Some(new) = doc.get_mut(id) {
-                new.translate(16.0, 16.0);
+                new.translate(step, step);
             }
             id
         });
@@ -1101,7 +1297,7 @@ impl Editor {
                         text: String::new(),
                         font_size: t.font_size,
                         bold: t.bold,
-                        align: TextAlign::Left,
+                        align: t.align,
                         background: t.background,
                     },
                     style,
@@ -1114,7 +1310,7 @@ impl Editor {
             Tool::Counter => {
                 self.begin_gesture();
                 let style = self.styles[&Tool::Counter].clone();
-                let radius = (14.0 + style.width * 1.5).clamp(12.0, 40.0);
+                let radius = counter_radius(style.width);
                 let id = self.doc.add(
                     Shape::Counter {
                         center: p,
@@ -1292,7 +1488,11 @@ impl Editor {
                 }
             }
             Drag::CropNew { start } => {
-                self.crop_draft = Some(drag_rect(start, p, mods.shift));
+                let canvas = self.doc.canvas_rect();
+                self.crop_draft = Some(match self.crop_aspect {
+                    Some(aspect) => aspect_drag(start, p, aspect, canvas),
+                    None => drag_rect(start, p, mods.shift),
+                });
             }
             Drag::CropMove { last } => {
                 if let Some(r) = self.crop_draft {
@@ -1310,7 +1510,11 @@ impl Editor {
                     p.y.clamp(canvas.y, canvas.bottom()),
                 );
                 if let Some(r) = self.crop_draft {
-                    self.crop_draft = Some(move_crop_handle(r, index, p));
+                    let moved = move_crop_handle(r, index, p);
+                    self.crop_draft = Some(match self.crop_aspect {
+                        Some(aspect) => constrain_crop(r, moved, index, aspect, canvas),
+                        None => moved,
+                    });
                 }
             }
             Drag::ColorArea { start } => {
@@ -1420,28 +1624,43 @@ impl Editor {
 
     // ----- color picker --------------------------------------------------------------
 
-    fn base_pixel(&self, p: Point) -> Option<[u8; 4]> {
-        let x = (p.x - self.doc.state.base_offset.x).floor();
-        let y = (p.y - self.doc.state.base_offset.y).floor();
-        let (w, h) = self.doc.base.dimensions();
-        (x >= 0.0 && y >= 0.0 && (x as u32) < w && (y as u32) < h)
-            .then(|| self.doc.base.get_pixel(x as u32, y as u32).0)
+    /// What the canvas shows inside `area` (canvas space) at one pixel per canvas pixel:
+    /// the screenshot with inserted images and annotations, in straight RGBA.
+    fn flattened(&self, area: Rect) -> Option<RgbaImage> {
+        let r = area.intersect(&self.doc.canvas_rect())?;
+        let (x0, y0) = (r.x.floor(), r.y.floor());
+        let (x1, y1) = (r.right().ceil(), r.bottom().ceil());
+        let source = Rect::new(x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0));
+        let viewport = snaptern_render::Viewport {
+            source,
+            width: source.width as u32,
+            height: source.height as u32,
+        };
+        let mut img =
+            snaptern_render::CanvasRenderer::new().render(&self.doc, viewport, None, None);
+        for p in img.pixels_mut() {
+            let a = p.0[3];
+            if a > 0 && a < 255 {
+                for c in &mut p.0[..3] {
+                    *c = ((*c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8;
+                }
+            }
+        }
+        Some(img)
     }
 
+    /// Color under canvas point `p` as shown (annotations and inserted images included).
     pub fn sample(&self, p: Point) -> Option<Color> {
-        self.base_pixel(p).map(|c| Color::rgb(c[0], c[1], c[2]))
+        let img = self.flattened(Rect::new(p.x.floor(), p.y.floor(), 1.0, 1.0))?;
+        let c = img.get_pixel(0, 0).0;
+        (c[3] > 0).then(|| Color::rgb(c[0], c[1], c[2]))
     }
 
     fn probe_area(&mut self, area: Rect) {
-        let base = &self.doc.base;
-        let local = area.translate(-self.doc.state.base_offset.x, -self.doc.state.base_offset.y);
-        let Some((x, y, w, h)) =
-            local.to_pixels(snaptern_core::Size::new(base.width(), base.height()))
-        else {
+        let Some(img) = self.flattened(area) else {
             return;
         };
-        let pixels =
-            || (y..y + h).flat_map(move |yy| (x..x + w).map(move |xx| base.get_pixel(xx, yy).0));
+        let pixels = || img.pixels().map(|p| p.0).filter(|p| p[3] > 0);
         let avg = average_color(pixels());
         let dark = darkest_color(pixels());
         self.color.average = avg;
@@ -1487,6 +1706,78 @@ impl Editor {
             _ => LineStyle::Solid,
         };
         self.edit_style("line-style", move |s| s.line_style = ls);
+    }
+
+    /// Where ⌘S writes: over the image or project this document is, or (for a capture
+    /// that was never saved) a new file in the screenshots folder.
+    pub fn save_target(&self) -> SaveTarget {
+        match &self.path {
+            Some(p) if super::gallery::is_image(p) => SaveTarget::Image(p.clone()),
+            Some(p)
+                if p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                    e.eq_ignore_ascii_case(snaptern_core::project::PROJECT_EXTENSION)
+                }) =>
+            {
+                SaveTarget::Project(p.clone())
+            }
+            _ => SaveTarget::New,
+        }
+    }
+
+    /// Changes whenever what text recognition should read changes: the screenshot's
+    /// pixels, the crop, or the inserted images.
+    pub fn text_source_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.base_generation.hash(&mut h);
+        let r = self.doc.visible_rect();
+        [
+            r.x,
+            r.y,
+            r.width,
+            r.height,
+            self.doc.state.base_offset.x,
+            self.doc.state.base_offset.y,
+        ]
+        .iter()
+        .for_each(|v| v.to_bits().hash(&mut h));
+        for a in &self.doc.state.annotations {
+            if let Shape::Image { image_id, rect } = &a.shape {
+                image_id.hash(&mut h);
+                [rect.x, rect.y, rect.width, rect.height]
+                    .iter()
+                    .for_each(|v| v.to_bits().hash(&mut h));
+            }
+        }
+        h.finish()
+    }
+
+    /// The pixels text recognition reads: the visible (cropped) part of the canvas with
+    /// inserted images, without annotations or backdrop. Returns the image and the
+    /// canvas position of its top-left pixel.
+    pub fn text_source(&self) -> (Arc<RgbaImage>, Point) {
+        let has_images = self
+            .doc
+            .state
+            .annotations
+            .iter()
+            .any(|a| matches!(a.shape, Shape::Image { .. }));
+        if !has_images && self.doc.state.crop.is_none() {
+            return (self.doc.base.clone(), self.doc.state.base_offset);
+        }
+        let mut doc = self.doc.clone();
+        doc.state
+            .annotations
+            .retain(|a| matches!(a.shape, Shape::Image { .. }));
+        doc.state.backdrop.enabled = false;
+        doc.state.rotation = Default::default();
+        let size = doc.state.canvas;
+        let origin = doc
+            .visible_rect()
+            .to_pixels(size)
+            .map(|(x, y, _, _)| Point::new(x as f32, y as f32))
+            .unwrap_or_default();
+        (Arc::new(snaptern_render::export(&doc)), origin)
     }
 
     pub fn mark_saved(&mut self, path: Option<PathBuf>) {
@@ -1748,5 +2039,168 @@ mod tests {
         ));
         assert!(e.undo());
         assert!(e.doc.state.annotations.is_empty());
+    }
+
+    #[test]
+    fn hints_name_keys_the_platform_way() {
+        let hint = Tool::Arrow.hint();
+        if cfg!(target_os = "macos") {
+            assert!(hint.contains('⇧'), "{hint}");
+        } else {
+            assert!(hint.contains("Shift") && !hint.contains('⇧'), "{hint}");
+            for tool in Tool::ALL {
+                let h = tool.hint();
+                assert!(!h.contains(['⌘', '⇧', '⌫', '↩']), "{h}");
+            }
+        }
+    }
+
+    #[test]
+    fn step_size_follows_the_width_slider() {
+        let mut e = editor();
+        e.set_tool(Tool::Counter);
+        e.pointer_down(Point::new(50.0, 50.0), 4.0, M);
+        e.pointer_up(Point::new(50.0, 50.0), M);
+        assert!(Capabilities::of(Tool::Counter).width);
+        e.edit_width(10.0);
+        e.edit_width(20.0);
+        match e.doc.state.annotations[0].shape {
+            Shape::Counter { radius, .. } => assert_eq!(radius, counter_radius(20.0)),
+            ref s => panic!("{s:?}"),
+        }
+        // One slider drag is one undo step.
+        e.undo();
+        match e.doc.state.annotations[0].shape {
+            Shape::Counter { radius, .. } => {
+                assert_eq!(radius, counter_radius(Style::default().width))
+            }
+            ref s => panic!("{s:?}"),
+        }
+    }
+
+    #[test]
+    fn repeated_pastes_cascade() {
+        let mut e = editor();
+        e.set_tool(Tool::Rect);
+        drag(&mut e, (10.0, 10.0), (50.0, 50.0), M);
+        let copied = e.doc.state.annotations[0].clone();
+        e.paste_annotation(&copied, 1);
+        e.paste_annotation(&copied, 2);
+        let xs: Vec<f32> = e
+            .doc
+            .state
+            .annotations
+            .iter()
+            .map(|a| a.bounds().x)
+            .collect();
+        assert_eq!(xs.len(), 3);
+        assert!(xs[0] < xs[1] && xs[1] < xs[2], "{xs:?}");
+    }
+
+    #[test]
+    fn crop_keeps_the_chosen_aspect() {
+        let mut e = editor();
+        e.set_tool(Tool::Crop);
+        e.set_crop_aspect(Some(1.0));
+        let r = e.crop_draft.unwrap();
+        assert_eq!((r.width, r.height), (300.0, 300.0));
+        // Dragging a corner keeps it square and inside the canvas.
+        drag(&mut e, (350.0, 300.0), (300.0, 200.0), M);
+        let r = e.crop_draft.unwrap();
+        assert!((r.width - r.height).abs() < 0.01, "{r:?}");
+        assert!(
+            e.doc
+                .canvas_rect()
+                .contains(Point::new(r.right() - 0.01, r.bottom() - 0.01))
+        );
+        // A new drag too.
+        drag(&mut e, (390.0, 290.0), (300.0, 280.0), M);
+        let r = e.crop_draft.unwrap();
+        assert!((r.width - r.height).abs() < 0.01, "{r:?}");
+        // Numeric size keeps the aspect and the canvas.
+        e.set_crop_aspect(Some(16.0 / 9.0));
+        e.crop_draft = Some(Rect::new(0.0, 0.0, 160.0, 90.0));
+        e.set_crop_size(Some(320.0), None);
+        assert_eq!(e.crop_draft, Some(Rect::new(0.0, 0.0, 320.0, 180.0)));
+        e.set_crop_size(Some(10_000.0), None);
+        let r = e.crop_draft.unwrap();
+        assert!(r.width <= 400.0 && r.height <= 300.0, "{r:?}");
+        e.set_crop_aspect(None);
+        e.set_crop_size(None, Some(120.0));
+        assert_eq!(e.crop_draft.unwrap().height, 120.0);
+    }
+
+    #[test]
+    fn color_picker_sees_annotations() {
+        let mut e = editor();
+        e.set_tool(Tool::Redact);
+        drag(&mut e, (10.0, 10.0), (60.0, 60.0), M);
+        assert_eq!(e.sample(Point::new(30.0, 30.0)), Some(Color::BLACK));
+        assert_eq!(
+            e.sample(Point::new(200.0, 200.0)),
+            Some(Color::rgb(200, 200, 200))
+        );
+        assert_eq!(e.sample(Point::new(-5.0, 10.0)), None);
+    }
+
+    #[test]
+    fn save_target_follows_the_document() {
+        let mut e = editor();
+        assert_eq!(e.save_target(), SaveTarget::New);
+        e.path = Some("/tmp/a/shot.JPG".into());
+        assert_eq!(e.save_target(), SaveTarget::Image("/tmp/a/shot.JPG".into()));
+        e.path = Some("/tmp/a/shot.snaptern".into());
+        assert_eq!(
+            e.save_target(),
+            SaveTarget::Project("/tmp/a/shot.snaptern".into())
+        );
+        e.set_tool(Tool::Rect);
+        drag(&mut e, (10.0, 10.0), (50.0, 50.0), M);
+        assert!(e.modified);
+        e.mark_saved(None);
+        assert!(!e.modified);
+    }
+
+    #[test]
+    fn text_alignment_applies_to_the_selection() {
+        let mut e = editor();
+        e.set_tool(Tool::Text);
+        e.pointer_down(Point::new(50.0, 50.0), 4.0, M);
+        e.update_text("Hi");
+        e.commit_text();
+        e.edit_text_props("align", |t| t.align = TextAlign::Center);
+        assert_eq!(e.current_text().align, TextAlign::Center);
+        match &e.doc.state.annotations[0].shape {
+            Shape::Text { align, .. } => assert_eq!(*align, TextAlign::Center),
+            s => panic!("{s:?}"),
+        }
+    }
+
+    #[test]
+    fn text_source_follows_crop_and_inserted_images() {
+        let mut e = editor();
+        let (img, origin) = e.text_source();
+        assert!(Arc::ptr_eq(&img, &e.doc.base));
+        assert_eq!(origin, Point::default());
+        let key = e.text_source_key();
+        e.mutate(|doc| doc.state.crop = Some(Rect::new(20.0, 10.0, 100.0, 50.0)));
+        assert_ne!(e.text_source_key(), key);
+        let (img, origin) = e.text_source();
+        assert_eq!(img.dimensions(), (100, 50));
+        assert_eq!(origin, Point::new(20.0, 10.0));
+        // Annotations aren't read, inserted images are.
+        e.mutate(|doc| doc.state.crop = None);
+        e.set_tool(Tool::Redact);
+        drag(&mut e, (0.0, 0.0), (50.0, 50.0), M);
+        let key = e.text_source_key();
+        e.insert_image(RgbaImage::from_pixel(10, 10, image::Rgba([1, 2, 3, 255])));
+        assert_ne!(e.text_source_key(), key);
+        let (img, origin) = e.text_source();
+        assert_eq!(img.get_pixel(5, 5).0, [200, 200, 200, 255]);
+        let Shape::Image { rect: r, .. } = e.doc.state.annotations.last().unwrap().shape else {
+            panic!("no image layer");
+        };
+        let (x, y) = ((r.x - origin.x) as u32 + 2, (r.y - origin.y) as u32 + 2);
+        assert_eq!(img.get_pixel(x, y).0, [1, 2, 3, 255]);
     }
 }

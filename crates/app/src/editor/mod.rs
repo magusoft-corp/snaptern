@@ -19,16 +19,17 @@ mod view;
 
 use crate::app::App;
 use crate::{
-    EdBackdrop, EdBackdropPreset, EdBackdropView, EdColorInfo, EdHandle, EdQr, EdRect, EdRuler,
-    EdStyle, EdTextEdit, EdTip, EditorWindow,
+    EdBackdrop, EdBackdropPreset, EdBackdropView, EdColorInfo, EdCrop, EdHandle, EdQr, EdRect,
+    EdRuler, EdStyle, EdTextEdit, EdTip, EditorWindow,
 };
-use model::{Capabilities, Editor, Mods, Outcome, Tool};
+use model::{Capabilities, Editor, Mods, Outcome, SaveTarget, Tool};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use snaptern_core::{Annotation, Background, Color, Document, Point, Rect, Shape};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use view::View;
 
@@ -38,10 +39,57 @@ pub use gallery::is_image as is_viewer_image;
 thread_local! {
     static EDITORS: RefCell<Vec<Rc<EditorWin>>> = const { RefCell::new(Vec::new()) };
     /// Annotation copied with ⌘C while something was selected (pasted with ⌘V).
-    static ANNOTATION_CLIPBOARD: RefCell<Option<Annotation>> = const { RefCell::new(None) };
+    static ANNOTATION_CLIPBOARD: RefCell<Option<CopiedAnnotation>> = const { RefCell::new(None) };
     /// Tooltip preview animations, rendered on first long hover.
     static TIP_FRAMES: RefCell<HashMap<tips::Preview, Rc<Vec<slint::Image>>>> = RefCell::new(HashMap::new());
 }
+
+/// An annotation on the editor's own clipboard and how often it was pasted.
+struct CopiedAnnotation {
+    annotation: Annotation,
+    pastes: u32,
+}
+
+/// Text put on the system clipboard when an annotation is copied, so the system
+/// clipboard no longer offers an older image and pasting elsewhere is harmless.
+const ANNOTATION_MARKER: &str = "Snaptern annotation";
+
+/// Names of `Color::PALETTE`, for screen readers.
+const PALETTE_NAMES: [&str; 8] = [
+    "Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Black", "White",
+];
+
+/// Spoken name of a backdrop preset.
+fn preset_name(b: &Background, index: usize) -> String {
+    let named = [
+        ("#FF5F6D", "Sunset gradient"),
+        ("#4776E6", "Indigo gradient"),
+        ("#00C6FB", "Ocean gradient"),
+        ("#43E97B", "Mint gradient"),
+        ("#FA709A", "Peach gradient"),
+        ("#30CFD0", "Deep sea gradient"),
+        ("#E0C3FC", "Lavender gradient"),
+        ("#232526", "Graphite gradient"),
+    ];
+    match b {
+        Background::Solid { color } if *color == Color::WHITE => "White".into(),
+        Background::Solid { color } => format!("Solid {}", color.to_hex()),
+        Background::Gradient { from, .. } => named
+            .iter()
+            .find(|(hex, _)| Color::from_hex(hex) == Some(*from))
+            .map(|(_, n)| n.to_string())
+            .unwrap_or_else(|| format!("Gradient {}", index + 1)),
+    }
+}
+
+/// Crop aspect choices of the inspector, in order (`None` = free, `Some(0.0)` = original).
+const CROP_ASPECTS: [Option<f32>; 5] = [
+    None,
+    Some(0.0),
+    Some(1.0),
+    Some(16.0 / 9.0),
+    Some(4.0 / 3.0),
+];
 
 static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -230,8 +278,11 @@ struct EditorWin {
     doc_serial: Cell<u64>,
     // ----- Live Text -----
     live: RefCell<livetext::LiveText>,
-    /// (doc_serial, base_generation) that `live` was recognized for (or is running for).
+    /// (doc_serial, text source key) that `live` was recognized for (or is running for).
     live_for: Cell<Option<(u64, u64)>>,
+    /// Canvas position of the recognized image's top-left pixel, and the image itself.
+    live_origin: Cell<Point>,
+    live_image: RefCell<Option<Arc<image::RgbaImage>>>,
     live_running: Cell<bool>,
     /// Full recognition result for `live_for`, reused by the Copy Text sheet.
     live_result: RefCell<Option<ocr::Recognized>>,
@@ -241,6 +292,8 @@ struct EditorWin {
     tip_show_timer: Timer,
     tip_expand_timer: Timer,
     tip_anim_timer: Timer,
+    /// When the window opened, for the title of a capture that has no file yet.
+    created: chrono::DateTime<chrono::Local>,
 }
 
 #[derive(Default)]
@@ -297,12 +350,15 @@ impl EditorWin {
             live: RefCell::new(livetext::LiveText::default()),
             live_for: Cell::new(None),
             live_running: Cell::new(false),
+            live_origin: Cell::new(Point::default()),
+            live_image: RefCell::new(None),
             live_result: RefCell::new(None),
             text_drag: Cell::new(false),
             tip: RefCell::new(TipState::default()),
             tip_show_timer: Timer::default(),
             tip_expand_timer: Timer::default(),
             tip_anim_timer: Timer::default(),
+            created: chrono::Local::now(),
         });
         win.init_static();
         win.install_callbacks();
@@ -326,20 +382,28 @@ impl EditorWin {
         let w = &self.window;
         let palette: Vec<slint::Color> = Color::PALETTE.iter().map(|c| sc(*c)).collect();
         w.set_palette(ModelRc::new(VecModel::from(palette)));
+        let names: Vec<SharedString> = PALETTE_NAMES.iter().map(|n| (*n).into()).collect();
+        w.set_palette_names(ModelRc::new(VecModel::from(names)));
         let presets: Vec<EdBackdropPreset> = self
             .presets
             .iter()
-            .map(|b| match b {
-                Background::Solid { color } => EdBackdropPreset {
-                    a: sc(*color),
-                    b: sc(*color),
-                    angle: 0.0,
-                },
-                Background::Gradient { from, to, angle } => EdBackdropPreset {
-                    a: sc(*from),
-                    b: sc(*to),
-                    angle: *angle,
-                },
+            .enumerate()
+            .map(|(i, b)| {
+                let name = preset_name(b, i).into();
+                match b {
+                    Background::Solid { color } => EdBackdropPreset {
+                        a: sc(*color),
+                        b: sc(*color),
+                        angle: 0.0,
+                        name,
+                    },
+                    Background::Gradient { from, to, angle } => EdBackdropPreset {
+                        a: sc(*from),
+                        b: sc(*to),
+                        angle: *angle,
+                        name,
+                    },
+                }
             })
             .collect();
         w.set_presets(ModelRc::new(VecModel::from(presets)));
@@ -491,7 +555,11 @@ impl EditorWin {
             let weak = weak();
             move |t| {
                 if let Some(this) = weak.upgrade() {
-                    this.copy_text(&t, "Text copied");
+                    if t.trim().is_empty() {
+                        this.toast("No text to copy");
+                    } else {
+                        this.copy_text(&t, "Text copied");
+                    }
                 }
             }
         });
@@ -513,8 +581,16 @@ impl EditorWin {
             let weak = weak();
             move |q| {
                 if let Some(this) = weak.upgrade() {
-                    this.ocr.borrow_mut().query = q.to_string();
-                    this.schedule();
+                    this.ocr.borrow_mut().set_query(&q);
+                    this.show_ocr_match();
+                }
+            }
+        });
+        w.on_crop_edit({
+            let weak = weak();
+            move |k, v| {
+                if let Some(this) = weak.upgrade() {
+                    this.crop_edit(&k, v);
                 }
             }
         });
@@ -564,8 +640,17 @@ impl EditorWin {
                     return EventResult::Propagate;
                 };
                 match ev {
+                    winit::event::WindowEvent::HoveredFile(_) => {
+                        this.window.set_drop_hover(true);
+                        EventResult::PreventDefault
+                    }
+                    winit::event::WindowEvent::HoveredFileCancelled => {
+                        this.window.set_drop_hover(false);
+                        EventResult::PreventDefault
+                    }
                     winit::event::WindowEvent::DroppedFile(path) => {
-                        this.insert_image_file(path);
+                        this.window.set_drop_hover(false);
+                        this.dropped_file(path);
                         EventResult::PreventDefault
                     }
                     winit::event::WindowEvent::PinchGesture { delta, .. } => {
@@ -612,6 +697,7 @@ impl EditorWin {
             if cw > 1.0 && ch > 1.0 {
                 view.set_area(cw, ch);
             }
+            view.set_pixel_scale(ed.doc.state.scale_factor);
             view.set_frame(ed.frame(), ed.doc.state.rotation);
             let bd = &ed.doc.state.backdrop;
             let pad = if bd.enabled && ed.tool != Tool::Crop {
@@ -697,6 +783,13 @@ impl EditorWin {
             .filter(|_| ed.editing.is_none())
             .and_then(|id| ed.doc.get(id));
         w.set_has_selection(selected.is_some());
+        // Lines and arrows show only their end handles, like Keynote.
+        w.set_selection_box(!selected.is_some_and(|a| {
+            matches!(
+                a.shape,
+                Shape::Arrow { .. } | Shape::Line { .. } | Shape::Measure { .. }
+            )
+        }));
         let mut handles = Vec::new();
         if let Some(a) = selected {
             w.set_selection_rect(er(view.rect_to_screen(a.bounds())));
@@ -719,9 +812,15 @@ impl EditorWin {
         let crop = ed.crop_draft.filter(|_| cropping);
         w.set_crop_active(crop.is_some());
         if let Some(c) = crop {
+            let (k, unit) = self.units(ed.doc.state.scale_factor);
             w.set_crop_rect(er(view.rect_to_screen(c)));
             w.set_crop_size(
-                format!("{} × {}", c.width.round() as i64, c.height.round() as i64).into(),
+                format!(
+                    "{} × {} {unit}",
+                    (c.width * k).round() as i64,
+                    (c.height * k).round() as i64
+                )
+                .into(),
             );
         }
 
@@ -740,7 +839,7 @@ impl EditorWin {
         w.set_highlights(ModelRc::new(VecModel::from(highlights)));
 
         // Live Text selection (image pixels → canvas → screen).
-        let off = ed.doc.state.base_offset;
+        let off = self.live_origin.get();
         let live = self.live.borrow();
         let spans: Vec<EdRect> = live
             .selection_rects()
@@ -865,6 +964,13 @@ impl EditorWin {
             show_hand_drawn: caps.hand_drawn,
             show_shadow: caps.shadow,
             show_text: caps.text,
+            width_label: if target == Tool::Counter {
+                "Size"
+            } else {
+                "Width"
+            }
+            .into(),
+            width_preview: target != Tool::Counter,
             amount_label: caps.amount.unwrap_or("").into(),
             amount,
             amount_min: amin,
@@ -890,6 +996,34 @@ impl EditorWin {
             font_size: txt.font_size,
             bold: txt.bold,
             text_bg: txt.background.is_some(),
+            align: match txt.align {
+                snaptern_core::TextAlign::Left => 0,
+                snaptern_core::TextAlign::Center => 1,
+                snaptern_core::TextAlign::Right => 2,
+            },
+        });
+
+        // Crop.
+        let (k, unit) = self.units(ed.doc.state.scale_factor);
+        let draft = ed.crop_draft.filter(|_| ed.tool == Tool::Crop);
+        w.set_crop(EdCrop {
+            active: draft.is_some(),
+            aspect: match ed.crop_aspect {
+                None => 0,
+                Some(a) if (a - 1.0).abs() < 0.001 => 2,
+                Some(a) if (a - 16.0 / 9.0).abs() < 0.001 => 3,
+                Some(a) if (a - 4.0 / 3.0).abs() < 0.001 => 4,
+                Some(_) => 1,
+            },
+            width: draft
+                .map(|r| format!("{}", (r.width * k).round()))
+                .unwrap_or_default()
+                .into(),
+            height: draft
+                .map(|r| format!("{}", (r.height * k).round()))
+                .unwrap_or_default()
+                .into(),
+            unit: unit.into(),
         });
 
         let bd = &ed.doc.state.backdrop;
@@ -915,7 +1049,14 @@ impl EditorWin {
         // Color tools.
         let probe = &ed.color;
         w.set_show_color(ed.tool == Tool::ColorPicker);
-        let mut info = EdColorInfo::default();
+        let mut info = EdColorInfo {
+            hint: format!(
+                "Click the image to pick a color, {}-click to pick the background, or drag over an area for its average and text colors.",
+                tips::key("shift")
+            )
+            .into(),
+            ..EdColorInfo::default()
+        };
         if let Some(c) = probe.picked {
             info.has_pick = true;
             info.color = sc(c);
@@ -974,7 +1115,7 @@ impl EditorWin {
         let w = &self.window;
         let ed = self.ed.borrow();
         let view = self.view.borrow();
-        w.set_zoom_text(format!("{:.0}%", view.zoom * 100.0).into());
+        w.set_zoom_text(format!("{:.0}%", view.percent()).into());
         let r = ed.doc.visible_rect();
         let (pw, ph) = (r.width.round(), r.height.round());
         let scale = ed.doc.state.scale_factor;
@@ -989,13 +1130,23 @@ impl EditorWin {
         };
         w.set_size_text(size.into());
         let hint = if ed.editing.is_some() {
-            "Type your text · ⌘↩ or click outside to finish".to_string()
+            format!(
+                "Type your text · {} or click outside to finish",
+                tips::shortcut("cmd+return")
+            )
         } else if self.space_down.get() {
             "Drag to pan".to_string()
         } else if let Some(a) = ed.selected.and_then(|id| ed.doc.get(id)) {
+            let name = match a.shape {
+                Shape::Image { .. } => "Image",
+                _ => Tool::for_shape(&a.shape).name(),
+            };
             format!(
-                "{} selected · ⌫ delete · ⌘D duplicate · ⌘[ ⌘] arrange",
-                Tool::for_shape(&a.shape).name()
+                "{name} selected · {} delete · {} duplicate · {} {} arrange",
+                tips::key("backspace"),
+                tips::shortcut("cmd+d"),
+                tips::shortcut("cmd+["),
+                tips::shortcut("cmd+]"),
             )
         } else if ed.tool == Tool::Select && self.live.borrow().has_selection() {
             format!(
@@ -1005,7 +1156,7 @@ impl EditorWin {
         } else if ed.tool == Tool::Select && !self.live.borrow().is_empty() {
             "Drag across text to select it · double-click a line to edit it".to_string()
         } else {
-            ed.tool.hint().to_string()
+            ed.tool.hint()
         };
         w.set_hint_text(hint.into());
         w.set_tool(ed.tool.index() as i32);
@@ -1018,9 +1169,15 @@ impl EditorWin {
             .as_ref()
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Screenshot".into());
+            .unwrap_or_else(|| self.capture_name());
         w.set_doc_title(title.into());
         let gallery = self.gallery.borrow();
+        let width = w
+            .window()
+            .size()
+            .to_logical(w.window().scale_factor())
+            .width;
+        w.set_toolbar_level(toolbar_level(width, gallery.len() > 1));
         w.set_viewer_active(gallery.len() > 1);
         w.set_viewer_position(gallery.position_text().into());
     }
@@ -1034,6 +1191,9 @@ impl EditorWin {
         w.set_ocr_join(o.join_lines);
         w.set_ocr_summary(o.summary().into());
         w.set_ocr_sensitive(o.sensitive.len() as i32);
+        w.set_ocr_matches(o.match_text().into());
+        w.set_ocr_match_count(o.matches().len() as i32);
+        w.set_ocr_has_text(o.has_text());
         let qr: Vec<EdQr> =
             o.qr.iter()
                 .map(|q| EdQr {
@@ -1042,6 +1202,24 @@ impl EditorWin {
                 })
                 .collect();
         w.set_ocr_qr(ModelRc::new(VecModel::from(qr)));
+    }
+
+    /// Factor from canvas pixels to the measuring unit the user chose, and its name:
+    /// points for a Retina capture unless "Physical (px)" is selected.
+    fn units(&self, scale: f32) -> (f32, &'static str) {
+        let retina = (scale - 1.0).abs() > 0.01;
+        if retina && !self.physical_units.get() {
+            (1.0 / scale.max(0.01), "pt")
+        } else {
+            (1.0, "px")
+        }
+    }
+
+    /// Title of a capture that was never saved: "Screenshot 2026-11-28 at 14.32.05".
+    fn capture_name(&self) -> String {
+        self.created
+            .format("Screenshot %Y-%m-%d at %H.%M.%S")
+            .to_string()
     }
 
     // ----- feedback -----------------------------------------------------------------
@@ -1081,7 +1259,8 @@ impl EditorWin {
 
     fn pointer(self: &Rc<Self>, kind: i32, button: i32, x: f32, y: f32, mods: Mods) {
         self.hover.set((x, y));
-        if self.ocr.borrow().visible {
+        // The OCR sheet is modal; background work replaces the image when it finishes.
+        if self.ocr.borrow().visible || self.window.get_busy() {
             return;
         }
         match kind {
@@ -1140,7 +1319,7 @@ impl EditorWin {
                 }
                 if self.text_drag.get() {
                     let (p, _) = self.to_canvas(x, y);
-                    let off = self.ed.borrow().doc.state.base_offset;
+                    let off = self.live_origin.get();
                     let mut live = self.live.borrow_mut();
                     let changed = live
                         .nearest(Point::new(p.x - off.x, p.y - off.y))
@@ -1216,7 +1395,10 @@ impl EditorWin {
     }
 
     fn double_click(self: &Rc<Self>, x: f32, y: f32) {
-        if self.ocr.borrow().visible || self.ed.borrow().tool == Tool::Crop {
+        if self.ocr.borrow().visible
+            || self.window.get_busy()
+            || self.ed.borrow().tool == Tool::Crop
+        {
             return;
         }
         let (p, tol) = self.to_canvas(x, y);
@@ -1243,7 +1425,7 @@ impl EditorWin {
         if live.is_empty() || ed.editing.is_some() || ed.doc.hit_test(p, tol).is_some() {
             return None;
         }
-        let off = ed.doc.state.base_offset;
+        let off = self.live_origin.get();
         live.line_at(Point::new(p.x - off.x, p.y - off.y), tol * 0.5)
     }
 
@@ -1259,7 +1441,7 @@ impl EditorWin {
             if ed.tool != Tool::Select || on_handle || self.live_text_at(&ed, p, tol).is_none() {
                 None
             } else {
-                let off = ed.doc.state.base_offset;
+                let off = self.live_origin.get();
                 self.live
                     .borrow()
                     .nearest(Point::new(p.x - off.x, p.y - off.y))
@@ -1295,9 +1477,14 @@ impl EditorWin {
         };
         let id = {
             let mut ed = self.ed.borrow_mut();
-            let (fg, bg) = livetext::sample_text_colors(&ed.doc.base, l.bbox)
+            let source = self
+                .live_image
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| ed.doc.base.clone());
+            let (fg, bg) = livetext::sample_text_colors(&source, l.bbox)
                 .unwrap_or((Color::BLACK, Color::WHITE));
-            let off = ed.doc.state.base_offset;
+            let off = self.live_origin.get();
             ed.replace_text_line(l.bbox.translate(off.x, off.y), &l.text, fg, bg)
         };
         self.live.borrow_mut().clear_selection();
@@ -1312,20 +1499,31 @@ impl EditorWin {
 
     /// Runs text recognition in the background once per shown image (and again only
     /// when its pixels change). Missing models silently disable Live Text.
+    /// The (doc_serial, text source key) live text and OCR results belong to.
+    fn text_key(&self) -> (u64, u64) {
+        (self.doc_serial.get(), self.ed.borrow().text_source_key())
+    }
+
     fn refresh_live_text(&self) {
-        let key = (self.doc_serial.get(), self.ed.borrow().base_generation);
-        if self.live_for.get() == Some(key) || self.live_running.get() {
+        if self.live_running.get() {
+            return;
+        }
+        let key = self.text_key();
+        if self.live_for.get() == Some(key) {
             return;
         }
         self.live_for.set(Some(key));
         *self.live.borrow_mut() = livetext::LiveText::default();
         *self.live_result.borrow_mut() = None;
+        *self.live_image.borrow_mut() = None;
         self.text_drag.set(false);
         if !snaptern_ml::ocr_available() {
             return;
         }
         self.live_running.set(true);
-        let base = self.ed.borrow().doc.base.clone();
+        let (base, origin) = self.ed.borrow().text_source();
+        self.live_origin.set(origin);
+        *self.live_image.borrow_mut() = Some(base.clone());
         let id = self.id;
         let spawned = std::thread::Builder::new()
             .name("snaptern-livetext".into())
@@ -1347,7 +1545,7 @@ impl EditorWin {
 
     fn finish_live_text(self: &Rc<Self>, key: (u64, u64), result: ocr::OcrResult) {
         self.live_running.set(false);
-        let current = (self.doc_serial.get(), self.ed.borrow().base_generation);
+        let current = self.text_key();
         if key != current || self.live_for.get() != Some(key) {
             // The image changed meanwhile: recognize the new one.
             self.schedule();
@@ -1410,6 +1608,19 @@ impl EditorWin {
                 self.close_ocr();
                 return true;
             }
+            if is(Key::Return) && self.ocr.borrow().matches().len() > 1 {
+                self.action(if shift { "ocr-prev" } else { "ocr-next" });
+                return true;
+            }
+            return false;
+        }
+        if self.window.get_busy() {
+            // Keep the image still until background work finishes; closing still works.
+            if cmd && text.eq_ignore_ascii_case("w") {
+                let _ = self.window.hide();
+                self.on_close();
+                return true;
+            }
             return false;
         }
         let lower = text.to_lowercase();
@@ -1436,6 +1647,8 @@ impl EditorWin {
                 'i' | 'ˆ' if alt => self.action("toggle-inspector"),
                 't' if shift => self.action("ocr"),
                 'p' if shift => self.action("pin"),
+                'r' if shift => self.action("rotate-ccw"),
+                'r' => self.action("rotate-cw"),
                 'w' => {
                     let _ = self.window.hide();
                     self.on_close();
@@ -1510,8 +1723,18 @@ impl EditorWin {
             ed.selected.and_then(|id| ed.doc.get(id)).cloned()
         };
         match selected {
-            Some(a) => {
-                ANNOTATION_CLIPBOARD.with(|c| *c.borrow_mut() = Some(a));
+            Some(annotation) => {
+                ANNOTATION_CLIPBOARD.with(|c| {
+                    *c.borrow_mut() = Some(CopiedAnnotation {
+                        annotation,
+                        pastes: 0,
+                    })
+                });
+                // Replace whatever image the system clipboard held, so ⌘V here pastes
+                // the annotation until something else is copied in another app.
+                if let Err(e) = crate::clipboard::copy_text(ANNOTATION_MARKER) {
+                    log::debug!("clipboard marker: {e}");
+                }
                 self.toast("Annotation copied");
                 true
             }
@@ -1519,15 +1742,24 @@ impl EditorWin {
         }
     }
 
+    /// ⌘V: an image copied anywhere wins over an annotation copied earlier in Snaptern
+    /// (which is then forgotten); otherwise the annotation is pasted again.
     fn paste(self: &Rc<Self>) -> bool {
-        if let Some(a) = ANNOTATION_CLIPBOARD.with(|c| c.borrow().clone()) {
-            self.ed.borrow_mut().paste_annotation(&a);
+        if let Some(img) = crate::clipboard::paste_image() {
+            ANNOTATION_CLIPBOARD.with(|c| c.borrow_mut().take());
+            self.ed.borrow_mut().insert_image(img);
+            self.view.borrow_mut().manual = false;
             return true;
         }
-        match crate::clipboard::paste_image() {
-            Some(img) => {
-                self.ed.borrow_mut().insert_image(img);
-                self.view.borrow_mut().manual = false;
+        let copied = ANNOTATION_CLIPBOARD.with(|c| {
+            c.borrow_mut().as_mut().map(|copied| {
+                copied.pastes += 1;
+                (copied.annotation.clone(), copied.pastes)
+            })
+        });
+        match copied {
+            Some((a, nth)) => {
+                self.ed.borrow_mut().paste_annotation(&a, nth);
                 true
             }
             None => {
@@ -1544,7 +1776,7 @@ impl EditorWin {
             let mut ed = self.ed.borrow_mut();
             let on = v > 0.5;
             match key {
-                "width" => ed.edit_style("width", |s| s.width = v.round().max(1.0)),
+                "width" => ed.edit_width(v.round().max(1.0)),
                 "opacity" => ed.edit_style("opacity", |s| s.opacity = v.clamp(0.05, 1.0)),
                 "fill" => ed.edit_style("fill", |s| {
                     s.fill = on.then(|| s.stroke.with_alpha(96));
@@ -1555,6 +1787,13 @@ impl EditorWin {
                 "amount" => ed.edit_amount(v),
                 "font-size" => ed.edit_text_props("font-size", |t| t.font_size = v.round()),
                 "bold" => ed.edit_text_props("bold", |t| t.bold = on),
+                "align" => ed.edit_text_props("align", |t| {
+                    t.align = match v as i32 {
+                        1 => snaptern_core::TextAlign::Center,
+                        2 => snaptern_core::TextAlign::Right,
+                        _ => snaptern_core::TextAlign::Left,
+                    }
+                }),
                 "text-bg" => {
                     let stroke = ed.current_style().stroke;
                     let bg = if stroke.relative_luminance() > 0.5 {
@@ -1612,6 +1851,29 @@ impl EditorWin {
         self.schedule();
     }
 
+    /// Crop inspector: aspect choice (index into [`CROP_ASPECTS`]) or a typed width/height
+    /// in the measuring unit shown.
+    fn crop_edit(self: &Rc<Self>, key: &str, v: f32) {
+        {
+            let mut ed = self.ed.borrow_mut();
+            let (k, _) = self.units(ed.doc.state.scale_factor);
+            match key {
+                "aspect" => {
+                    let aspect = CROP_ASPECTS
+                        .get(v as usize)
+                        .copied()
+                        .flatten()
+                        .map(|a| if a == 0.0 { ed.original_aspect() } else { a });
+                    ed.set_crop_aspect(aspect);
+                }
+                "width" if v > 0.0 => ed.set_crop_size(Some(v / k), None),
+                "height" if v > 0.0 => ed.set_crop_size(None, Some(v / k)),
+                _ => {}
+            }
+        }
+        self.schedule();
+    }
+
     fn color_copy(&self, key: &str) {
         let probe = self.ed.borrow().color.clone();
         let value = match key {
@@ -1647,28 +1909,22 @@ impl EditorWin {
                     Err(e) => self.toast(&format!("Couldn't copy: {e}")),
                 }
             }
-            "save" => {
-                let img = self.export();
-                match crate::capture_flow::save_image(&self.app, &img) {
-                    Ok(path) => {
-                        let name = path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        self.ed.borrow_mut().mark_saved(Some(path));
-                        self.toast(&format!("Saved {name}"));
-                    }
-                    Err(e) => self.toast(&format!("Couldn't save: {e}")),
-                }
-            }
+            "save" => self.save(),
             "save-project" => self.save_project(),
             "export" => self.export_as(),
             "insert-image" => self.insert_image_dialog(),
             "pin" => {
                 let img = self.export();
                 crate::pin::pin_image(&self.app, img);
+                self.toast("Pinned to screen · Esc closes it, scrolling resizes it");
             }
-            "ocr" => self.start_ocr(),
+            "ocr" | "ocr-retry" => self.start_ocr(),
+            "ocr-next" | "ocr-prev" => {
+                self.ocr
+                    .borrow_mut()
+                    .step_match(if action == "ocr-next" { 1 } else { -1 });
+                self.show_ocr_match();
+            }
             "ocr-close" => self.close_ocr(),
             "open-models-dir" => {
                 let dir = user_models_dir();
@@ -1740,7 +1996,49 @@ impl EditorWin {
             .as_ref()
             .and_then(|p| p.file_stem())
             .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Screenshot".into())
+            .unwrap_or_else(|| self.capture_name())
+    }
+
+    /// ⌘S: writes over the open image (in its own format) or project. A capture that
+    /// was never saved gets a new file in the screenshots folder, and later saves
+    /// update that same file.
+    fn save(&self) {
+        let target = self.ed.borrow().save_target();
+        let result = match &target {
+            SaveTarget::Image(path) => {
+                let img = self.export();
+                save_image_over(&img, path, self.app.settings.borrow().jpeg_quality)
+                    .map(|()| path.clone())
+            }
+            SaveTarget::Project(path) => {
+                let doc = {
+                    let mut ed = self.ed.borrow_mut();
+                    ed.finish_interaction();
+                    ed.doc.clone()
+                };
+                snaptern_core::project::save_project(&doc, path)
+                    .map(|()| path.clone())
+                    .map_err(anyhow::Error::from)
+            }
+            SaveTarget::New => {
+                let img = self.export();
+                crate::capture_flow::save_image(&self.app, &img)
+            }
+        };
+        match result {
+            Ok(path) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if target != SaveTarget::New {
+                    self.app.add_recent(path.clone());
+                }
+                self.ed.borrow_mut().mark_saved(Some(path));
+                self.toast(&format!("Saved {name}"));
+            }
+            Err(e) => self.toast(&format!("Couldn't save: {e:#}")),
+        }
     }
 
     fn save_project(&self) {
@@ -1804,9 +2102,10 @@ impl EditorWin {
         } else {
             img.save(&path)
         };
+        // An export is a copy: the window keeps its document, file and unsaved state.
         match result {
             Ok(()) => {
-                self.ed.borrow_mut().mark_saved(Some(path.clone()));
+                self.app.add_recent(path.clone());
                 self.toast(&format!(
                     "Exported {}",
                     path.file_name().unwrap_or_default().to_string_lossy()
@@ -1830,6 +2129,26 @@ impl EditorWin {
         self.insert_image_file(&path);
     }
 
+    /// A file dropped on the window: images are combined onto the canvas, projects open
+    /// in their own window.
+    fn dropped_file(self: &Rc<Self>, path: &Path) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let is_project = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case(snaptern_core::project::PROJECT_EXTENSION));
+        if is_project {
+            open_file(&self.app, path);
+        } else if gallery::is_image(path) {
+            self.insert_image_file(path);
+        } else {
+            self.toast(&format!("{name} isn't an image Snaptern can open"));
+        }
+    }
+
     fn insert_image_file(self: &Rc<Self>, path: &Path) {
         match crate::imaging::load(path) {
             Ok(img) => {
@@ -1845,14 +2164,14 @@ impl EditorWin {
         let (base, origin) = {
             let mut ed = self.ed.borrow_mut();
             ed.finish_interaction();
-            (ed.doc.base.clone(), ed.doc.state.base_offset)
+            ed.text_source()
         };
         let join = self.app.settings.borrow().ocr_join_lines;
         self.ocr.borrow_mut().start(origin, join);
         self.window.set_ocr_text(SharedString::new());
         self.sync_ocr();
         // Live Text already recognized this image: show the results right away.
-        let key = (self.doc_serial.get(), self.ed.borrow().base_generation);
+        let key = self.text_key();
         let cached = self
             .live_result
             .borrow()
@@ -1887,9 +2206,29 @@ impl EditorWin {
         self.schedule();
     }
 
+    /// Pans the canvas so the current search match is visible beside the OCR panel.
+    fn show_ocr_match(self: &Rc<Self>) {
+        let target = self.ocr.borrow().current_match();
+        if let Some(r) = target {
+            let w = &self.window;
+            let free_w = (w.get_canvas_width() - w.get_ocr_panel_width()).max(80.0);
+            let mut view = self.view.borrow_mut();
+            let s = view.rect_to_screen(r);
+            let visible = s.x >= 8.0
+                && s.right() <= free_w - 8.0
+                && s.y >= 8.0
+                && s.bottom() <= w.get_canvas_height() - 8.0;
+            if !visible {
+                view.center_on(r.center(), free_w / 2.0, w.get_canvas_height() / 2.0);
+            }
+        }
+        self.sync_ocr();
+        self.schedule();
+    }
+
     fn close_ocr(self: &Rc<Self>) {
         self.ocr.borrow_mut().visible = false;
-        self.ocr.borrow_mut().query.clear();
+        self.ocr.borrow_mut().set_query("");
         self.sync_ocr();
         self.window.invoke_focus_canvas();
         self.schedule();
@@ -1900,7 +2239,17 @@ impl EditorWin {
             self.toast("Background removal model isn't installed");
             return;
         }
-        let base = self.ed.borrow().doc.base.clone();
+        if self.window.get_busy() {
+            return;
+        }
+        let (base, started_for) = {
+            let mut ed = self.ed.borrow_mut();
+            ed.finish_interaction();
+            (
+                ed.doc.base.clone(),
+                (self.doc_serial.get(), ed.base_generation),
+            )
+        };
         self.window.set_busy(true);
         self.window.set_busy_text("Removing background…".into());
         let id = self.id;
@@ -1911,7 +2260,13 @@ impl EditorWin {
                     return;
                 };
                 this.window.set_busy(false);
+                let now = (this.doc_serial.get(), this.ed.borrow().base_generation);
                 match result {
+                    // Another image is shown, or this one changed: don't paste the
+                    // cut-out over it.
+                    Ok(_) if now != started_for => {
+                        this.toast("The image changed, so the background wasn't removed")
+                    }
                     Ok(img) => {
                         this.ed.borrow_mut().replace_base(img);
                         this.toast("Background removed");
@@ -1928,7 +2283,7 @@ impl EditorWin {
     /// Shows the image `delta` steps away in the gallery (wrapping around). Edits of
     /// the image being left stay in memory, so coming back restores them with undo.
     fn navigate(self: &Rc<Self>, delta: i32) -> bool {
-        if self.gallery.borrow().len() < 2 {
+        if self.gallery.borrow().len() < 2 || self.window.get_busy() {
             return false;
         }
         self.ed.borrow_mut().finish_interaction();
@@ -1981,6 +2336,7 @@ impl EditorWin {
         self.doc_serial.set(self.doc_serial.get() + 1);
         *self.live.borrow_mut() = livetext::LiveText::default();
         *self.live_result.borrow_mut() = None;
+        *self.live_image.borrow_mut() = None;
         self.text_drag.set(false);
         self.pan_from.set(None);
         self.hold_timer.stop();
@@ -2156,6 +2512,61 @@ impl EditorWin {
     }
 }
 
+/// Encodes `img` over `path` in the format its extension names. Writes a temporary
+/// file next to it first, so a failed save never leaves a half-written image.
+fn save_image_over(img: &image::RgbaImage, path: &Path, jpeg_quality: u8) -> anyhow::Result<()> {
+    use snaptern_core::settings::ImageFormat;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{file_name}.snaptern-saving"));
+    let written = match ext.as_str() {
+        "png" => crate::capture_flow::encode(img, ImageFormat::Png, jpeg_quality, &tmp),
+        "jpg" | "jpeg" => crate::capture_flow::encode(img, ImageFormat::Jpeg, jpeg_quality, &tmp),
+        "webp" => crate::capture_flow::encode(img, ImageFormat::Webp, jpeg_quality, &tmp),
+        _ => image::ImageFormat::from_extension(&ext)
+            .ok_or_else(|| anyhow::anyhow!("can't write .{ext} files"))
+            .and_then(|format| {
+                let rgb = matches!(format, image::ImageFormat::Bmp);
+                let dynamic = image::DynamicImage::ImageRgba8(img.clone());
+                let dynamic = if rgb {
+                    image::DynamicImage::ImageRgb8(dynamic.to_rgb8())
+                } else {
+                    dynamic
+                };
+                dynamic
+                    .save_with_format(&tmp, format)
+                    .map_err(anyhow::Error::from)
+            }),
+    };
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path).map_err(Into::into)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// How much the editor toolbar collapses at a window width (see `toolbar-level` in
+/// editor.slint). The viewer's ‹ 2/5 › group needs about 112 px more.
+fn toolbar_level(width: f32, viewer: bool) -> i32 {
+    let w = width - if viewer { 112.0 } else { 0.0 };
+    if w >= 1180.0 {
+        0
+    } else if w >= 990.0 {
+        1
+    } else if w >= 890.0 {
+        2
+    } else {
+        3
+    }
+}
+
 fn apca_level(lc: f32) -> &'static str {
     match lc {
         l if l >= 90.0 => "Preferred body text",
@@ -2164,5 +2575,43 @@ fn apca_level(lc: f32) -> &'static str {
         l if l >= 45.0 => "Large text",
         l if l >= 30.0 => "Spot text only",
         _ => "Too low",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toolbar_collapses_step_by_step() {
+        assert_eq!(toolbar_level(1280.0, false), 0);
+        assert_eq!(toolbar_level(1280.0, true), 1);
+        assert_eq!(toolbar_level(1024.0, false), 1);
+        assert_eq!(toolbar_level(900.0, false), 2);
+        assert_eq!(toolbar_level(760.0, false), 3);
+        assert_eq!(toolbar_level(760.0, true), 3);
+    }
+
+    #[test]
+    fn saving_over_keeps_the_format_and_leaves_no_temp_file() {
+        let dir = std::env::temp_dir().join(format!("snaptern-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = image::RgbaImage::from_pixel(8, 6, image::Rgba([10, 200, 30, 255]));
+        for name in ["a.png", "b.jpg", "c.bmp", "d.webp"] {
+            let path = dir.join(name);
+            std::fs::write(&path, b"old").unwrap();
+            save_image_over(&img, &path, 90).unwrap();
+            let back = image::open(&path).unwrap();
+            assert_eq!((back.width(), back.height()), (8, 6), "{name}");
+        }
+        assert!(save_image_over(&img, &dir.join("e.xyz"), 90).is_err());
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with('.'))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

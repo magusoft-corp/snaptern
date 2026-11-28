@@ -3,12 +3,14 @@ import { Theme, ColorSwatch, Segmented, ToolButton, PillButton } from "theme.sli
 import { ScrollView, LineEdit, Switch } from "std-widgets.slint";
 import {
     InspectorSection, InspectorRow, SliderRow, ToggleRow, ColorValueRow, Badge, SwatchTile,
-    EdStyle, EdBackdrop, EdBackdropPreset, EdColorInfo, EdRuler
+    EdStyle, EdBackdrop, EdBackdropPreset, EdColorInfo, EdRuler, EdCrop
 } from "editor-widgets.slint";
 
 export component Inspector inherits Rectangle {
     in property <EdStyle> style;
     in property <[color]> palette;
+    in property <[string]> palette-names;
+    in property <EdCrop> crop;
     in property <EdBackdrop> backdrop;
     in property <[EdBackdropPreset]> presets;
     in property <EdColorInfo> color-info;
@@ -22,6 +24,8 @@ export component Inspector inherits Rectangle {
     callback color-copy(string);
     callback color-swap();
     callback ruler-units(int);
+    callback crop-edit(string, float);
+    callback action(string);
 
     background: Theme.sidebar-bg;
 
@@ -52,7 +56,7 @@ export component Inspector inherits Rectangle {
                         for c[i] in root.palette: ColorSwatch {
                             swatch: c;
                             checked: i == root.style.color-index;
-                            accessible-label: "Color " + (i + 1);
+                            accessible-label: i < root.palette-names.length ? root.palette-names[i] : "Color " + (i + 1);
                             clicked => { root.palette-pick(i); }
                         }
                     }
@@ -80,7 +84,7 @@ export component Inspector inherits Rectangle {
                 if style.show-width: VerticalLayout {
                     spacing: 6px;
                     SliderRow {
-                        label: "Width";
+                        label: root.style.width-label;
                         minimum: 1;
                         maximum: 24;
                         value: root.style.width;
@@ -88,7 +92,7 @@ export component Inspector inherits Rectangle {
                         changed(v) => { root.style-edit("width", v); }
                     }
                     // Live stroke preview.
-                    Rectangle {
+                    if root.style.width-preview: Rectangle {
                         height: 30px;
                         border-radius: Theme.radius-small;
                         background: Theme.dark ? #ffffff0a : #00000008;
@@ -138,8 +142,17 @@ export component Inspector inherits Rectangle {
                         minimum: 10;
                         maximum: 120;
                         value: root.style.font-size;
-                        value-text: Math.round(root.style.font-size) + " pt";
+                        value-text: Math.round(root.style.font-size) + " px";
                         changed(v) => { root.style-edit("font-size", v); }
+                    }
+                    InspectorRow {
+                        label: "Align";
+                        Segmented {
+                            horizontal-stretch: 1;
+                            items: ["Left", "Center", "Right"];
+                            current: root.style.align;
+                            changed(i) => { root.style-edit("align", i); }
+                        }
                     }
                     ToggleRow {
                         label: "Bold";
@@ -198,7 +211,7 @@ export component Inspector inherits Rectangle {
             if show-color: InspectorSection {
                 title: "Color";
                 if !color-info.has-pick: Text {
-                    text: "Click the image to pick a color, ⇧-click to pick the background, or drag over an area for its average and text colors.";
+                    text: root.color-info.hint;
                     wrap: word-wrap;
                     font-size: Theme.font-small + 1px;
                     color: Theme.text-secondary;
@@ -382,6 +395,73 @@ export component Inspector inherits Rectangle {
                 }
             }
 
+            // ---------- Crop ----------
+            if crop.active: InspectorSection {
+                title: "Crop";
+                InspectorRow {
+                    label: "Aspect";
+                    label-width: 52px;
+                    Segmented {
+                        horizontal-stretch: 1;
+                        items: ["Free", "Original", "1:1", "16:9", "4:3"];
+                        current: root.crop.aspect;
+                        changed(i) => { root.crop-edit("aspect", i); }
+                    }
+                }
+                InspectorRow {
+                    label: "Size";
+                    label-width: 52px;
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        min-width: 40px;
+                        text: root.crop.width;
+                        input-type: number;
+                        font-size: Theme.font-body;
+                        accessible-label: "Crop width in " + root.crop.unit;
+                        accepted(t) => { root.crop-edit("width", t.to-float()); }
+                    }
+                    Text {
+                        text: "×";
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                    }
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        min-width: 40px;
+                        text: root.crop.height;
+                        input-type: number;
+                        font-size: Theme.font-body;
+                        accessible-label: "Crop height in " + root.crop.unit;
+                        accepted(t) => { root.crop-edit("height", t.to-float()); }
+                    }
+                    Text {
+                        text: root.crop.unit;
+                        font-size: Theme.font-small + 1px;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                    }
+                }
+                InspectorRow {
+                    label: "Rotate";
+                    label-width: 52px;
+                    ToolButton {
+                        size: 26px;
+                        icon-size: 15px;
+                        icon: @image-url("icons/rotate-ccw.svg");
+                        tooltip: "Rotate Left";
+                        clicked => { root.action("rotate-ccw"); }
+                    }
+                    ToolButton {
+                        size: 26px;
+                        icon-size: 15px;
+                        icon: @image-url("icons/rotate-cw.svg");
+                        tooltip: "Rotate Right";
+                        clicked => { root.action("rotate-cw"); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+
             // ---------- Backdrop ----------
             InspectorSection {
                 title: "";
@@ -417,7 +497,7 @@ export component Inspector inherits Rectangle {
                                 border-width: index == root.backdrop.preset ? 2px : 0.5px;
                                 border-color: index == root.backdrop.preset ? Theme.accent : Theme.border;
                                 accessible-role: button;
-                                accessible-label: "Backdrop " + (index + 1);
+                                accessible-label: p.name != "" ? p.name : "Backdrop " + (index + 1);
                                 accessible-checked: index == root.backdrop.preset;
                                 if index == root.backdrop.preset: Rectangle {
                                     width: parent.width - 6px;
