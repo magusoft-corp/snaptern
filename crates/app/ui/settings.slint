@@ -456,6 +456,8 @@ export component SettingsWindow inherits Window {
     in property <bool> system-audio-supported: true;
     in property <string> system-audio-note;
     in-out property <bool> record-show-clicks;
+    // 0 = editable, 1 = in video, 2 = hidden.
+    in-out property <int> record-cursor-index;
 
     // Text recognition & AI
     in property <[OcrLanguage]> ocr-languages;
@@ -908,6 +910,19 @@ export component SettingsWindow inherits Window {
                             items: ["30 fps", "60 fps"];
                             current <=> root.record-fps-index;
                             changed(i) => { root.set-int("record-fps-index", i); }
+                        }
+
+                        RowSeparator { }
+
+                        SegmentedRow {
+                            label: "Cursor";
+                            detail: root.record-cursor-index == 0 ? "Restyle, smooth or hide it in the video editor."
+                                : root.record-cursor-index == 1 ? "The system pointer is part of the video."
+                                : "The pointer is left out of the video.";
+                            control-width: 230px;
+                            items: ["Editable", "In video", "Hidden"];
+                            current <=> root.record-cursor-index;
+                            changed(i) => { root.set-int("record-cursor-index", i); }
                         }
 
                         RowSeparator { }

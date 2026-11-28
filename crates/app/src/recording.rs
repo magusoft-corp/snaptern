@@ -51,7 +51,7 @@ pub fn start(app: &Rc<App>, target: RecordTarget) {
         microphone: settings.record_microphone,
         system_audio: settings.record_system_audio,
         show_cursor: true,
-        cursor: None,
+        cursor: Some(settings.record_cursor),
         output,
     };
     let recorder = match Recorder::start(config) {
@@ -61,6 +61,10 @@ pub fn start(app: &Rc<App>, target: RecordTarget) {
             return;
         }
     };
+    // E.g. a Wayland compositor without cursor metadata (the cursor goes into the video).
+    if let Some(w) = recorder.warnings().first() {
+        crate::toast::show(&format!("Recording: {w}"));
+    }
     app.settings.borrow_mut().counter = settings.counter + 1;
     app.save_settings();
 
