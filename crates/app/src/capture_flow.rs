@@ -80,8 +80,17 @@ pub fn open_clipboard(app: &Rc<App>) -> bool {
     }
 }
 
+/// Where to draw the pointer into a capture ("Include the mouse pointer"), if enabled.
+fn pointer_for_capture(app: &App) -> Option<(u32, snaptern_core::Point)> {
+    if !app.settings.borrow().show_cursor {
+        return None;
+    }
+    crate::pointer::locate(&snaptern_capture::displays().ok()?)
+}
+
 /// Full-screen capture of the display under the cursor.
 fn capture_screen(app: &Rc<App>) {
+    let pointer = pointer_for_capture(app);
     let id = display_under_cursor().map(|d| d.id);
     let result = match id {
         Some(id) => snaptern_capture::capture_display(id),
@@ -92,8 +101,14 @@ fn capture_screen(app: &Rc<App>) {
         }),
     };
     match result {
-        Ok(c) => {
+        Ok(mut c) => {
             let scale = c.image.width() as f32 / c.info.width.max(1) as f32;
+            if let Some((display, p)) = pointer
+                && display == c.info.id
+            {
+                let tip = snaptern_core::Point::new(p.x * scale, p.y * scale);
+                crate::pointer::draw(&mut c.image, tip, scale);
+            }
             after_capture(app, c.image, scale);
         }
         Err(e) => handle_error(app, e),
@@ -106,6 +121,7 @@ fn repeat_area(app: &Rc<App>) {
         crate::overlay::open(app, Mode::Area);
         return;
     };
+    let pointer = pointer_for_capture(app);
     let captures = match snaptern_capture::capture_all_displays() {
         Ok(c) => c,
         Err(e) => return handle_error(app, e),
@@ -118,10 +134,14 @@ fn repeat_area(app: &Rc<App>) {
         let scale = c.image.width() as f32 / i.width.max(1) as f32;
         let (px, py, pw, ph) =
             crate::selection::to_physical(local, scale, c.image.width(), c.image.height())?;
-        Some((
-            image::imageops::crop_imm(&c.image, px, py, pw, ph).to_image(),
-            scale,
-        ))
+        let mut img = image::imageops::crop_imm(&c.image, px, py, pw, ph).to_image();
+        if let Some((display, p)) = pointer
+            && display == i.id
+        {
+            let tip = snaptern_core::Point::new(p.x * scale - px as f32, p.y * scale - py as f32);
+            crate::pointer::draw(&mut img, tip, scale);
+        }
+        Some((img, scale))
     });
     match found {
         Some((img, scale)) => after_capture(app, img, scale),
@@ -529,8 +549,7 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     crate::toast::shots(shot);
     crate::scrolling::shots(shot);
     crate::permission::shots(shot);
-    crate::notice::shots(shot);
-    let _ = app;
+    crate::notice::shots(app, shot);
 }
 
 #[cfg(test)]

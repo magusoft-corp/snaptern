@@ -11,7 +11,9 @@ use crate::selection::{self, CursorKind, Release, Selection};
 use slint::ComponentHandle;
 use snaptern_capture::{DisplayCapture, RecordTarget, WindowInfo};
 use snaptern_core::settings::AfterCapture;
-use snaptern_core::{AnnotationId, Color, Document, Point, Rect, Shape, Style, TextAlign};
+use snaptern_core::{
+    AnnotationId, Color, DocState, Document, History, Point, Rect, Shape, Style, TextAlign,
+};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
@@ -74,6 +76,15 @@ pub fn open(app: &Rc<App>, mode: Mode) {
     } else {
         snaptern_capture::windows().unwrap_or_default()
     };
+    // Where the pointer is while the screen is frozen ("Include the mouse pointer").
+    let pointer = if app.settings.borrow().show_cursor && matches!(mode, Mode::Area | Mode::Window)
+    {
+        snaptern_capture::displays()
+            .ok()
+            .and_then(|d| crate::pointer::locate(&d))
+    } else {
+        None
+    };
     let captures = match snaptern_capture::capture_all_displays() {
         Ok(c) if !c.is_empty() => c,
         Ok(_) => {
@@ -86,7 +97,26 @@ pub fn open(app: &Rc<App>, mode: Mode) {
         }
     };
     match Session::new(app, mode, captures, windows, true) {
-        Ok(session) => SESSION.with(|s| *s.borrow_mut() = Some(session)),
+        Ok(session) => {
+            if let Some((display, at)) = pointer
+                && let Some(s) = session
+                    .screens
+                    .iter()
+                    .find(|s| s.capture.info.id == display)
+            {
+                s.pointer.set(Some(at));
+            }
+            let last_area = {
+                let settings = app.settings.borrow();
+                settings.last_area.filter(|_| settings.remember_last_area)
+            };
+            if let Some([x, y, w, h]) = last_area
+                && matches!(session.mode, Mode::Area | Mode::Record)
+            {
+                session.preselect(Rect::new(x as f32, y as f32, w as f32, h as f32));
+            }
+            SESSION.with(|s| *s.borrow_mut() = Some(session));
+        }
         Err(e) => log::error!("overlay: {e}"),
     }
 }
@@ -109,6 +139,10 @@ struct Markup {
     drawing: Option<(AnnotationId, Point)>,
     /// Where the pending text annotation goes (crop pixels).
     text_at: Option<Point>,
+    /// Undo/redo for the quick markup (Cmd/Ctrl+Z, Shift+Cmd/Ctrl+Z).
+    history: History,
+    /// State before the shape being drawn, recorded once the shape is kept.
+    before: Option<DocState>,
 }
 
 struct Screen {
@@ -124,6 +158,8 @@ struct Screen {
     hover: Cell<Option<usize>>,
     hud: Cell<bool>,
     markup: RefCell<Option<Markup>>,
+    /// Pointer position when the screen was frozen (logical), if it is to be included.
+    pointer: Cell<Option<Point>>,
 }
 
 impl Screen {
@@ -147,7 +183,12 @@ impl Screen {
 
     fn base_crop(&self) -> Option<image::RgbaImage> {
         let (x, y, w, h) = self.crop_rect()?;
-        Some(image::imageops::crop_imm(&self.capture.image, x, y, w, h).to_image())
+        let mut img = image::imageops::crop_imm(&self.capture.image, x, y, w, h).to_image();
+        if let Some(p) = self.pointer.get() {
+            let tip = Point::new(p.x * self.scale - x as f32, p.y * self.scale - y as f32);
+            crate::pointer::draw(&mut img, tip, self.scale);
+        }
+        Some(img)
     }
 
     /// The final image: crop, quick markup and freeform mask applied.
@@ -240,6 +281,13 @@ impl Session {
             ui.set_text_size(TEXT_SIZE);
             ui.set_hint(hint(mode, windows_available, false).into());
             ui.set_loupe_visible(mode == Mode::Color);
+            if mode == Mode::Record {
+                let settings = app.settings.borrow();
+                let system_audio = crate::settings_window::system_audio_support().is_ok();
+                ui.set_record_mic(settings.record_microphone);
+                ui.set_system_audio_supported(system_audio);
+                ui.set_record_system_audio(settings.record_system_audio && system_audio);
+            }
             screens.push(Screen {
                 ui,
                 sel: RefCell::new(Selection::new(info.width as f32, info.height as f32)),
@@ -251,6 +299,7 @@ impl Session {
                 hover: Cell::new(None),
                 hud: Cell::new(false),
                 markup: RefCell::new(None),
+                pointer: Cell::new(None),
             });
         }
         let session = Rc::new(Session {
@@ -325,6 +374,33 @@ impl Session {
                 s.cancel_text(idx);
             }
         });
+    }
+
+    /// Starts with `desktop` (logical desktop coordinates) selected on the display that
+    /// holds most of it, ready to adjust or to take with Return ("Remember the last area").
+    fn preselect(self: &Rc<Self>, desktop: Rect) {
+        let best = self
+            .screens
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                let info = &s.capture.info;
+                let screen = Rect::new(
+                    info.x as f32,
+                    info.y as f32,
+                    info.width as f32,
+                    info.height as f32,
+                );
+                let local = desktop.intersect(&screen)?.translate(-screen.x, -screen.y);
+                (local.width >= 4.0 && local.height >= 4.0).then_some((i, local))
+            })
+            .max_by(|a, b| (a.1.width * a.1.height).total_cmp(&(b.1.width * b.1.height)));
+        let Some((idx, local)) = best else { return };
+        self.set_active(idx);
+        let s = &self.screens[idx];
+        s.sel.borrow_mut().set_rect(local);
+        s.hud.set(true);
+        self.sync(idx);
     }
 
     fn quick_markup(&self) -> bool {
@@ -492,8 +568,13 @@ impl Session {
             self.sync(idx);
             return true;
         }
+        if is(Key::Backspace) || is(Key::Delete) {
+            return self.markup_delete_last(idx);
+        }
         if ctrl {
             return match c.to_ascii_lowercase() {
+                'z' => self.markup_undo(idx, shift),
+                'y' => self.markup_undo(idx, true),
                 'c' if has_sel => {
                     self.action(idx, "copy");
                     true
@@ -668,6 +749,22 @@ impl Session {
                 self.window_mode.set(false);
                 self.sync_all();
             }
+            "toggle-mic" | "toggle-system-audio" => {
+                let (mic, system) = {
+                    let mut st = self.app.settings.borrow_mut();
+                    if name == "toggle-mic" {
+                        st.record_microphone = !st.record_microphone;
+                    } else {
+                        st.record_system_audio = !st.record_system_audio;
+                    }
+                    (st.record_microphone, st.record_system_audio)
+                };
+                self.app.save_settings();
+                for sc in &self.screens {
+                    sc.ui.set_record_mic(mic);
+                    sc.ui.set_record_system_audio(system);
+                }
+            }
             "record-screen" => {
                 let id = s.capture.info.id;
                 close();
@@ -706,8 +803,9 @@ impl Session {
             }
             "pin" => {
                 let Some(img) = s.final_image() else { return };
+                let at = s.desktop_rect().map(|r| (r.x, r.y));
                 close();
-                crate::pin::pin_image(&app, img);
+                crate::pin::pin_image_at(&app, img, at);
             }
             "ocr" => {
                 let Some(img) = s.base_crop() else { return };
@@ -761,14 +859,13 @@ impl Session {
         }
     }
 
+    /// Stores the selection for "Capture last area again" (always) and for pre-selecting
+    /// it next time ("Remember the last area").
     fn remember_area(&self, idx: usize) {
         let Some(r) = self.screens[idx].desktop_rect() else {
             return;
         };
         let mut settings = self.app.settings.borrow_mut();
-        if !settings.remember_last_area {
-            return;
-        }
         settings.last_area = Some([
             r.x.round() as i32,
             r.y.round() as i32,
@@ -821,6 +918,8 @@ impl Session {
             renderer: snaptern_render::CanvasRenderer::new(),
             drawing: None,
             text_at: None,
+            history: History::new(100),
+            before: None,
         });
         s.sel.borrow_mut().adjustable = false;
     }
@@ -850,6 +949,7 @@ impl Session {
                 radius: 10.0 * s.scale,
             },
             Tool::Counter => {
+                m.history.record(&m.doc.state);
                 m.doc.add(
                     Shape::Counter {
                         center: q,
@@ -873,6 +973,7 @@ impl Session {
                 return;
             }
         };
+        m.before = Some(m.doc.state.clone());
         let id = m.doc.add(shape, style);
         m.drawing = Some((id, q));
         drop(markup);
@@ -927,6 +1028,9 @@ impl Session {
                 });
                 if tiny {
                     m.doc.remove(id);
+                    m.before = None;
+                } else if let Some(before) = m.before.take() {
+                    m.history.record(&before);
                 }
             }
         }
@@ -947,6 +1051,7 @@ impl Session {
             if text.trim().is_empty() {
                 return;
             }
+            m.history.record(&m.doc.state);
             m.doc.add(
                 Shape::Text {
                     origin,
@@ -972,6 +1077,51 @@ impl Session {
         if let Some(m) = s.markup.borrow_mut().as_mut() {
             m.text_at = None;
         }
+    }
+
+    /// Cmd/Ctrl+Z (`redo` with Shift) in the quick markup. Returns whether it applied.
+    fn markup_undo(&self, idx: usize, redo: bool) -> bool {
+        let s = &self.screens[idx];
+        let changed = {
+            let mut markup = s.markup.borrow_mut();
+            let Some(m) = markup.as_mut() else {
+                return false;
+            };
+            if m.drawing.is_some() {
+                return false;
+            }
+            let Markup { history, doc, .. } = m;
+            if redo {
+                history.redo(&mut doc.state)
+            } else {
+                history.undo(&mut doc.state)
+            }
+        };
+        if changed {
+            self.render_markup(idx);
+        }
+        changed
+    }
+
+    /// Backspace/Delete in the quick markup: removes the newest mark (undoable).
+    fn markup_delete_last(&self, idx: usize) -> bool {
+        let s = &self.screens[idx];
+        {
+            let mut markup = s.markup.borrow_mut();
+            let Some(m) = markup.as_mut() else {
+                return false;
+            };
+            let Some(last) = m.doc.state.annotations.last().map(|a| a.id) else {
+                return false;
+            };
+            if m.drawing.is_some() {
+                return false;
+            }
+            m.history.record(&m.doc.state);
+            m.doc.remove(last);
+        }
+        self.render_markup(idx);
+        true
     }
 
     fn render_markup(&self, idx: usize) {
@@ -1280,6 +1430,12 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     if let Some(s) = demo_session(app, Mode::Color, Vec::new()) {
         s.pointer(0, 2, 0, Point::new(126.0, 82.0), false);
         shot("overlay-color", s.screens[0].ui.window(), 900, 600);
+    }
+
+    // Remembered area: the previous selection is ready to take with Return.
+    if let Some(s) = demo_session(app, Mode::Area, Vec::new()) {
+        s.preselect(Rect::new(240.0, 160.0, 420.0, 260.0));
+        shot("overlay-last-area", s.screens[0].ui.window(), 900, 600);
     }
 
     // Record: area selected, record HUD.

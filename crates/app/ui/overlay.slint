@@ -219,6 +219,11 @@ export component OverlayWindow inherits Window {
 
     in property <string> hint;
 
+    // Recording options shown in the mode bar (mode 4).
+    in property <bool> record-mic;
+    in property <bool> record-system-audio;
+    in property <bool> system-audio-supported;
+
     // Pointer: kind 0 down, 1 up, 2 move, 3 cancel; button 0 left, 1 right, 2 other.
     callback pointer-input(int, int, length, length, bool, bool);
     // Key text and modifiers (shift, control/command); returns true when handled.
@@ -526,6 +531,27 @@ export component OverlayWindow inherits Window {
                 tooltip: "Full Screen (Enter)";
                 clicked => {
                     root.action("record-screen");
+                }
+            }
+            if mode == 4: VSeparator {
+                y: (parent.height - self.height) / 2;
+            }
+            if mode == 4: ToolButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("icons/mic.svg");
+                tooltip: root.record-mic ? "Microphone: on" : "Microphone: off";
+                checked: root.record-mic;
+                clicked => {
+                    root.action("toggle-mic");
+                }
+            }
+            if mode == 4 && system-audio-supported: ToolButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("icons/volume-2.svg");
+                tooltip: root.record-system-audio ? "System audio: on" : "System audio: off";
+                checked: root.record-system-audio;
+                clicked => {
+                    root.action("toggle-system-audio");
                 }
             }
             VSeparator {
