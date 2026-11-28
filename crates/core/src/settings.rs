@@ -474,9 +474,11 @@ mod tests {
         std::fs::write(&path, r#"{"version": 2}"#).unwrap();
         let s = Settings::load_from(&path);
         assert!(s.capture_backdrop.is_none() && s.video_style.is_none());
-        let mut backdrop = crate::Backdrop::default();
-        backdrop.enabled = true;
-        backdrop.padding = 40.0;
+        let backdrop = crate::Backdrop {
+            enabled: true,
+            padding: 40.0,
+            ..Default::default()
+        };
         let s = Settings {
             capture_backdrop: Some(backdrop.clone()),
             video_style: Some(VideoStylePreset {
