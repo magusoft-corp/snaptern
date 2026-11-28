@@ -155,6 +155,7 @@ async fn open_portal(
     ),
     CaptureError,
 > {
+    crate::wayland::wait_for_registration();
     let proxy = Screencast::new().await.map_err(portal_err)?;
     let session = proxy
         .create_session(Default::default())

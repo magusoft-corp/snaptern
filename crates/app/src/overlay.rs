@@ -757,7 +757,7 @@ impl Session {
                     pixel.0[0], pixel.0[1], pixel.0[2],
                 )),
             ),
-            Err(e) => crate::toast::show(&format!("Copy failed: {e}")),
+            Err(e) => crate::toast::show_error(&format!("Copy failed: {e}")),
         }
     }
 

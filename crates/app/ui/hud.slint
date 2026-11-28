@@ -100,6 +100,7 @@ export component ToastWindow inherits Window {
     in property <string> text;
     in property <image> glyph: @image-url("icons/check.svg");
     in property <color> swatch: transparent;
+    in property <bool> error: false;
     in property <bool> shown: true;
     in property <image> backdrop;
 
@@ -133,11 +134,11 @@ export component ToastWindow inherits Window {
                 height: 22px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 11px;
-                background: swatch.alpha > 0 ? swatch : Theme.green;
+                background: swatch.alpha > 0 ? swatch : root.error ? Theme.red : Theme.green;
                 border-width: swatch.alpha > 0 ? 1px : 0px;
                 border-color: #ffffff59;
                 if swatch.alpha == 0: Image {
-                    source: glyph;
+                    source: root.error ? @image-url("icons/shield-alert.svg") : glyph;
                     width: 13px;
                     height: 13px;
                     colorize: #ffffff;

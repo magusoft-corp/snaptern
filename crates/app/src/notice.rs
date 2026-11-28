@@ -270,7 +270,7 @@ fn activate(id: u32, action: &str) {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     crate::toast::show(&format!("Saved {name}"));
                 }
-                Err(e) => crate::toast::show(&format!("Saving failed: {e}")),
+                Err(e) => crate::toast::show_error(&format!("Saving failed: {e}")),
             },
             None => crate::toast::show("That screenshot is no longer available"),
         },

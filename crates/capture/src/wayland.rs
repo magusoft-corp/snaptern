@@ -7,16 +7,127 @@ use std::path::PathBuf;
 
 pub(crate) fn portal_err(e: ashpd::Error) -> CaptureError {
     match e {
-        ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled) => {
-            CaptureError::PermissionDenied
-        }
+        // Cancelled by the user, or (GNOME) refused because the one-time permission
+        // dialog could only be shown while Snaptern has focus.
+        ashpd::Error::Response(
+            ashpd::desktop::ResponseError::Cancelled | ashpd::desktop::ResponseError::Other,
+        ) => CaptureError::PermissionDenied,
         other => CaptureError::Other(format!("xdg-desktop-portal: {other}")),
     }
+}
+
+// ----- app identity ------------------------------------------------------------------
+
+/// Registration of a fixed app id with xdg-desktop-portal: `None` = not started,
+/// `Some(false)` = in progress, `Some(true)` = finished (successfully or not).
+static REGISTRATION: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+static REGISTERED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Registers `app_id` (which needs an installed `<app_id>.desktop`) as this process'
+/// identity for every portal request on ashpd's shared connection: screenshots, screen
+/// casts and global shortcuts. Portals remember permissions per app id, and a host app's
+/// id is otherwise guessed from how it was launched, so grants got lost.
+///
+/// Returns at once; the registration runs on a thread (retrying for up to ~10 s while the
+/// portal discovers a just-written desktop entry) and portal requests wait for it. Call
+/// once at startup, before any other portal request. `prepare` runs first on that thread
+/// (e.g. writing the desktop entry) and decides whether to register at all.
+pub fn start_portal_registration(app_id: String, prepare: impl FnOnce() -> bool + Send + 'static) {
+    {
+        let mut state = REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
+        if state.is_some() {
+            return;
+        }
+        *state = Some(false);
+    }
+    let spawned = std::thread::Builder::new()
+        .name("portal-identity".into())
+        .spawn(move || {
+            if prepare() {
+                register(&app_id);
+            } else {
+                log::info!("no desktop entry for {app_id}; the portal guesses the app id");
+            }
+            *REGISTRATION.lock().unwrap_or_else(|e| e.into_inner()) = Some(true);
+            REGISTERED.notify_all();
+        });
+    if spawned.is_err() {
+        *REGISTRATION.lock().unwrap_or_else(|e| e.into_inner()) = Some(true);
+    }
+}
+
+fn register(app_id: &str) -> bool {
+    pollster::block_on(async {
+        let id = match ashpd::AppID::try_from(app_id) {
+            Ok(id) => id,
+            Err(e) => {
+                log::warn!("invalid app id {app_id}: {e}");
+                return false;
+            }
+        };
+        for attempt in 1..=20 {
+            match ashpd::register_host_app(id.clone()).await {
+                Ok(()) => {
+                    log::info!("registered portal app id {app_id} (attempt {attempt})");
+                    return true;
+                }
+                Err(e) if attempt == 20 => log::warn!("registering portal app id {app_id}: {e}"),
+                Err(e) => log::debug!("registering portal app id: {e}"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        false
+    })
+}
+
+/// Waits (bounded) until a started registration has finished, so no portal request goes
+/// out under a guessed identity.
+pub fn wait_for_registration() {
+    let state = REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = REGISTERED.wait_timeout_while(state, std::time::Duration::from_secs(12), |s| {
+        *s == Some(false)
+    });
+}
+
+/// Whether the screenshot permission was granted to `app_id` (GNOME's permission store).
+/// `None` when the store can't be read (other desktops).
+pub fn screenshot_permission(app_id: &str) -> Option<bool> {
+    pollster::block_on(async {
+        let conn = ashpd::zbus::Connection::session().await.ok()?;
+        let reply = conn
+            .call_method(
+                Some("org.freedesktop.impl.portal.PermissionStore"),
+                "/org/freedesktop/impl/portal/PermissionStore",
+                Some("org.freedesktop.impl.portal.PermissionStore"),
+                "Lookup",
+                &("screenshot", "screenshot"),
+            )
+            .await;
+        let reply = match reply {
+            Ok(r) => r,
+            // No entry yet: nothing was granted.
+            Err(ashpd::zbus::Error::MethodError(name, _, _))
+                if name.as_str().ends_with("NotFound") =>
+            {
+                return Some(false);
+            }
+            Err(_) => return None,
+        };
+        let (apps, _data): (
+            std::collections::HashMap<String, Vec<String>>,
+            ashpd::zbus::zvariant::OwnedVariant,
+        ) = reply.body().deserialize().ok()?;
+        Some(
+            apps.get(app_id)
+                .is_some_and(|v| v.iter().any(|p| p == "yes")),
+        )
+    })
 }
 
 /// One full-desktop screenshot via the Screenshot portal (may show a permission prompt once).
 fn portal_screenshot() -> Result<RgbaImage, CaptureError> {
     use ashpd::desktop::screenshot::Screenshot;
+    wait_for_registration();
     let uri = pollster::block_on(async {
         let request = Screenshot::request()
             .interactive(false)
@@ -114,7 +225,9 @@ pub(crate) fn capture_all() -> Result<Vec<DisplayCapture>, CaptureError> {
         Err(CaptureError::PermissionDenied) => Err(CaptureError::PermissionDenied),
         Err(e) => {
             log::warn!("portal screenshot failed ({e}); trying compositor-specific capture");
-            xcap_backend::capture_all()
+            // wlroots compositors (Sway, Hyprland) capture without the portal; elsewhere
+            // the portal's error is the one that explains what went wrong.
+            xcap_backend::capture_all().map_err(|_| e)
         }
     }
 }

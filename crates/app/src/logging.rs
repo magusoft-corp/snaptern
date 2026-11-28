@@ -1,6 +1,6 @@
 //! Minimal logger: warnings to stderr by default; with `SNAPTERN_LOG=<file>` everything
 //! from info up goes to that file (used by the packaged-app smoke tests and for bug
-//! reports). `SNAPTERN_LOG=-` logs info to stderr.
+//! reports). `SNAPTERN_LOG=-` logs info to stderr; `SNAPTERN_LOG_LEVEL=debug` adds detail.
 
 use std::io::Write;
 use std::sync::Mutex;
@@ -49,10 +49,11 @@ pub fn init() {
             .open(path)
             .ok()
     });
-    let level = if target.is_some() {
-        log::LevelFilter::Info
-    } else {
-        log::LevelFilter::Warn
+    let level = match std::env::var("SNAPTERN_LOG_LEVEL").ok().as_deref() {
+        Some("debug") => log::LevelFilter::Debug,
+        Some("trace") => log::LevelFilter::Trace,
+        _ if target.is_some() => log::LevelFilter::Info,
+        _ => log::LevelFilter::Warn,
     };
     let logger = Logger {
         level,

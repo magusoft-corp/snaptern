@@ -94,6 +94,149 @@ pub fn open(app: &Rc<App>) {
         w.set_minimized(false);
         w.focus_window();
     });
+    refresh_shortcut_status();
+    crate::hotkeys::bind_now();
+}
+
+/// Updates the Wayland global-shortcut status line in Settings (if open).
+pub fn refresh_shortcut_status() {
+    let Some(ui) = SETTINGS.with(|s| s.borrow().clone()) else {
+        return;
+    };
+    if let Some(status) = crate::hotkeys::wayland_status() {
+        ui.window.set_wayland_status(status.into());
+        ui.window
+            .set_wayland_ok(status == "The shortcuts work in every app.");
+    }
+}
+
+fn is_gnome() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .contains("gnome")
+}
+
+/// Opens the desktop's keyboard-shortcut settings (GNOME, KDE, or the generic settings).
+fn open_system_shortcuts() {
+    let candidates: &[&[&str]] = &[
+        &["gnome-control-center", "keyboard"],
+        &["systemsettings", "kcm_keys"],
+        &["systemsettings5", "kcm_keys"],
+        &["xfce4-keyboard-settings"],
+    ];
+    for cmd in candidates {
+        if std::process::Command::new(cmd[0])
+            .args(&cmd[1..])
+            .spawn()
+            .is_ok()
+        {
+            return;
+        }
+    }
+    crate::toast::show_error("Couldn't open the system keyboard settings");
+}
+
+/// "Alt+Shift+4" → GNOME's "<Alt><Shift>4".
+fn gnome_binding(accelerator: &str) -> Option<String> {
+    let mut out = String::new();
+    let parts: Vec<&str> = accelerator.split('+').map(str::trim).collect();
+    let (key, mods) = parts.split_last()?;
+    for m in mods {
+        out.push_str(match m.to_ascii_lowercase().as_str() {
+            "cmdorctrl" | "commandorcontrol" | "ctrl" | "control" => "<Control>",
+            "alt" | "option" => "<Alt>",
+            "shift" => "<Shift>",
+            "super" | "meta" | "cmd" | "command" | "win" => "<Super>",
+            _ => return None,
+        });
+    }
+    let key = match key.to_ascii_lowercase().as_str() {
+        "printscreen" => "Print".to_string(),
+        k if k.len() == 1 => k.to_string(),
+        k if k.starts_with("digit") => k.trim_start_matches("digit").to_string(),
+        k if k.starts_with("key") && k.len() == 4 => k[3..].to_string(),
+        _ => key.to_string(),
+    };
+    out.push_str(&key);
+    Some(out)
+}
+
+/// GNOME fallback when the desktop doesn't offer global shortcuts to apps: adds each
+/// Snaptern shortcut as a custom keyboard shortcut running `snaptern <command>`.
+fn add_gnome_custom_shortcuts(app: &Rc<App>) -> anyhow::Result<usize> {
+    let exe = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())
+        .ok_or_else(|| anyhow::anyhow!("unknown executable"))?;
+    let hk = app.settings.borrow().hotkeys.clone();
+    let rows = [
+        ("area", &hk.capture_area, "Snaptern: capture an area"),
+        ("screen", &hk.capture_screen, "Snaptern: capture the screen"),
+        ("window", &hk.capture_window, "Snaptern: capture a window"),
+        ("repeat", &hk.repeat_area, "Snaptern: capture the last area"),
+        ("record", &hk.record_screen, "Snaptern: record the screen"),
+        ("ocr", &hk.ocr_area, "Snaptern: copy text"),
+        ("color", &hk.color_picker, "Snaptern: pick a color"),
+    ];
+    const SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys";
+    const BASE: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings";
+    let gsettings = |args: &[&str]| -> anyhow::Result<String> {
+        let out = std::process::Command::new("gsettings")
+            .args(args)
+            .output()?;
+        anyhow::ensure!(
+            out.status.success(),
+            "gsettings {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let current = gsettings(&["get", SCHEMA, "custom-keybindings"])?;
+    let mut paths: Vec<String> = current
+        .trim_start_matches("@as")
+        .trim()
+        .trim_matches(|c| c == '[' || c == ']')
+        .split(',')
+        .map(|p| p.trim().trim_matches('\'').to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
+    let mut added = 0;
+    for (command, accel, name) in rows {
+        let Some(binding) = gnome_binding(accel) else {
+            continue;
+        };
+        let path = format!("{BASE}/snaptern-{command}/");
+        let target = format!("{SCHEMA}.custom-keybinding:{path}");
+        let line = format!("{} {command}", shell_quote(&exe.display().to_string()));
+        gsettings(&["set", &target, "name", name])?;
+        gsettings(&["set", &target, "command", &line])?;
+        gsettings(&["set", &target, "binding", &binding])?;
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+        added += 1;
+    }
+    let list = format!(
+        "[{}]",
+        paths
+            .iter()
+            .map(|p| format!("'{p}'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    gsettings(&["set", SCHEMA, "custom-keybindings", &list])?;
+    Ok(added)
+}
+
+fn shell_quote(s: &str) -> String {
+    if s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
 }
 
 fn new_window(app: &Rc<App>, live: bool) -> Rc<SettingsUi> {
@@ -166,6 +309,11 @@ fn populate(app: &Rc<App>, ui: &SettingsUi, live: bool) {
     ui.shortcuts.set_vec(shortcut_rows(&s.hotkeys));
     w.set_shortcuts(ModelRc::from(ui.shortcuts.clone()));
     w.set_wayland(snaptern_capture::is_wayland());
+    w.set_gnome(is_gnome());
+    if let Some(status) = crate::hotkeys::wayland_status() {
+        w.set_wayland_status(status.into());
+        w.set_wayland_ok(status == "The shortcuts work in every app.");
+    }
     let commands: Vec<SharedString> = [
         "snaptern area",
         "snaptern screen",
@@ -412,6 +560,21 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
             if let Some(ui) = weak.upgrade() {
                 store_shortcut(&app, &ui, index.max(0) as usize, String::new());
             }
+        }
+    });
+
+    w.on_wayland_setup(|| {
+        crate::hotkeys::bind_now();
+        refresh_shortcut_status();
+    });
+    w.on_open_system_shortcuts(open_system_shortcuts);
+    w.on_add_custom_shortcuts({
+        let app = app.clone();
+        move || match add_gnome_custom_shortcuts(&app) {
+            Ok(n) => {
+                crate::toast::show(&format!("Added {n} shortcuts to GNOME's keyboard settings"))
+            }
+            Err(e) => crate::toast::show_error(&format!("Couldn't add the shortcuts: {e}")),
         }
     });
 
@@ -1168,6 +1331,23 @@ mod tests {
         shift: true,
         logo: false,
     };
+
+    #[test]
+    fn gnome_bindings() {
+        assert_eq!(
+            gnome_binding("Alt+Shift+4").as_deref(),
+            Some("<Alt><Shift>4")
+        );
+        assert_eq!(
+            gnome_binding("CmdOrCtrl+Shift+C").as_deref(),
+            Some("<Control><Shift>c")
+        );
+        assert_eq!(gnome_binding("PrintScreen").as_deref(), Some("Print"));
+        assert_eq!(
+            shell_quote("/home/a b/S.AppImage"),
+            "'/home/a b/S.AppImage'"
+        );
+    }
 
     #[test]
     fn accelerators_from_physical_keys() {

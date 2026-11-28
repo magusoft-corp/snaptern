@@ -19,12 +19,25 @@ thread_local! {
 }
 
 pub fn show(text: &str) {
-    show_with_swatch(text, None);
+    show_styled(text, None, false);
+}
+
+/// Toast for something that went wrong (red warning glyph instead of the check mark).
+pub fn show_error(text: &str) {
+    show_styled(text, None, true);
 }
 
 /// Toast with a color dot instead of the check mark (color picker).
 pub fn show_with_swatch(text: &str, swatch: Option<slint::Color>) {
-    log::info!("{text}");
+    show_styled(text, swatch, false);
+}
+
+fn show_styled(text: &str, swatch: Option<slint::Color>, error: bool) {
+    if error {
+        log::warn!("{text}");
+    } else {
+        log::info!("{text}");
+    }
     TOAST.with(|t| {
         let mut t = t.borrow_mut();
         if t.is_none() {
@@ -39,6 +52,7 @@ pub fn show_with_swatch(text: &str, swatch: Option<slint::Color>) {
         let Some(state) = t.as_ref() else { return };
         let w = &state.window;
         w.set_text(text.into());
+        w.set_error(error);
         w.set_swatch(swatch.unwrap_or(slint::Color::from_argb_u8(0, 0, 0, 0)));
         w.set_shown(true);
         if let Err(e) = with_flags(Flags::TOAST, || w.show()) {

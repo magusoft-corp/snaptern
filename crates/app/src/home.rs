@@ -20,6 +20,7 @@ struct Home {
     window: HomeWindow,
     recents: Rc<VecModel<HomeRecent>>,
     toast_timer: slint::Timer,
+    clip_timer: slint::Timer,
 }
 
 thread_local! {
@@ -45,6 +46,113 @@ pub fn open(app: &Rc<App>) {
         w.set_minimized(false);
         w.focus_window();
     });
+    #[cfg(target_os = "linux")]
+    crate::wl_clipboard::attach(home.window.window());
+    // A window of ours is in front: the desktop may now ask to confirm the shortcuts.
+    crate::hotkeys::bind_now();
+    watch_clipboard(&home);
+}
+
+thread_local! {
+    /// The clipboard image last shown on Home (opened by Edit / Ctrl+V without re-reading).
+    static CLIP: RefCell<Option<image::RgbaImage>> = const { RefCell::new(None) };
+}
+
+/// Shows a card for an image on the clipboard while Home is open. The clipboard is read
+/// off the UI thread, again whenever it changes (Wayland) or every few seconds.
+fn watch_clipboard(home: &Rc<Home>) {
+    fn check(home: &Rc<Home>) {
+        let weak = home.window.as_weak();
+        std::thread::spawn(move || {
+            let pasted = crate::clipboard::paste();
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(w) = weak.upgrade() else { return };
+                match pasted {
+                    Some(crate::clipboard::Pasted::Image(img)) => {
+                        let thumb = image::imageops::thumbnail(
+                            &img,
+                            (img.width() * 160 / img.height().max(1)).clamp(1, 320),
+                            160.min(img.height()).max(1),
+                        );
+                        w.set_clip_image(crate::imaging::to_slint(&thumb));
+                        w.set_clip_detail(
+                            format!(
+                                "{} × {} px · press {} or Edit to annotate it",
+                                img.width(),
+                                img.height(),
+                                if cfg!(target_os = "macos") {
+                                    "⌘V"
+                                } else {
+                                    "Ctrl+V"
+                                }
+                            )
+                            .into(),
+                        );
+                        log::info!(
+                            "clipboard image {}x{} shown on Home",
+                            img.width(),
+                            img.height()
+                        );
+                        w.set_has_clip(true);
+                        CLIP.with(|c| *c.borrow_mut() = Some(img));
+                    }
+                    _ => {
+                        w.set_has_clip(false);
+                        CLIP.with(|c| *c.borrow_mut() = None);
+                    }
+                }
+            });
+        });
+    }
+    check(home);
+    let weak = Rc::downgrade(home);
+    let last = Cell::new(clipboard_generation());
+    let ticks = Cell::new(0u32);
+    home.clip_timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(500),
+        move || {
+            let Some(home) = weak.upgrade() else { return };
+            if !home.window.window().is_visible() {
+                home.clip_timer.stop();
+                return;
+            }
+            ticks.set(ticks.get() + 1);
+            // The native window exists only after the first frame.
+            #[cfg(target_os = "linux")]
+            if snaptern_capture::is_wayland()
+                && clipboard_generation().is_none()
+                && ticks.get() < 20
+            {
+                crate::wl_clipboard::attach(home.window.window());
+                if clipboard_generation().is_some() {
+                    check(&home);
+                }
+            }
+            let generation = clipboard_generation();
+            // Wayland reports changes; elsewhere poll every 3 s.
+            if generation != last.get() || (generation.is_none() && ticks.get().is_multiple_of(6)) {
+                last.set(generation);
+                check(&home);
+            }
+        },
+    );
+}
+
+fn clipboard_generation() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::wl_clipboard::generation()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// The image shown on the Home clipboard card, taken (so it opens once).
+pub fn take_clipboard_image() -> Option<image::RgbaImage> {
+    CLIP.with(|c| c.borrow_mut().take())
 }
 
 /// Reloads the recent list if the launcher is open (call after `App::add_recent`).
@@ -96,6 +204,7 @@ fn new_window(app: &Rc<App>) -> Rc<Home> {
         window,
         recents,
         toast_timer: slint::Timer::default(),
+        clip_timer: slint::Timer::default(),
     })
 }
 
@@ -112,7 +221,13 @@ fn create(app: &Rc<App>) -> Rc<Home> {
             let mode = match id.as_str() {
                 "open" => return pick_file(&app),
                 "paste" => {
-                    if crate::capture_flow::open_clipboard(&app) {
+                    if let Some(img) = take_clipboard_image() {
+                        log::info!("editing the clipboard image shown on Home");
+                        window.set_has_clip(false);
+                        crate::editor::open_image(&app, img, 1.0);
+                        let _ = window.hide();
+                        release_later();
+                    } else if crate::capture_flow::open_clipboard(&app) {
                         let _ = window.hide();
                         release_later();
                     }
@@ -194,6 +309,15 @@ fn create(app: &Rc<App>) -> Rc<Home> {
         let weak = window.as_weak();
         move |_, event| {
             match event {
+                winit::event::WindowEvent::Focused(false) => log::debug!("home window unfocused"),
+                winit::event::WindowEvent::KeyboardInput { event, .. } => {
+                    log::debug!("home key {:?}", event.logical_key);
+                }
+                winit::event::WindowEvent::Focused(true) => {
+                    log::debug!("home window focused");
+                    // In front: now the desktop may ask to confirm the shortcuts.
+                    crate::hotkeys::bind_now();
+                }
                 winit::event::WindowEvent::HoveredFile(_) => {
                     if let Some(window) = weak.upgrade() {
                         window.set_drop_hover(true);

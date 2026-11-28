@@ -112,8 +112,13 @@ pub fn paste_image() -> Option<image::RgbaImage> {
         .flatten()
 }
 
-/// Image (or copied image files) currently on the clipboard.
+/// Image (or copied image files) currently on the clipboard. On Wayland the app's own
+/// connection is asked first (GNOME only shares the clipboard with the focused app).
 pub fn paste() -> Option<Pasted> {
+    #[cfg(target_os = "linux")]
+    if let Some(p) = crate::wl_clipboard::read() {
+        return Some(p);
+    }
     let (tx, rx) = channel();
     worker().ok()?.send(Request::Paste(tx)).ok()?;
     rx.recv_timeout(std::time::Duration::from_secs(3))

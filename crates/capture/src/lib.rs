@@ -26,6 +26,8 @@ pub use record::{
     Recorder, set_wayland_restore_token, system_audio_supported, warm_up, wayland_restore_token,
 };
 pub use shadow::{ShadowPadding, add_window_shadow, shadow_padding};
+#[cfg(target_os = "linux")]
+pub use wayland::{screenshot_permission, start_portal_registration, wait_for_registration};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {

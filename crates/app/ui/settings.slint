@@ -428,6 +428,12 @@ export component SettingsWindow inherits Window {
     in property <int> shortcut-error-index: -1;
     in property <string> shortcut-error;
     in property <bool> wayland;
+    in property <string> wayland-status;
+    in property <bool> wayland-ok;
+    in property <bool> gnome;
+    callback wayland-setup();
+    callback open-system-shortcuts();
+    callback add-custom-shortcuts();
     in property <[string]> wayland-commands;
 
     // Recording
@@ -738,6 +744,30 @@ export component SettingsWindow inherits Window {
                 }
 
                 if root.section == 2: Page {
+                    if root.wayland: Note {
+                        text: root.wayland-status;
+                        icon: root.wayland-ok ? @image-url("icons/circle-check.svg") : @image-url("icons/info.svg");
+                        tint: root.wayland-ok ? Theme.green : Theme.orange;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            if !root.wayland-ok: PillButton {
+                                primary: true;
+                                text: "Set Up Shortcuts…";
+                                clicked => { root.wayland-setup(); }
+                            }
+                            PillButton {
+                                icon: @image-url("icons/external-link.svg");
+                                text: "Open System Settings";
+                                clicked => { root.open-system-shortcuts(); }
+                            }
+                            if !root.wayland-ok && root.gnome: PillButton {
+                                text: "Add as Custom Shortcuts";
+                                clicked => { root.add-custom-shortcuts(); }
+                            }
+                        }
+                    }
+
                     GroupBox {
                         for row[i] in root.shortcuts: VerticalLayout {
                             if i > 0: RowSeparator { }

@@ -123,6 +123,10 @@ pub fn open(app: &Rc<App>) {
             slint::CloseRequestResponse::HideWindow
         });
         let _ = w.show();
+        // In front on first launch: the desktop may ask to confirm the shortcuts now.
+        #[cfg(target_os = "linux")]
+        crate::wl_clipboard::attach(w.window());
+        crate::hotkeys::bind_now();
         // The window manager places the window after it is shown.
         let weak = w.as_weak();
         slint::Timer::single_shot(std::time::Duration::from_millis(700), move || {

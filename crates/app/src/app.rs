@@ -59,6 +59,15 @@ impl App {
     /// Runs the initial command, then the event loop until the user quits.
     pub fn run(self: &Rc<Self>, command: Command) -> anyhow::Result<()> {
         crate::window_flags::install_backend();
+        // Wayland: one identity for every portal request (screenshots, shortcuts), so the
+        // desktop's one-time permissions stick no matter how Snaptern was started.
+        #[cfg(target_os = "linux")]
+        if snaptern_capture::is_wayland() {
+            snaptern_capture::start_portal_registration(
+                crate::desktop_entry::APP_ID.to_string(),
+                crate::desktop_entry::ensure_allowed,
+            );
+        }
         #[cfg(target_os = "macos")]
         crate::macos_open::install(self);
         crate::ipc::listen(self);
@@ -73,6 +82,13 @@ impl App {
         );
         // Launched from Finder with files: those arrive as an Apple Event right after the
         // loop starts; show Home only when none came.
+        #[cfg(target_os = "linux")]
+        if snaptern_capture::is_wayland() {
+            let app = self.clone();
+            crate::wl_clipboard::start_early(move || app.dispatch(command));
+            slint::run_event_loop_until_quit()?;
+            return Ok(());
+        }
         if cfg!(target_os = "macos") && command == Command::Home {
             let app = self.clone();
             slint::Timer::single_shot(std::time::Duration::from_millis(300), move || {
@@ -91,6 +107,27 @@ impl App {
 
     /// Executes a command from the CLI, tray, hotkey or a second instance.
     pub fn dispatch(self: &Rc<Self>, command: Command) {
+        // The same shortcut may arrive twice (portal + a custom desktop keybinding).
+        if matches!(
+            command,
+            Command::Capture(..) | Command::Record | Command::Paste
+        ) {
+            thread_local! {
+                static LAST: std::cell::RefCell<Option<(Command, std::time::Instant)>> =
+                    const { std::cell::RefCell::new(None) };
+            }
+            let repeated = LAST.with(|l| {
+                let mut l = l.borrow_mut();
+                let dup = l.as_ref().is_some_and(|(c, t)| {
+                    *c == command && t.elapsed() < std::time::Duration::from_millis(600)
+                });
+                *l = Some((command.clone(), std::time::Instant::now()));
+                dup
+            });
+            if repeated {
+                return;
+            }
+        }
         match command {
             Command::Home if crate::welcome::needed(self) => crate::welcome::open(self),
             Command::Home => crate::home::open(self),

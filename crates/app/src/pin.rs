@@ -104,7 +104,7 @@ fn wire(app: &Rc<App>, pin: &Rc<Pin>) {
         if let Some(pin) = weak.upgrade() {
             match crate::clipboard::copy_image(&pin.image) {
                 Ok(()) => crate::toast::show("Copied to clipboard"),
-                Err(e) => crate::toast::show(&format!("Copy failed: {e}")),
+                Err(e) => crate::toast::show_error(&format!("Copy failed: {e}")),
             }
         }
     });

@@ -36,6 +36,8 @@ mod selection;
 mod toast;
 mod welcome;
 mod window_flags;
+#[cfg(target_os = "linux")]
+mod wl_clipboard;
 
 // Headless rendering of every screen to PNG for docs (`--screenshots DIR`).
 mod shots;

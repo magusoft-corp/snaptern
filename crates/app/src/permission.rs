@@ -8,6 +8,38 @@ use std::rc::Rc;
 
 thread_local! {
     static WINDOW: RefCell<Option<PermissionWindow>> = const { RefCell::new(None) };
+    /// What to capture once access was granted.
+    static RETRY: RefCell<Option<(Rc<App>, Option<crate::cli::CaptureMode>)>> =
+        const { RefCell::new(None) };
+}
+
+/// Wayland: takes one screenshot while this window is in front, so the desktop can show
+/// its one-time permission dialog; on success continues with the capture that failed.
+fn request_while_in_front(w: &PermissionWindow) {
+    w.set_body("Waiting for your desktop's permission dialog…".into());
+    let weak = w.as_weak();
+    std::thread::spawn(move || {
+        let ok = snaptern_capture::capture_all_displays().is_ok();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(w) = weak.upgrade() else { return };
+            if !ok {
+                w.set_body(
+                    "Screenshots weren't allowed. Choose Allow Screenshots and then Allow in the system dialog."
+                        .into(),
+                );
+                return;
+            }
+            let _ = w.hide();
+            crate::toast::show("Screenshots allowed");
+            if let Some((app, mode)) = RETRY.with(|r| r.borrow_mut().take()) {
+                let mode = mode.unwrap_or(crate::cli::CaptureMode::Area);
+                // Give the window time to disappear before the screen is frozen.
+                slint::Timer::single_shot(std::time::Duration::from_millis(250), move || {
+                    crate::capture_flow::start(&app, mode, 0);
+                });
+            }
+        });
+    });
 }
 
 struct Text {
@@ -31,13 +63,13 @@ fn platform_text() -> Text {
         }
     } else if cfg!(target_os = "linux") && snaptern_capture::is_wayland() {
         Text {
-            body: "On Wayland, screen capture goes through your desktop's screen-sharing dialog, and it was cancelled or denied.",
+            body: "Your desktop asks once before an app may take screenshots, and it can only ask while that app is in front.",
             steps: &[
-                "Choose Try Again and allow screen sharing in the system dialog.",
-                "If no dialog appears, install xdg-desktop-portal and the portal for your desktop (GNOME, KDE or wlroots).",
+                "Choose Allow Screenshots below.",
+                "Choose Allow in the system dialog. Snaptern then captures without asking again.",
             ],
-            primary: "",
-            can_open: false,
+            primary: "Allow Screenshots",
+            can_open: true,
         }
     } else {
         Text {
@@ -69,8 +101,15 @@ pub fn show(app: &Rc<App>, retry: Option<crate::cli::CaptureMode>) {
                 return;
             };
             fill(&w);
-            w.on_open_settings(|| {
-                open_settings();
+            let weak = w.as_weak();
+            w.on_open_settings(move || {
+                if cfg!(target_os = "linux") && snaptern_capture::is_wayland() {
+                    if let Some(w) = weak.upgrade() {
+                        request_while_in_front(&w);
+                    }
+                } else {
+                    open_settings();
+                }
             });
             let weak = w.as_weak();
             w.on_dismiss(move || {
@@ -82,6 +121,7 @@ pub fn show(app: &Rc<App>, retry: Option<crate::cli::CaptureMode>) {
         }
         let borrow = cell.borrow();
         let Some(w) = borrow.as_ref() else { return };
+        RETRY.with(|r| *r.borrow_mut() = Some((app.clone(), retry)));
         let app = app.clone();
         let weak = w.as_weak();
         w.on_retry(move || {
@@ -91,7 +131,12 @@ pub fn show(app: &Rc<App>, retry: Option<crate::cli::CaptureMode>) {
             let mode = retry.unwrap_or(crate::cli::CaptureMode::Area);
             crate::capture_flow::start(&app, mode, 0);
         });
+        fill(w);
         let _ = w.show();
+        {
+            use slint::winit_030::WinitWindowAccessor;
+            w.window().with_winit_window(|win| win.focus_window());
+        }
     });
 }
 

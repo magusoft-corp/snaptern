@@ -50,6 +50,14 @@ pub fn install_backend() {
         .with_winit_window_attributes_hook(|attrs| {
             let flags = NEXT.with(Cell::get);
             let mut attrs = attrs;
+            // Wayland app_id / X11 WM_CLASS = the desktop entry id, so the desktop matches
+            // our windows to the app the portal knows (GNOME's permission dialogs only
+            // appear for the focused app, compared by this id).
+            #[cfg(target_os = "linux")]
+            {
+                use slint::winit_030::winit::platform::wayland::WindowAttributesExtWayland;
+                attrs = attrs.with_name("com.magusoft.snaptern", "snaptern");
+            }
             if flags.inactive {
                 attrs = attrs.with_active(false);
             }

@@ -67,7 +67,7 @@ pub fn open_clipboard(app: &Rc<App>) -> bool {
             true
         }
         None => {
-            crate::toast::show("There's no image on the clipboard");
+            crate::toast::show_error("There's no image on the clipboard");
             false
         }
     }
@@ -163,7 +163,7 @@ pub fn after_capture(app: &Rc<App>, image: image::RgbaImage, scale_factor: f32) 
         match save_image(app, &image) {
             Ok(p) => Some(p),
             Err(e) => {
-                crate::toast::show(&format!("Saving failed: {e}"));
+                crate::toast::show_error(&format!("Saving failed: {e}"));
                 return;
             }
         }
@@ -200,7 +200,7 @@ fn confirmation(copied: bool, saved: Option<&Path>) -> String {
 /// HUD "Copy" action: copy (and auto-save when enabled), then confirm.
 pub fn copy_and_confirm(app: &Rc<App>, image: &image::RgbaImage) {
     if let Err(e) = crate::clipboard::copy_image(image) {
-        crate::toast::show(&format!("Copy failed: {e}"));
+        crate::toast::show_error(&format!("Copy failed: {e}"));
         return;
     }
     let saved = app
@@ -216,7 +216,7 @@ pub fn copy_and_confirm(app: &Rc<App>, image: &image::RgbaImage) {
 pub fn save_and_confirm(app: &Rc<App>, image: &image::RgbaImage) {
     match save_image(app, image) {
         Ok(p) => crate::toast::show(&confirmation(false, Some(&p))),
-        Err(e) => crate::toast::show(&format!("Saving failed: {e}")),
+        Err(e) => crate::toast::show_error(&format!("Saving failed: {e}")),
     }
 }
 
@@ -233,12 +233,12 @@ pub fn recognize_and_copy(app: &Rc<App>, image: image::RgbaImage) {
                     "Copied {n} line{} of text",
                     if n == 1 { "" } else { "s" }
                 )),
-                Err(e) => crate::toast::show(&format!("Copy failed: {e}")),
+                Err(e) => crate::toast::show_error(&format!("Copy failed: {e}")),
             },
             Err(snaptern_ml::MlError::ModelMissing(_)) => {
                 crate::toast::show("Text recognition models aren't installed")
             }
-            Err(e) => crate::toast::show(&format!("Text recognition failed: {e}")),
+            Err(e) => crate::toast::show_error(&format!("Text recognition failed: {e}")),
         });
     });
 }
@@ -249,9 +249,9 @@ pub fn handle_error(app: &Rc<App>, error: CaptureError) {
     match error {
         CaptureError::PermissionDenied => crate::permission::show(app, None),
         CaptureError::Unsupported(what) => {
-            crate::toast::show(&format!("Not supported here: {what}"))
+            crate::toast::show_error(&format!("Not supported here: {what}"))
         }
-        CaptureError::Other(msg) => crate::toast::show(&format!("Capture failed: {msg}")),
+        CaptureError::Other(msg) => crate::toast::show_error(&format!("Capture failed: {msg}")),
     }
 }
 

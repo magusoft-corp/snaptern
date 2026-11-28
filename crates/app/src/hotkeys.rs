@@ -163,55 +163,80 @@ fn fire(id: u32) {
 
 #[cfg(target_os = "linux")]
 mod portal {
+    //! Wayland: the xdg-desktop-portal GlobalShortcuts interface.
+    //!
+    //! GNOME asks the user to confirm new shortcuts in a dialog that it only shows while
+    //! the requesting app has keyboard focus, and remembers the answer per app id (see
+    //! `snaptern_capture::start_portal_registration`). So the shortcuts are bound right
+    //! away only when GNOME already knows them; otherwise binding waits until a Snaptern
+    //! window is in front ([`super::bind_now`]: Home, the welcome window, Settings).
+
     use super::*;
     use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
     use futures_util::StreamExt;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::{Mutex, OnceLock};
 
     thread_local! {
         static APP: RefCell<Weak<App>> = const { RefCell::new(Weak::new()) };
     }
 
-    /// A session-bus connection registered as `com.magusoft.snaptern`. The portal finds a
-    /// just-written desktop entry only after its file monitor noticed it, so registration
-    /// is retried for a few seconds, each time on a fresh connection.
-    async fn register_app_id() -> ashpd::Result<ashpd::zbus::Connection> {
-        let app_id = crate::desktop_entry::APP_ID;
-        let mut last = None;
-        for attempt in 0..20 {
-            let conn = ashpd::zbus::Connection::session().await?;
-            let id = ashpd::AppID::try_from(app_id)?;
-            match ashpd::register_host_app_with_connection(conn.clone(), id).await {
-                Ok(()) => {
-                    log::info!(
-                        "registered portal app id {app_id} (attempt {})",
-                        attempt + 1
-                    );
-                    return Ok(conn);
-                }
-                Err(e) => {
-                    log::debug!("registering the portal app id: {e}");
-                    last = Some(e);
-                    std::thread::sleep(std::time::Duration::from_millis(500));
-                }
-            }
-        }
-        if let Some(e) = &last {
-            log::warn!("registering the portal app id {app_id} failed: {e}");
-        }
-        // Fall back to the portal's own guess (works when started from the app menu).
-        ashpd::zbus::Connection::session().await.map_err(Into::into)
+    /// Binding status, shown in Settings.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Status {
+        Starting,
+        /// Waiting for a Snaptern window to be in front to ask for approval.
+        NeedsApproval,
+        Asking,
+        Active,
+        /// No GlobalShortcuts portal (old desktop) or the user declined.
+        Unavailable,
     }
 
-    /// Binds the shortcuts through the portal on a background thread (non-blocking; the
-    /// desktop may show a one-time confirmation dialog). Failures only log.
-    ///
-    /// GNOME remembers approved shortcuts per app ID. A host (non-Flatpak) app's ID is
-    /// otherwise guessed from its systemd scope, which differs between autostart, the app
-    /// menu and a terminal, so the shortcuts were lost or asked for again. The portal
-    /// connection therefore first registers the fixed ID `com.magusoft.snaptern`
-    /// (org.freedesktop.host.portal.Registry, needs the matching desktop entry).
+    static STATUS: Mutex<Status> = Mutex::new(Status::Starting);
+    static BIND: OnceLock<Mutex<Sender<()>>> = OnceLock::new();
+
+    pub fn status() -> Status {
+        *STATUS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_status(s: Status) {
+        log::info!("global shortcuts: {s:?}");
+        *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = s;
+        let _ = slint::invoke_from_event_loop(crate::settings_window::refresh_shortcut_status);
+    }
+
+    /// Asks the portal to bind (and the desktop to confirm) the shortcuts now; call while a
+    /// Snaptern window has focus.
+    pub fn bind_now() {
+        // Queued while starting too: the request is used once approval turns out to be needed.
+        if !matches!(status(), Status::Active | Status::Asking)
+            && let Some(tx) = BIND.get()
+            && let Ok(tx) = tx.lock()
+        {
+            let _ = tx.send(());
+        }
+    }
+
+    /// Whether GNOME already stored approved shortcuts for our app id (then binding shows
+    /// no dialog). `None` off GNOME.
+    fn gnome_knows_app() -> Option<bool> {
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        if !desktop.to_ascii_lowercase().contains("gnome") {
+            return None;
+        }
+        let out = std::process::Command::new("dconf")
+            .args([
+                "read",
+                "/org/gnome/settings-daemon/global-shortcuts/applications",
+            ])
+            .output()
+            .ok()?;
+        let list = String::from_utf8_lossy(&out.stdout);
+        Some(list.contains(&format!("'{}'", crate::desktop_entry::APP_ID)))
+    }
+
     pub fn install(app: &Rc<App>) {
-        let registered_id = crate::desktop_entry::ensure_allowed();
         APP.with(|a| *a.borrow_mut() = Rc::downgrade(app));
         let hotkeys = app.settings.borrow().hotkeys.clone();
         let shortcuts: Vec<NewShortcut> = ACTIONS
@@ -221,53 +246,108 @@ mod portal {
                 NewShortcut::new(*id, *desc).preferred_trigger(Some(trigger.as_str()))
             })
             .collect();
+        let (tx, rx) = channel();
+        let _ = BIND.set(Mutex::new(tx));
         let spawned = std::thread::Builder::new()
             .name("snaptern-shortcuts".into())
-            .spawn(move || {
-                let result: ashpd::Result<()> = ashpd::zbus::block_on(async move {
-                    // A connection of its own: the registration must be its first call.
-                    let conn = if registered_id {
-                        register_app_id().await?
-                    } else {
-                        ashpd::zbus::Connection::session().await?
-                    };
-                    let portal = GlobalShortcuts::with_connection(conn).await?;
-                    let session = portal.create_session(Default::default()).await?;
-                    let bound = portal
-                        .bind_shortcuts(&session, &shortcuts, None, Default::default())
-                        .await?
-                        .response()?;
-                    for s in bound.shortcuts() {
-                        log::info!(
-                            "global shortcut {} = {}",
-                            s.id(),
-                            s.trigger_description()
-                        );
-                    }
-                    let mut activated = portal.receive_activated().await?;
-                    while let Some(ev) = activated.next().await {
-                        let id = ev.shortcut_id().to_string();
-                        log::info!("global shortcut activated: {id}");
-                        let _ = slint::invoke_from_event_loop(move || {
-                            let app = APP.with(|a| a.borrow().upgrade());
-                            if let (Some(app), Some(cmd)) = (app, command_for(&id)) {
-                                app.dispatch(cmd);
-                            }
-                        });
-                    }
-                    drop(session);
-                    Ok(())
-                });
-                if let Err(e) = result {
-                    log::info!(
-                        "GlobalShortcuts portal unavailable ({e}); bind `snaptern area` etc. in the desktop's keyboard settings"
-                    );
-                }
-            });
+            .spawn(move || run(shortcuts, rx));
         if let Err(e) = spawned {
             log::warn!("shortcut thread: {e}");
         }
     }
+
+    fn run(shortcuts: Vec<NewShortcut>, bind: Receiver<()>) {
+        snaptern_capture::wait_for_registration();
+        let known = gnome_knows_app();
+        if known == Some(false) {
+            log::info!("global shortcuts need approval; asking when a Snaptern window is in front");
+            set_status(Status::NeedsApproval);
+            if bind.recv().is_err() {
+                return;
+            }
+        }
+        // Requests queued before the first attempt are answered by it.
+        while bind.try_recv().is_ok() {}
+        loop {
+            set_status(Status::Asking);
+            match ashpd::zbus::block_on(session(&shortcuts)) {
+                Ok(()) => return,
+                Err(e) => {
+                    log::warn!("global shortcuts not bound: {e}");
+                    set_status(if known.is_some() {
+                        Status::NeedsApproval
+                    } else {
+                        Status::Unavailable
+                    });
+                }
+            }
+            // Try again when asked (Settings › Shortcuts › Set Up, or a window in front).
+            while bind.try_recv().is_ok() {}
+            if bind.recv().is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn session(shortcuts: &[NewShortcut]) -> ashpd::Result<()> {
+        let portal = GlobalShortcuts::new().await?;
+        let session = portal.create_session(Default::default()).await?;
+        let bound = portal
+            .bind_shortcuts(&session, shortcuts, None, Default::default())
+            .await?
+            .response()?;
+        if bound.shortcuts().is_empty() {
+            return Err(ashpd::Error::Response(
+                ashpd::desktop::ResponseError::Cancelled,
+            ));
+        }
+        for s in bound.shortcuts() {
+            log::info!("global shortcut {} = {}", s.id(), s.trigger_description());
+        }
+        set_status(Status::Active);
+        let mut activated = portal.receive_activated().await?;
+        while let Some(ev) = activated.next().await {
+            let id = ev.shortcut_id().to_string();
+            log::info!("global shortcut activated: {id}");
+            let _ = slint::invoke_from_event_loop(move || {
+                let app = APP.with(|a| a.borrow().upgrade());
+                if let (Some(app), Some(cmd)) = (app, command_for(&id)) {
+                    app.dispatch(cmd);
+                }
+            });
+        }
+        drop(session);
+        Ok(())
+    }
+}
+
+/// Wayland: bind the global shortcuts now if they still need the desktop's approval
+/// (call when a Snaptern window is in front). No-op elsewhere.
+pub fn bind_now() {
+    #[cfg(target_os = "linux")]
+    if snaptern_capture::is_wayland() && !disabled() {
+        portal::bind_now();
+    }
+}
+
+/// One-line status of the Wayland global shortcuts for Settings; `None` off Wayland.
+pub fn wayland_status() -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    if snaptern_capture::is_wayland() {
+        use portal::Status;
+        return Some(match portal::status() {
+            _ if disabled() => "Global shortcuts are turned off (SNAPTERN_NO_GLOBAL_SHORTCUTS).",
+            Status::Starting | Status::Asking => "Registering the shortcuts with your desktop…",
+            Status::NeedsApproval => {
+                "Your desktop hasn't confirmed the shortcuts yet. Choose Set Up Shortcuts to confirm them."
+            }
+            Status::Active => "The shortcuts work in every app.",
+            Status::Unavailable => {
+                "Your desktop doesn't offer global shortcuts to apps. Add them as custom shortcuts instead."
+            }
+        });
+    }
+    None
 }
 
 #[cfg(test)]
