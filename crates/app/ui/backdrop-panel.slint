@@ -40,7 +40,7 @@ component Row inherits HorizontalLayout {
     spacing: 8px;
     min-height: 24px;
     Text {
-        width: 74px;
+        width: 64px;
         text: root.label;
         font-size: Theme.font-body;
         color: Theme.text-secondary;
@@ -376,6 +376,8 @@ export component BackdropPanel inherits VerticalLayout {
             label: "Aspect";
             ComboBox {
                 horizontal-stretch: 1;
+                // The style's default minimum is wider than the 264 px inspector allows.
+                min-width: 96px;
                 model: ["Auto", "16:9", "9:16", "1:1", "4:3", "3:4", "4:5", "3:2"];
                 current-index: root.model.aspect;
                 selected => { root.edit("aspect", self.current-index); }
