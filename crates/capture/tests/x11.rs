@@ -216,6 +216,7 @@ fn pause_resume_concatenates_segments() {
     let dir = tmp_dir("pause");
     let out = dir.join("paused.mp4");
     let mut rec = Recorder::start(record_config(out.clone())).unwrap();
+    let started = std::time::Instant::now();
     std::thread::sleep(Duration::from_millis(1200));
     rec.pause();
     assert!(rec.is_paused());
@@ -226,9 +227,11 @@ fn pause_resume_concatenates_segments() {
     assert!(!rec.is_paused());
     std::thread::sleep(Duration::from_millis(1200));
     let elapsed = rec.elapsed();
+    // The 1 s pause is left out; stopping and starting ffmpeg counts (slow on a busy machine).
+    let wall = started.elapsed();
     assert!(
-        (Duration::from_millis(2300)..Duration::from_millis(3000)).contains(&elapsed),
-        "elapsed {elapsed:?}"
+        elapsed >= Duration::from_millis(2300) && elapsed + Duration::from_millis(900) <= wall,
+        "elapsed {elapsed:?} of {wall:?}"
     );
     rec.stop().unwrap();
     let dur = duration(&out);

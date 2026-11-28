@@ -44,6 +44,7 @@ pub struct SensitiveMatch {
 }
 
 mod background;
+mod captions;
 mod detection;
 mod layout;
 mod ocr;
@@ -51,6 +52,9 @@ mod runtime;
 mod sensitive;
 
 pub use background::{BackgroundPreference, remove_background, remove_background_with};
+pub use captions::{
+    CaptionSegment, SAMPLE_RATE as CAPTION_SAMPLE_RATE, captions_available, transcribe,
+};
 pub use layout::lines_to_text;
 pub use ocr::{OcrOptions, recognize_text_with};
 pub use runtime::{model_dirs, release_models, runtime_path};

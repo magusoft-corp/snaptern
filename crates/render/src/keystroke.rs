@@ -28,6 +28,7 @@ pub fn display_label(keys: &str) -> String {
 }
 
 /// Draws `keys` shown for `age` seconds onto `out` (`width × height` straight-alpha RGBA).
+/// `raised` lifts the label above a caption shown at the bottom.
 pub fn draw_keystroke(
     out: &mut [u8],
     width: u32,
@@ -35,6 +36,7 @@ pub fn draw_keystroke(
     keys: &str,
     age: f64,
     style: &KeystrokeStyle,
+    raised: bool,
 ) {
     if width == 0 || height == 0 || age < 0.0 || age >= style.duration {
         return;
@@ -44,7 +46,37 @@ pub fn draw_keystroke(
         .clamp(0.0, 1.0) as f32;
     let short = width.min(height) as f32;
     let font = (short * 0.05 * style.size.clamp(0.5, 2.0)).max(10.0);
-    let label = display_label(keys);
+    let bottom = short * if raised { 0.2 } else { 0.06 };
+    draw_pill(out, width, height, &display_label(keys), font, bottom, fade);
+}
+
+/// Draws a caption line at the bottom of `out`.
+pub fn draw_caption(
+    out: &mut [u8],
+    width: u32,
+    height: u32,
+    text: &str,
+    style: &snaptern_core::video::CaptionStyle,
+) {
+    if width == 0 || height == 0 || text.is_empty() {
+        return;
+    }
+    let short = width.min(height) as f32;
+    let font = (short * 0.045 * style.size.clamp(0.5, 2.0)).max(10.0);
+    draw_pill(out, width, height, text, font, short * 0.06, 1.0);
+}
+
+/// `label` in white on a dark pill, centred, `bottom` pixels above the lower edge.
+fn draw_pill(
+    out: &mut [u8],
+    width: u32,
+    height: u32,
+    label: &str,
+    font: f32,
+    bottom: f32,
+    fade: f32,
+) {
+    let label = label.to_string();
     let pad = (font * 0.9).ceil();
     // Render on a roomy canvas, then place the pill by its drawn bounds.
     let text_w = label.chars().count() as f32 * font * 0.75;
@@ -83,7 +115,7 @@ pub fn draw_keystroke(
     }
     let (pw, ph) = ((bx1 - bx0).min(width), (by1 - by0).min(height));
     let x0 = (width - pw) / 2;
-    let y0 = height.saturating_sub(ph + (short * 0.06) as u32);
+    let y0 = height.saturating_sub(ph + bottom as u32);
     for y in 0..ph {
         for x in 0..pw {
             let src = pill.get_pixel(bx0 + x, by0 + y).0;
@@ -115,7 +147,7 @@ mod tests {
         };
         let blank = vec![255u8; (w * h * 4) as usize];
         let mut out = blank.clone();
-        draw_keystroke(&mut out, w, h, "Ctrl+S", 0.5, &style);
+        draw_keystroke(&mut out, w, h, "Ctrl+S", 0.5, &style, false);
         let dark = |o: &[u8], x: u32, y: u32| o[((y * w + x) * 4) as usize] < 128;
         assert!(
             dark(&out, w / 2, h - 40) || dark(&out, w / 2 - 30, h - 40),
@@ -123,7 +155,15 @@ mod tests {
         );
         assert!(!dark(&out, w / 2, 20), "top untouched");
         let mut gone = blank.clone();
-        draw_keystroke(&mut gone, w, h, "Ctrl+S", style.duration + 0.1, &style);
+        draw_keystroke(
+            &mut gone,
+            w,
+            h,
+            "Ctrl+S",
+            style.duration + 0.1,
+            &style,
+            false,
+        );
         assert_eq!(gone, blank);
     }
 

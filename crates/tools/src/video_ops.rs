@@ -519,6 +519,13 @@ pub fn apply_style(
         snaptern_core::keys::KeyTrack::load(&snaptern_core::keys::keys_path(&project.source))
             .map(|t| t.strokes)
             .unwrap_or_default();
+    if style.captions {
+        project.captions = transcribe_captions(&project.source)?;
+        project.caption_style.enabled = true;
+        if project.captions.is_empty() {
+            warnings.push("no speech was found for captions".into());
+        }
+    }
     project.keystrokes.enabled = style.keystrokes.unwrap_or(!project.keys.is_empty());
     if project.keystrokes.enabled && project.keys.is_empty() {
         warnings.push("no keyboard shortcuts were recorded with this video".into());
@@ -534,6 +541,33 @@ pub fn apply_style(
         None => {}
     }
     Ok(())
+}
+
+/// Captions of the speech in `source` (16 kHz mono through ffmpeg, then Whisper).
+fn transcribe_captions(source: &Path) -> anyhow::Result<Vec<snaptern_core::video::Caption>> {
+    if !snaptern_ml::captions_available() {
+        bail!(
+            "captions need a Whisper model: put encoder_model.onnx, decoder_model.onnx and \
+             vocab.json in a whisper folder of the models directory"
+        );
+    }
+    let rate = snaptern_ml::CAPTION_SAMPLE_RATE;
+    let mut reader = snaptern_media::AudioReader::open(source, 0.0, None, rate, 1)?;
+    let mut samples = Vec::new();
+    let mut chunk = vec![0f32; 16_384];
+    loop {
+        let n = reader.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        samples.extend_from_slice(&chunk[..n]);
+    }
+    let segments = snaptern_ml::transcribe(&samples, |_| true)?;
+    snaptern_ml::release_models();
+    Ok(segments
+        .iter()
+        .flat_map(|s| snaptern_core::video::split_caption(s.start, s.end, &s.text, 42))
+        .collect())
 }
 
 fn apply_camera(
@@ -675,6 +709,8 @@ struct StyledFrames {
     camera_overlay: snaptern_core::video::CameraOverlay,
     keystrokes: snaptern_core::video::KeystrokeStyle,
     keys: Vec<snaptern_core::keys::KeyStroke>,
+    captions: Vec<snaptern_core::video::Caption>,
+    caption_style: snaptern_core::video::CaptionStyle,
     camera_feed: Option<snaptern_media::CameraFeed>,
     output: (u32, u32),
 }
@@ -714,6 +750,12 @@ impl StyledFrames {
             camera_overlay: project.camera,
             keystrokes: project.keystrokes,
             keys: project.keys.clone(),
+            captions: if project.caption_style.enabled {
+                project.captions.clone()
+            } else {
+                Vec::new()
+            },
+            caption_style: project.caption_style,
             camera_feed: project.camera.enabled.then(|| {
                 snaptern_media::CameraFeed::new(
                     &snaptern_core::video::camera_path(&project.source),
@@ -774,6 +816,19 @@ impl StyledFrames {
         {
             snaptern_render::draw_camera(out, self.output.0, self.output.1, cam, &overlay);
         }
+        let caption = self
+            .captions
+            .iter()
+            .find(|c| c.start <= src_t && src_t < c.end);
+        if let Some(c) = caption {
+            snaptern_render::draw_caption(
+                out,
+                self.output.0,
+                self.output.1,
+                &c.text,
+                &self.caption_style,
+            );
+        }
         if let Some((key, age)) = self.keystrokes.visible_at(&self.keys, src_t) {
             snaptern_render::draw_keystroke(
                 out,
@@ -782,6 +837,7 @@ impl StyledFrames {
                 &key.keys,
                 age,
                 &self.keystrokes,
+                caption.is_some(),
             );
         }
     }

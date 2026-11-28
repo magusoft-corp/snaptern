@@ -171,6 +171,7 @@ export component VideoWindow inherits Window {
     callback auto-zoom();
     callback cursor-edit(key: string, value: float);
     callback camera-edit(key: string, value: float);
+    callback generate-captions();
     callback zoom-add(time: float);
     callback zoom-selected(id: int);
     callback zoom-open(id: int);
@@ -644,6 +645,7 @@ export component VideoWindow inherits Window {
                 auto-zoom => { root.auto-zoom(); }
                 cursor-edit(key, value) => { root.cursor-edit(key, value); }
                 camera-edit(key, value) => { root.camera-edit(key, value); }
+                generate-captions => { root.generate-captions(); }
             }
             }
 

@@ -397,6 +397,9 @@ struct VideoStyleArgs {
     /// Leave out the keyboard shortcuts (shown when <video>.keys.json exists).
     #[arg(long)]
     no_keystrokes: bool,
+    /// Burn in captions transcribed from the speech (needs the Whisper model).
+    #[arg(long)]
+    captions: bool,
 }
 
 impl VideoStyleArgs {
@@ -434,6 +437,7 @@ impl VideoStyleArgs {
                 mirror: None,
             }),
             keystrokes: self.no_keystrokes.then_some(false),
+            captions: self.captions,
         }
     }
 }

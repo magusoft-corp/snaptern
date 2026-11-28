@@ -532,6 +532,7 @@ fn style_spec_resolves_into_the_project() {
         speed: vec![[3.0, 4.0, 2.0]],
         camera: None,
         keystrokes: None,
+        captions: false,
     };
     let mut p = project();
     let mut warnings = Vec::new();

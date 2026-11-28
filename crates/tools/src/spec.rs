@@ -348,6 +348,10 @@ pub struct VideoStyleSpec {
     /// file exists).
     #[serde(default)]
     pub keystrokes: Option<bool>,
+    /// Burn in captions transcribed from the speech with the local Whisper model
+    /// (`<models>/whisper/`; see docs/AUTOMATION.md).
+    #[serde(default)]
+    pub captions: bool,
 }
 
 /// Webcam picture-in-picture.

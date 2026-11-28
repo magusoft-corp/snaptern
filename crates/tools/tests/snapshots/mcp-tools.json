@@ -3871,6 +3871,11 @@
           "$ref": "#/$defs/CameraSpec",
           "description": "Webcam bubble from `<video>.camera.mp4` (recorded with \"Record camera\"). Shown by\ndefault when that file exists; `{\"enabled\": false}` hides it."
         },
+        "captions": {
+          "default": false,
+          "description": "Burn in captions transcribed from the speech with the local Whisper model\n(`<models>/whisper/`; see docs/AUTOMATION.md).",
+          "type": "boolean"
+        },
         "crop": {
           "description": "`[x, y, width, height]` of the source to keep, in video pixels.",
           "items": {
@@ -4193,6 +4198,11 @@
         "camera": {
           "$ref": "#/$defs/CameraSpec",
           "description": "Webcam bubble from `<video>.camera.mp4` (recorded with \"Record camera\"). Shown by\ndefault when that file exists; `{\"enabled\": false}` hides it."
+        },
+        "captions": {
+          "default": false,
+          "description": "Burn in captions transcribed from the speech with the local Whisper model\n(`<models>/whisper/`; see docs/AUTOMATION.md).",
+          "type": "boolean"
         },
         "crop": {
           "description": "`[x, y, width, height]` of the source to keep, in video pixels.",

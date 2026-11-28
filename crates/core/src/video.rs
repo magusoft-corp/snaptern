@@ -88,6 +88,11 @@ pub struct VideoProject {
     /// Keyboard shortcuts shown on screen, from `<stem>.keys.json`.
     #[serde(default)]
     pub keystrokes: KeystrokeStyle,
+    /// Captions (source seconds), generated from the speech in the video.
+    #[serde(default)]
+    pub captions: Vec<Caption>,
+    #[serde(default)]
+    pub caption_style: CaptionStyle,
     /// The shortcuts recorded with the video (reloaded with it, not saved in the project).
     #[serde(skip)]
     pub keys: Vec<crate::keys::KeyStroke>,
@@ -290,6 +295,76 @@ impl Default for CameraOverlay {
     }
 }
 
+/// A line of subtitles shown from `start` to `end` (source seconds).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Caption {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CaptionStyle {
+    pub enabled: bool,
+    /// Size multiplier of the text (0.5..=2).
+    pub size: f32,
+}
+
+impl Default for CaptionStyle {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            size: 1.0,
+        }
+    }
+}
+
+/// Splits a spoken sentence into lines of at most `max_chars`, timed in proportion to their
+/// length, so captions stay short enough to read.
+pub fn split_caption(start: f64, end: f64, text: &str, max_chars: usize) -> Vec<Caption> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= max_chars => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    let total: usize = lines
+        .iter()
+        .map(|l| l.chars().count())
+        .sum::<usize>()
+        .max(1);
+    let mut t = start;
+    lines
+        .into_iter()
+        .map(|text| {
+            let share = text.chars().count() as f64 / total as f64;
+            let next = t + (end - start) * share;
+            let c = Caption {
+                start: t,
+                end: next,
+                text,
+            };
+            t = next;
+            c
+        })
+        .collect()
+}
+
+impl VideoProject {
+    /// The caption shown at source time `t`, when captions are on.
+    pub fn caption_at(&self, t: f64) -> Option<&Caption> {
+        if !self.caption_style.enabled {
+            return None;
+        }
+        self.captions.iter().find(|c| c.start <= t && t < c.end)
+    }
+}
+
 /// On-screen display of the keyboard shortcuts pressed while recording.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -359,6 +434,8 @@ impl VideoProject {
             camera: CameraOverlay::default(),
             keystrokes: KeystrokeStyle::default(),
             keys: Vec::new(),
+            captions: Vec::new(),
+            caption_style: CaptionStyle::default(),
             clicks: Vec::new(),
         }
     }
@@ -476,6 +553,7 @@ impl VideoProject {
             || self.speeds.iter().any(|s| s.rate != 1.0)
             || self.camera.enabled
             || (self.keystrokes.enabled && !self.keys.is_empty())
+            || (self.caption_style.enabled && !self.captions.is_empty())
     }
 
     /// True when click effects will be drawn.
@@ -560,6 +638,24 @@ mod tests {
         p.backdrop.aspect = Some(1.0);
         assert_eq!(p.composed_size(None), (2040, 2040));
         assert_eq!(p.composed_size(Some(1080)), (1080, 1080));
+    }
+
+    #[test]
+    fn long_captions_split_into_timed_lines() {
+        let lines = split_caption(
+            0.0,
+            10.0,
+            "And so my fellow Americans ask not what your country can do for you",
+            30,
+        );
+        assert!(lines.len() >= 2 && lines.iter().all(|l| l.text.chars().count() <= 30));
+        assert_eq!(lines[0].start, 0.0);
+        assert!((lines.last().unwrap().end - 10.0).abs() < 1e-9);
+        assert!(
+            lines
+                .windows(2)
+                .all(|w| (w[0].end - w[1].start).abs() < 1e-9)
+        );
     }
 
     #[test]
