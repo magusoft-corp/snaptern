@@ -1,0 +1,43 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+* { box-sizing: border-box }
+body { margin: 0; font-family: Inter, "Helvetica Neue", Arial, sans-serif; background: #f8fafc; color: #0f172a }
+nav { display: flex; align-items: center; justify-content: space-between; padding: 22px 64px; background: #fff; border-bottom: 1px solid #e2e8f0 }
+.logo { font-weight: 800; font-size: 22px; color: #4f46e5 }
+.links a { margin: 0 18px; color: #334155; text-decoration: none; font-size: 16px }
+.btn { background: #4f46e5; color: #fff; padding: 12px 22px; border-radius: 10px; font-weight: 600; font-size: 16px }
+.hero { padding: 72px 64px 32px; text-align: center }
+.hero h1 { font-size: 52px; margin: 0 0 16px }
+.hero p { font-size: 20px; color: #475569; margin: 0 }
+.cards { display: flex; gap: 28px; justify-content: center; padding: 32px 64px 72px }
+.card { background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 28px 32px; width: 340px }
+.card h3 { margin: 0 0 8px; font-size: 20px }
+.price { font-size: 40px; font-weight: 800; margin: 12px 0 }
+.card li { margin: 8px 0; color: #475569 }
+label { display: block; font-size: 14px; color: #64748b; margin: 10px 0 4px }
+.field { padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 15px }
+</style>
+</head>
+<body>
+<nav>
+  <div class="logo">Acme Cloud</div>
+  <div class="links"><a>Product</a><a>Pricing</a><a>Docs</a><a>Contact</a></div>
+  <div class="btn">Start free trial</div>
+</nav>
+<div class="hero">
+  <h1>Ship faster with Acme Cloud</h1>
+  <p>Deploy, scale and monitor your apps in one place.</p>
+</div>
+<div class="cards">
+  <div class="card"><h3>Starter</h3><div class="price">$0</div><ul><li>1 project</li><li>Community support</li></ul></div>
+  <div class="card"><h3>Pro</h3><div class="price">$29</div><ul><li>Unlimited projects</li><li>Priority support</li></ul></div>
+  <div class="card"><h3>Account</h3>
+    <label>Email</label><div class="field">jane.doe@example.com</div>
+    <label>Phone</label><div class="field">+1 415 555 0132</div>
+  </div>
+</div>
+</body>
+</html>

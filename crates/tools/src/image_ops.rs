@@ -1,9 +1,13 @@
 //! Image operations (image agent). CONTRACT: signatures and serde shapes are stable.
 
-use crate::spec::{BackdropSpec, ImageSpec};
+use crate::spec::{self, BackdropSpec, ImageSpec};
+use anyhow::{Context, anyhow, bail};
+use image::{RgbaImage, imageops};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use snaptern_core::{Background, Color, Document, Rect};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 // ----- capture -------------------------------------------------------------------------
 
@@ -32,12 +36,35 @@ pub struct WindowEntry {
 
 /// Connected displays.
 pub fn list_displays() -> anyhow::Result<Vec<DisplayEntry>> {
-    todo!()
+    Ok(snaptern_capture::displays()?
+        .into_iter()
+        .map(|d| DisplayEntry {
+            id: d.id,
+            name: d.name,
+            x: d.x,
+            y: d.y,
+            width: d.width,
+            height: d.height,
+            scale_factor: d.scale_factor,
+            primary: d.primary,
+        })
+        .collect())
 }
 
 /// Top-level windows (empty on Wayland).
 pub fn list_windows() -> anyhow::Result<Vec<WindowEntry>> {
-    todo!()
+    Ok(snaptern_capture::windows()?
+        .into_iter()
+        .map(|w| WindowEntry {
+            id: w.id,
+            title: w.title,
+            app_name: w.app_name,
+            x: w.x,
+            y: w.y,
+            width: w.width,
+            height: w.height,
+        })
+        .collect())
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -76,8 +103,108 @@ pub struct ImageResult {
 }
 
 pub fn screenshot(params: &ScreenshotParams) -> anyhow::Result<ImageResult> {
-    let _ = params;
-    todo!()
+    if let Some(delay) = params.delay.filter(|d| d.is_finite() && *d > 0.0) {
+        std::thread::sleep(Duration::from_secs_f32(delay));
+    }
+    let image = match params.target.trim().to_ascii_lowercase().as_str() {
+        "" | "screen" | "display" => {
+            let id = match params.display {
+                Some(id) => id,
+                None => {
+                    let displays = snaptern_capture::displays()?;
+                    displays
+                        .iter()
+                        .find(|d| d.primary)
+                        .or(displays.first())
+                        .ok_or_else(|| anyhow!("no display found"))?
+                        .id
+                }
+            };
+            snaptern_capture::capture_display(id)?.image
+        }
+        "all" => desktop_image(&snaptern_capture::capture_all_displays()?)?.0,
+        "window" => {
+            let id = params
+                .window
+                .ok_or_else(|| anyhow!("target \"window\" needs `window` (see list_windows)"))?;
+            snaptern_capture::capture_window(id, params.shadow.unwrap_or(true))?
+        }
+        "region" => {
+            let [x, y, w, h] = params
+                .region
+                .ok_or_else(|| anyhow!("target \"region\" needs `region` [x, y, width, height]"))?;
+            let (desktop, origin, scale) =
+                desktop_image(&snaptern_capture::capture_all_displays()?)?;
+            let logical = Rect::new(
+                (x - origin.0) as f32,
+                (y - origin.1) as f32,
+                w as f32,
+                h as f32,
+            );
+            let physical = Rect::new(
+                logical.x * scale,
+                logical.y * scale,
+                logical.width * scale,
+                logical.height * scale,
+            );
+            let (px, py, pw, ph) = physical
+                .to_pixels(snaptern_core::Size::new(desktop.width(), desktop.height()))
+                .ok_or_else(|| anyhow!("region {:?} is outside every display", params.region))?;
+            imageops::crop_imm(&desktop, px, py, pw, ph).to_image()
+        }
+        other => bail!("unknown screenshot target {other:?} (screen, all, window or region)"),
+    };
+    let (image, warnings) = apply_spec(image, params.spec.as_ref())?;
+    finish(
+        &image,
+        params.output.as_deref(),
+        "screenshot",
+        None,
+        warnings,
+    )
+}
+
+/// Every display on one canvas at the highest display scale, laid out as on the
+/// desktop. Returns the image, the logical desktop origin and the pixel scale.
+fn desktop_image(
+    captures: &[snaptern_capture::DisplayCapture],
+) -> anyhow::Result<(RgbaImage, (i32, i32), f32)> {
+    if captures.is_empty() {
+        bail!("no display found");
+    }
+    let scale = captures
+        .iter()
+        .map(|c| c.image.width() as f32 / c.info.width.max(1) as f32)
+        .fold(1.0f32, f32::max);
+    let x0 = captures.iter().map(|c| c.info.x).min().unwrap_or(0);
+    let y0 = captures.iter().map(|c| c.info.y).min().unwrap_or(0);
+    let x1 = captures
+        .iter()
+        .map(|c| c.info.x + c.info.width as i32)
+        .max()
+        .unwrap_or(0);
+    let y1 = captures
+        .iter()
+        .map(|c| c.info.y + c.info.height as i32)
+        .max()
+        .unwrap_or(0);
+    let px = |v: i32| (v as f32 * scale).round() as u32;
+    let mut out = RgbaImage::new(px(x1 - x0), px(y1 - y0));
+    for c in captures {
+        let (w, h) = (px(c.info.width as i32), px(c.info.height as i32));
+        let img = if c.image.dimensions() == (w, h) {
+            c.image.clone()
+        } else {
+            imageops::resize(&c.image, w, h, imageops::FilterType::Lanczos3)
+        };
+        imageops::replace(
+            &mut out,
+            &img,
+            i64::from(px(c.info.x - x0)),
+            i64::from(px(c.info.y - y0)),
+        );
+    }
+    Ok((out, (x0, y0), scale))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -105,9 +232,211 @@ pub struct WebpageParams {
 }
 
 /// Screenshot of a web page with a local headless Chrome/Chromium/Edge.
+///
+/// `full_page` renders into a very tall window (up to 16384 device pixels) and trims
+/// the uniform rows below the content, so pages that size themselves to the viewport
+/// height (`100vh` layouts) are taller than in a browser, and longer pages are cut off.
 pub fn capture_webpage(params: &WebpageParams) -> anyhow::Result<ImageResult> {
-    let _ = params;
-    todo!()
+    let browser = find_browser().ok_or_else(|| {
+        anyhow!(
+            "no Chrome, Chromium, Edge or Brave found; install one or set SNAPTERN_BROWSER \
+             to its executable"
+        )
+    })?;
+    let url = page_url(&params.url)?;
+    let width = params.width.unwrap_or(1440).clamp(200, 8192);
+    let height = params.height.unwrap_or(900).clamp(200, 8192);
+    let scale = params.scale.unwrap_or(2.0).clamp(0.5, 4.0);
+    const MAX_DEVICE_SIDE: f32 = 16_384.0;
+    let window_height = if params.full_page {
+        ((MAX_DEVICE_SIDE / scale) as u32).max(height)
+    } else {
+        height
+    };
+    let work = unique_temp_dir("snaptern-browser")?;
+    let shot = work.join("page.png");
+    let budget_ms = (params.wait.unwrap_or(0.0).max(0.0) * 1000.0) as u64 + 500;
+    let mut cmd = std::process::Command::new(&browser);
+    cmd.arg("--headless")
+        .arg("--disable-gpu")
+        .arg("--hide-scrollbars")
+        .arg("--mute-audio")
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg("--disable-extensions")
+        .arg("--disable-sync")
+        .arg("--run-all-compositor-stages-before-draw")
+        .arg(format!(
+            "--user-data-dir={}",
+            work.join("profile").display()
+        ))
+        .arg(format!("--window-size={width},{window_height}"))
+        .arg(format!("--force-device-scale-factor={scale}"))
+        .arg(format!("--virtual-time-budget={budget_ms}"))
+        .arg(format!("--screenshot={}", shot.display()))
+        .arg(&url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let result = run_with_timeout(cmd, Duration::from_secs(60 + budget_ms / 1000));
+    let loaded = result.and_then(|stderr| {
+        image::open(&shot)
+            .map(|i| i.into_rgba8())
+            .with_context(|| format!("{} did not write a screenshot: {stderr}", browser.display()))
+    });
+    let _ = std::fs::remove_dir_all(&work);
+    let mut image = loaded?;
+    if params.full_page {
+        let min = (height as f32 * scale).round() as u32;
+        image = trim_bottom(image, min);
+    }
+    let (image, warnings) = apply_spec(image, params.spec.as_ref())?;
+    finish(&image, params.output.as_deref(), "webpage", None, warnings)
+}
+
+/// URLs pass through; existing local paths become `file://` URLs.
+fn page_url(input: &str) -> anyhow::Result<String> {
+    let s = input.trim();
+    if s.is_empty() {
+        bail!("url is empty");
+    }
+    if s.contains("://") || s.starts_with("data:") || s.starts_with("about:") {
+        return Ok(s.to_owned());
+    }
+    let path = Path::new(s);
+    if path.exists() {
+        let abs = path.canonicalize()?;
+        let text = abs.to_string_lossy().replace('\\', "/");
+        let text = text.trim_start_matches("//?/");
+        return Ok(if text.starts_with('/') {
+            format!("file://{text}")
+        } else {
+            format!("file:///{text}")
+        });
+    }
+    Ok(format!("https://{s}"))
+}
+
+/// Chrome-family browser: `$SNAPTERN_BROWSER`, then `PATH`, then common install paths.
+pub fn find_browser() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("SNAPTERN_BROWSER").map(PathBuf::from)
+        && p.is_file()
+    {
+        return Some(p);
+    }
+    let names = [
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "chrome",
+        "microsoft-edge",
+        "microsoft-edge-stable",
+        "msedge",
+        "brave-browser",
+        "brave",
+    ];
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            for name in names {
+                let candidate = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if cfg!(target_os = "macos") {
+        let apps = [
+            "Google Chrome.app/Contents/MacOS/Google Chrome",
+            "Chromium.app/Contents/MacOS/Chromium",
+            "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "Brave Browser.app/Contents/MacOS/Brave Browser",
+        ];
+        let mut roots = vec![PathBuf::from("/Applications")];
+        if let Some(home) = std::env::var_os("HOME") {
+            roots.push(PathBuf::from(home).join("Applications"));
+        }
+        for root in roots {
+            candidates.extend(apps.iter().map(|a| root.join(a)));
+        }
+    }
+    if cfg!(windows) {
+        let apps = [
+            r"Google\Chrome\Application\chrome.exe",
+            r"Microsoft\Edge\Application\msedge.exe",
+            r"BraveSoftware\Brave-Browser\Application\brave.exe",
+            r"Chromium\Application\chrome.exe",
+        ];
+        for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if let Some(root) = std::env::var_os(var) {
+                candidates.extend(apps.iter().map(|a| PathBuf::from(&root).join(a)));
+            }
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Runs `cmd`, killing it after `timeout`. Returns its stderr.
+fn run_with_timeout(mut cmd: std::process::Command, timeout: Duration) -> anyhow::Result<String> {
+    use std::io::Read;
+    let mut child = cmd.spawn().context("cannot start the browser")?;
+    let mut stderr = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(e) = stderr.as_mut() {
+            let _ = e.read_to_string(&mut s);
+        }
+        s
+    });
+    let start = Instant::now();
+    loop {
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        if start.elapsed() > timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("the browser did not finish within {} s", timeout.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let text = reader.join().unwrap_or_default();
+    Ok(text.lines().rev().take(3).collect::<Vec<_>>().join(" | "))
+}
+
+/// Removes trailing rows identical to the bottom row (blank space below a page), keeping
+/// at least `min_height` rows.
+pub fn trim_bottom(image: RgbaImage, min_height: u32) -> RgbaImage {
+    let (w, h) = image.dimensions();
+    if h <= min_height || w == 0 {
+        return image;
+    }
+    let row = |y: u32| &image.as_raw()[(y * w * 4) as usize..((y + 1) * w * 4) as usize];
+    let last = row(h - 1);
+    let same = |y: u32| row(y).iter().zip(last).all(|(a, b)| a.abs_diff(*b) <= 2);
+    let mut bottom = h;
+    while bottom > min_height && same(bottom - 1) {
+        bottom -= 1;
+    }
+    // Keep a little of the page's bottom margin.
+    let keep = (bottom + (h - bottom).min(w / 40)).max(min_height).min(h);
+    if keep == h {
+        image
+    } else {
+        imageops::crop_imm(&image, 0, 0, w, keep).to_image()
+    }
+}
+
+fn unique_temp_dir(prefix: &str) -> anyhow::Result<PathBuf> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
 }
 
 // ----- editing -------------------------------------------------------------------------
@@ -122,8 +451,62 @@ pub struct AnnotateParams {
 
 /// Applies annotations, crop, backdrop and scale; resolves text targets with OCR.
 pub fn annotate(params: &AnnotateParams) -> anyhow::Result<ImageResult> {
-    let _ = params;
-    todo!()
+    let image = load_image(&params.input)?;
+    let (image, warnings) = apply_spec(image, Some(&params.spec))?;
+    finish(
+        &image,
+        params.output.as_deref(),
+        "annotated",
+        None,
+        warnings,
+    )
+}
+
+/// Renders `spec` onto `image` (OCR runs only when a text target is used). Returns the
+/// flattened image and warnings about skipped annotations.
+pub fn apply_spec(
+    image: RgbaImage,
+    spec: Option<&ImageSpec>,
+) -> anyhow::Result<(RgbaImage, Vec<String>)> {
+    let Some(spec) = spec else {
+        return Ok((image, Vec::new()));
+    };
+    let mut warnings = Vec::new();
+    let lines = if spec.needs_ocr() {
+        match recognize(&image) {
+            Ok(lines) => Some(lines),
+            Err(e) => {
+                warnings.push(format!("text targets unavailable: {e}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let (doc, skipped) = spec::to_document(spec, image, lines.as_deref())?;
+    warnings.extend(skipped);
+    let mut out = snaptern_render::export(&doc);
+    if let Some(scale) = spec
+        .scale
+        .filter(|s| s.is_finite() && *s > 0.0 && *s != 1.0)
+    {
+        let w = ((out.width() as f32 * scale).round() as u32).max(1);
+        let h = ((out.height() as f32 * scale).round() as u32).max(1);
+        out = imageops::resize(&out, w, h, imageops::FilterType::Lanczos3);
+    }
+    Ok((out, warnings))
+}
+
+/// Whether OCR models and the ONNX runtime are installed.
+pub fn ocr_ready() -> bool {
+    snaptern_ml::ocr_available() && snaptern_ml::runtime_path().is_some()
+}
+
+fn recognize(image: &RgbaImage) -> anyhow::Result<Vec<snaptern_ml::TextLine>> {
+    if !ocr_ready() {
+        bail!("OCR models or ONNX Runtime are not installed (see scripts/fetch-models.sh)");
+    }
+    Ok(snaptern_ml::recognize_text(image)?)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -137,13 +520,27 @@ pub struct BeautifyParams {
 
 /// Puts the image on a gradient backdrop with padding, rounded corners and shadow.
 pub fn beautify(params: &BeautifyParams) -> anyhow::Result<ImageResult> {
-    let _ = params;
-    todo!()
+    let image = load_image(&params.input)?;
+    let spec = ImageSpec {
+        backdrop: Some(params.backdrop.clone()),
+        ..ImageSpec::default()
+    };
+    let (image, warnings) = apply_spec(image, Some(&spec))?;
+    finish(
+        &image,
+        params.output.as_deref(),
+        "beautified",
+        None,
+        warnings,
+    )
 }
 
 /// Names of the built-in backdrop gradients.
 pub fn backdrop_presets() -> Vec<String> {
-    todo!()
+    spec::BACKDROP_PRESETS
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -152,7 +549,7 @@ pub struct ComposeParams {
     /// "row", "column" or "grid" (default "row").
     #[serde(default)]
     pub layout: Option<String>,
-    /// Gap between images in px (default 32).
+    /// Gap between images in px (default 32, scaled up for large images).
     #[serde(default)]
     pub gap: Option<f32>,
     #[serde(default)]
@@ -162,9 +559,164 @@ pub struct ComposeParams {
 }
 
 /// Several images on one canvas (before/after, feature grids).
+///
+/// Images keep their aspect ratio and are never enlarged: a row uses the smallest
+/// height, a column and a grid the smallest width. With a backdrop, each image gets
+/// rounded corners and its own shadow.
 pub fn compose(params: &ComposeParams) -> anyhow::Result<ImageResult> {
-    let _ = params;
-    todo!()
+    if params.inputs.is_empty() {
+        bail!("compose needs at least one input");
+    }
+    let images = params
+        .inputs
+        .iter()
+        .map(|p| load_image(p))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let sizes: Vec<(u32, u32)> = images.iter().map(|i| i.dimensions()).collect();
+    let layout = params.layout.as_deref().unwrap_or("row");
+    let (lw, lh) = sizes
+        .iter()
+        .fold((0, 0), |(w, h), s| (w.max(s.0), h.max(s.1)));
+    let gap = params
+        .gap
+        .unwrap_or(32.0 * spec::size_scale(lw, lh))
+        .max(0.0);
+    let (rects, (tw, th)) = compose_layout(&sizes, layout, gap)?;
+    let scaled: Vec<RgbaImage> = images
+        .iter()
+        .zip(&rects)
+        .map(|(img, r)| {
+            let (w, h) = (
+                r.width.round().max(1.0) as u32,
+                r.height.round().max(1.0) as u32,
+            );
+            if img.dimensions() == (w, h) {
+                img.clone()
+            } else {
+                imageops::resize(img, w, h, imageops::FilterType::Lanczos3)
+            }
+        })
+        .collect();
+    let (canvas_w, canvas_h) = (tw.ceil() as u32, th.ceil() as u32);
+    let out = match &params.backdrop {
+        None => {
+            let mut canvas = RgbaImage::new(canvas_w, canvas_h);
+            for (img, r) in scaled.iter().zip(&rects) {
+                imageops::overlay(&mut canvas, img, r.x.round() as i64, r.y.round() as i64);
+            }
+            canvas
+        }
+        Some(spec) => {
+            let mut frame = spec::backdrop(spec, canvas_w, canvas_h)?;
+            let pad = frame.padding.ceil() as u32;
+            let mut canvas = RgbaImage::new(canvas_w + 2 * pad, canvas_h + 2 * pad);
+            // Shadows first, then every image, so no shadow falls on a neighbor.
+            let tiles: Vec<(RgbaImage, RgbaImage, u32)> = scaled
+                .iter()
+                .map(|img| framed_tile(img, frame.corner_radius, frame.shadow))
+                .collect();
+            for pass in 0..2 {
+                for ((shadow, rounded, margin), r) in tiles.iter().zip(&rects) {
+                    let x = r.x.round() as i64 + i64::from(pad) - i64::from(*margin);
+                    let y = r.y.round() as i64 + i64::from(pad) - i64::from(*margin);
+                    imageops::overlay(&mut canvas, if pass == 0 { shadow } else { rounded }, x, y);
+                }
+            }
+            frame.padding = 0.0;
+            frame.corner_radius = 0.0;
+            frame.shadow = 0.0;
+            let mut doc = Document::new(canvas);
+            doc.state.backdrop = frame;
+            snaptern_render::export(&doc)
+        }
+    };
+    finish(&out, params.output.as_deref(), "composed", None, Vec::new())
+}
+
+/// The shadow and the rounded image of one compose tile, each on a transparent canvas
+/// grown by the returned margin on every side.
+fn framed_tile(img: &RgbaImage, radius: f32, shadow: f32) -> (RgbaImage, RgbaImage, u32) {
+    let (w, h) = img.dimensions();
+    // Mirrors the renderer's backdrop shadow blur so nothing is clipped.
+    let sigma = (w.min(h) as f32 * 0.04).clamp(5.0, 32.0) * (0.7 + shadow * 0.55);
+    let margin = if shadow > 0.0 {
+        (sigma * 3.6).ceil() as u32
+    } else {
+        0
+    };
+    let render = |base: RgbaImage, shadow: f32| {
+        let mut doc = Document::new(base);
+        doc.state.backdrop = snaptern_core::Backdrop {
+            enabled: true,
+            background: Background::Solid {
+                color: Color::TRANSPARENT,
+            },
+            padding: margin as f32,
+            corner_radius: radius,
+            shadow,
+            aspect: None,
+        };
+        snaptern_render::export(&doc)
+    };
+    let shadow_layer = if shadow > 0.0 {
+        render(RgbaImage::new(w, h), shadow)
+    } else {
+        RgbaImage::new(w, h)
+    };
+    (shadow_layer, render(img.clone(), 0.0), margin)
+}
+
+/// Positions of images of `sizes` laid out as "row", "column" or "grid" with `gap`,
+/// and the total size. Images are scaled to a common height (row) or width (column,
+/// grid) without enlarging any of them.
+pub fn compose_layout(
+    sizes: &[(u32, u32)],
+    layout: &str,
+    gap: f32,
+) -> anyhow::Result<(Vec<Rect>, (f32, f32))> {
+    if sizes.iter().any(|(w, h)| *w == 0 || *h == 0) {
+        bail!("cannot compose an empty image");
+    }
+    let min_h = sizes.iter().map(|s| s.1).min().unwrap_or(1) as f32;
+    let min_w = sizes.iter().map(|s| s.0).min().unwrap_or(1) as f32;
+    let fit_w = |&(w, h): &(u32, u32)| (min_w, (h as f32 * min_w / w as f32).round());
+    let mut rects = Vec::with_capacity(sizes.len());
+    match layout.trim().to_ascii_lowercase().as_str() {
+        "row" | "" => {
+            let mut x = 0.0;
+            for &(w, h) in sizes {
+                let sw = (w as f32 * min_h / h as f32).round();
+                rects.push(Rect::new(x, 0.0, sw, min_h));
+                x += sw + gap;
+            }
+            Ok((rects, (x - gap, min_h)))
+        }
+        "column" => {
+            let mut y = 0.0;
+            for s in sizes {
+                let (w, h) = fit_w(s);
+                rects.push(Rect::new(0.0, y, w, h));
+                y += h + gap;
+            }
+            Ok((rects, (min_w, y - gap)))
+        }
+        "grid" => {
+            let cols = (sizes.len() as f32).sqrt().ceil().max(1.0) as usize;
+            let mut y = 0.0;
+            for row in sizes.chunks(cols) {
+                let row_h = row.iter().map(|s| fit_w(s).1).fold(0.0, f32::max);
+                for (i, s) in row.iter().enumerate() {
+                    let (w, h) = fit_w(s);
+                    let x = i as f32 * (min_w + gap);
+                    rects.push(Rect::new(x, y + ((row_h - h) / 2.0).round(), w, h));
+                }
+                y += row_h + gap;
+            }
+            let width = cols as f32 * min_w + (cols - 1) as f32 * gap;
+            Ok((rects, (width, y - gap)))
+        }
+        other => bail!("unknown layout {other:?} (row, column or grid)"),
+    }
 }
 
 // ----- analysis ------------------------------------------------------------------------
@@ -192,8 +744,26 @@ pub struct OcrResult {
 }
 
 pub fn ocr(params: &OcrParams) -> anyhow::Result<OcrResult> {
-    let _ = params;
-    todo!()
+    let image = load_image(&params.input)?;
+    let mut lines = recognize(&image)?;
+    if let Some(find) = params.find.as_deref().map(str::to_lowercase) {
+        lines.retain(|l| l.text.to_lowercase().contains(&find));
+    }
+    Ok(OcrResult {
+        text: snaptern_ml::lines_to_text(&lines, true),
+        lines: lines
+            .iter()
+            .map(|l| TextBox {
+                text: l.text.clone(),
+                rect: xywh(l.bbox),
+                confidence: l.confidence,
+            })
+            .collect(),
+    })
+}
+
+fn xywh(r: Rect) -> [f32; 4] {
+    [r.x, r.y, r.width, r.height]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -221,8 +791,82 @@ pub struct RedactResult {
 
 /// Finds and hides sensitive text (emails, phone and card numbers…).
 pub fn redact(params: &RedactParams) -> anyhow::Result<RedactResult> {
-    let _ = params;
-    todo!()
+    use snaptern_ml::SensitiveKind as K;
+    let kinds: Vec<K> = match &params.kinds {
+        None => vec![K::Email, K::Phone, K::CardNumber, K::Iban, K::IpAddress],
+        Some(names) => names
+            .iter()
+            .map(|n| match n.trim().to_ascii_lowercase().as_str() {
+                "email" => Ok(K::Email),
+                "phone" => Ok(K::Phone),
+                "card" => Ok(K::CardNumber),
+                "iban" => Ok(K::Iban),
+                "ip" => Ok(K::IpAddress),
+                "url" => Ok(K::Url),
+                other => Err(anyhow!(
+                    "unknown kind {other:?} (email, phone, card, iban, ip or url)"
+                )),
+            })
+            .collect::<anyhow::Result<_>>()?,
+    };
+    let style = params
+        .style
+        .as_deref()
+        .unwrap_or("redact")
+        .to_ascii_lowercase();
+    if !matches!(style.as_str(), "blur" | "pixelate" | "redact") {
+        bail!("unknown style {style:?} (blur, pixelate or redact)");
+    }
+    let image = load_image(&params.input)?;
+    let lines = recognize(&image)?;
+    let mut hidden: Vec<TextBox> = snaptern_ml::find_sensitive(&lines)
+        .into_iter()
+        .filter(|m| kinds.contains(&m.kind))
+        .map(|m| TextBox {
+            text: m.text,
+            rect: xywh(m.bbox),
+            confidence: 1.0,
+        })
+        .collect();
+    for query in params.texts.iter().filter(|t| !t.trim().is_empty()) {
+        for line in &lines {
+            for rect in spec::find_text(std::slice::from_ref(line), query) {
+                hidden.push(TextBox {
+                    text: query.clone(),
+                    rect: xywh(rect),
+                    confidence: line.confidence,
+                });
+            }
+        }
+    }
+    let (w, h) = image.dimensions();
+    let s = spec::size_scale(w, h);
+    let mut doc = Document::new(image);
+    for b in &hidden {
+        let [x, y, bw, bh] = b.rect;
+        let rect = Rect::new(x, y, bw, bh).inflate((bh * 0.15).max(2.0 * s));
+        let shape = match style.as_str() {
+            "blur" => snaptern_core::Shape::Blur {
+                rect,
+                radius: (bh * 0.5).max(10.0 * s),
+            },
+            "pixelate" => snaptern_core::Shape::Pixelate {
+                rect,
+                block: (bh * 0.35).max(8.0 * s),
+            },
+            _ => snaptern_core::Shape::Redact { rect },
+        };
+        let style = snaptern_core::Style {
+            stroke: Color::BLACK,
+            fill: Some(Color::BLACK),
+            shadow: false,
+            ..snaptern_core::Style::default()
+        };
+        doc.add(shape, style);
+    }
+    let out = snaptern_render::export(&doc);
+    let image = finish(&out, params.output.as_deref(), "redacted", None, Vec::new())?;
+    Ok(RedactResult { image, hidden })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -236,8 +880,25 @@ pub struct RemoveBackgroundParams {
 }
 
 pub fn remove_background(params: &RemoveBackgroundParams) -> anyhow::Result<ImageResult> {
-    let _ = params;
-    todo!()
+    use snaptern_ml::BackgroundPreference as P;
+    let preference = match params
+        .quality
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        None | Some("quality") => P::Quality,
+        Some("fast") => P::Fast,
+        Some(other) => bail!("unknown quality {other:?} (fast or quality)"),
+    };
+    if !snaptern_ml::background_removal_available() || snaptern_ml::runtime_path().is_none() {
+        bail!(
+            "background removal models or ONNX Runtime are not installed (see scripts/fetch-models.sh)"
+        );
+    }
+    let image = load_image(&params.input)?;
+    let out = snaptern_ml::remove_background_with(&image, preference)?;
+    finish(&out, params.output.as_deref(), "cutout", None, Vec::new())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -247,8 +908,14 @@ pub struct QrResult {
 }
 
 pub fn decode_qr(input: &std::path::Path) -> anyhow::Result<Vec<QrResult>> {
-    let _ = input;
-    todo!()
+    let image = load_image(input)?;
+    Ok(snaptern_ml::decode_qr(&image)
+        .into_iter()
+        .map(|q| QrResult {
+            text: q.text,
+            rect: xywh(q.bbox),
+        })
+        .collect())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -259,10 +926,23 @@ pub struct ContrastResult {
     pub apca_lc: f32,
 }
 
-/// WCAG and APCA contrast of two `#RRGGBB` colors.
+/// WCAG and APCA contrast of two `#RRGGBB` colors. A translucent foreground
+/// (`#RRGGBBAA`) is blended over the background first.
 pub fn contrast(foreground: &str, background: &str) -> anyhow::Result<ContrastResult> {
-    let _ = (foreground, background);
-    todo!()
+    let bg = spec::parse_color(background)?.with_alpha(255);
+    let fg = spec::parse_color(foreground)?;
+    let a = f32::from(fg.a) / 255.0;
+    let mix = |f: u8, b: u8| (f32::from(f) * a + f32::from(b) * (1.0 - a)).round() as u8;
+    let fg = Color::rgb(mix(fg.r, bg.r), mix(fg.g, bg.g), mix(fg.b, bg.b));
+    let ratio = fg.contrast_ratio(bg);
+    // Compare rounded to two decimals like WCAG checkers do (4.499 fails, 4.5 passes).
+    let rounded = (ratio * 100.0).round() / 100.0;
+    Ok(ContrastResult {
+        ratio: rounded,
+        wcag_aa: rounded >= 4.5,
+        wcag_aaa: rounded >= 7.0,
+        apca_lc: (fg.apca_contrast(bg) * 10.0).round() / 10.0,
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -279,6 +959,130 @@ pub struct ConvertParams {
 
 /// Converts images and renders `.snaptern` projects to images (and back).
 pub fn convert(params: &ConvertParams) -> anyhow::Result<ImageResult> {
-    let _ = params;
-    todo!()
+    let to_project = has_extension(&params.output, "snaptern");
+    let resize = |img: RgbaImage| match params.max_size.filter(|m| *m > 0) {
+        Some(max) if img.width().max(img.height()) > max => {
+            let k = max as f32 / img.width().max(img.height()) as f32;
+            let w = ((img.width() as f32 * k).round() as u32).max(1);
+            let h = ((img.height() as f32 * k).round() as u32).max(1);
+            imageops::resize(&img, w, h, imageops::FilterType::Lanczos3)
+        }
+        _ => img,
+    };
+    if to_project {
+        let doc = if has_extension(&params.input, "snaptern") && params.max_size.is_none() {
+            snaptern_core::project::load_project(&params.input)?
+        } else {
+            Document::new(resize(load_image(&params.input)?))
+        };
+        if let Some(dir) = params.output.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)?;
+        }
+        snaptern_core::project::save_project(&doc, &params.output)
+            .with_context(|| format!("cannot write {}", params.output.display()))?;
+        let rendered = snaptern_render::export(&doc);
+        return Ok(ImageResult {
+            path: params.output.clone(),
+            width: rendered.width(),
+            height: rendered.height(),
+            warnings: Vec::new(),
+        });
+    }
+    let image = resize(load_image(&params.input)?);
+    finish(
+        &image,
+        Some(&params.output),
+        "converted",
+        params.quality,
+        Vec::new(),
+    )
+}
+
+// ----- files ---------------------------------------------------------------------------
+
+fn has_extension(path: &Path, ext: &str) -> bool {
+    path.extension()
+        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(ext))
+}
+
+/// Opens an image file, rendering `.snaptern` projects (annotations, crop, backdrop).
+pub fn load_image(path: &Path) -> anyhow::Result<RgbaImage> {
+    if has_extension(path, "snaptern") {
+        let doc = snaptern_core::project::load_project(path)
+            .with_context(|| format!("cannot open project {}", path.display()))?;
+        return Ok(snaptern_render::export(&doc));
+    }
+    Ok(image::open(path)
+        .with_context(|| format!("cannot open image {}", path.display()))?
+        .into_rgba8())
+}
+
+/// Saves by extension: .png (default when there is none), .jpg/.jpeg (`quality`,
+/// default 90; transparency flattened onto white) or .webp (lossless).
+pub fn save_image(image: &RgbaImage, path: &Path, quality: Option<u8>) -> anyhow::Result<()> {
+    use image::ImageEncoder;
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_else(|| "png".into());
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    let file =
+        std::fs::File::create(path).with_context(|| format!("cannot create {}", path.display()))?;
+    let mut out = std::io::BufWriter::new(file);
+    let (w, h) = image.dimensions();
+    match ext.as_str() {
+        "png" => image::codecs::png::PngEncoder::new(&mut out).write_image(
+            image.as_raw(),
+            w,
+            h,
+            image::ExtendedColorType::Rgba8,
+        )?,
+        "jpg" | "jpeg" => {
+            let mut rgb = image::RgbImage::new(w, h);
+            for (dst, src) in rgb.pixels_mut().zip(image.pixels()) {
+                let a = u16::from(src[3]);
+                for i in 0..3 {
+                    dst[i] = ((u16::from(src[i]) * a + 255 * (255 - a) + 127) / 255) as u8;
+                }
+            }
+            image::codecs::jpeg::JpegEncoder::new_with_quality(
+                &mut out,
+                quality.unwrap_or(90).clamp(1, 100),
+            )
+            .write_image(rgb.as_raw(), w, h, image::ExtendedColorType::Rgb8)?
+        }
+        "webp" => image::codecs::webp::WebPEncoder::new_lossless(&mut out).write_image(
+            image.as_raw(),
+            w,
+            h,
+            image::ExtendedColorType::Rgba8,
+        )?,
+        other => {
+            drop(out);
+            let _ = std::fs::remove_file(path);
+            bail!("unsupported output format .{other} (png, jpg or webp)");
+        }
+    }
+    std::io::Write::flush(&mut out)?;
+    Ok(())
+}
+
+/// Saves `image` to `output` (or a new file named after `stem`) and describes it.
+fn finish(
+    image: &RgbaImage,
+    output: Option<&Path>,
+    stem: &str,
+    quality: Option<u8>,
+    warnings: Vec<String>,
+) -> anyhow::Result<ImageResult> {
+    let path = crate::output_path(output, stem, "png")?;
+    save_image(image, &path, quality)?;
+    Ok(ImageResult {
+        path,
+        width: image.width(),
+        height: image.height(),
+        warnings,
+    })
 }
