@@ -13,12 +13,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::background::Images;
 use crate::pixels::{Mapping, straighten};
-use crate::vector::{Painter, paint};
+use crate::vector::Painter;
 use image::RgbaImage;
 use snaptern_core::motion::{Camera, CursorState};
 use snaptern_core::video::{ClickEffect, CursorStyle, MotionStyle};
-use snaptern_core::{Annotation, Backdrop, Background, Color, CornerStyle, Document, Rect};
-use vello_cpu::peniko::Gradient;
+use snaptern_core::{Annotation, Backdrop, Color, CornerStyle, Document, Rect};
 
 /// Everything that stays constant for a whole export or preview session.
 #[derive(Debug, Clone)]
@@ -124,6 +123,16 @@ impl Compositor {
 
     pub fn output_size(&self) -> (u32, u32) {
         self.spec.output
+    }
+
+    /// Where the cropped source lands in the output for `camera`, as a fraction of the output
+    /// size (it extends past 0–1 while zoomed). The inverse of what [`Self::frame_into`]
+    /// draws, for hit testing and editing overlays.
+    pub fn content_in_output(&self, camera: Camera) -> Rect {
+        let geo = &self.geo;
+        let r = self.geo.xform(camera).rect_out(geo.content.rect);
+        let (w, h) = (geo.w.max(1) as f32, geo.h.max(1) as f32);
+        Rect::new(r.x / w, r.y / h, r.width / w, r.height / h)
     }
 
     /// Composes one frame into `out` (`output_size` RGBA, straight alpha): the camera zooms
@@ -553,49 +562,21 @@ impl Geometry {
     }
 }
 
-/// SEAM(WP1): replace with `Backdrop::layout(w, h)` once it lands. Returns the canvas size and
-/// the frame and content rectangles for a `w × h` image, mirroring `backdrop::apply`
-/// (padding rounded up, aspect growth, card centred; inset grows the card).
+/// [`Backdrop::layout`] for a `w × h` crop: canvas size and the card and content rectangles.
 fn layout(backdrop: &Backdrop, w: f32, h: f32) -> (f32, f32, Rect, Rect) {
-    if !backdrop.enabled {
-        let all = Rect::new(0.0, 0.0, w, h);
-        return (w, h, all, all);
-    }
-    let inset = if backdrop.inset.is_finite() {
-        backdrop.inset.max(0.0)
-    } else {
-        0.0
-    };
-    let (fw, fh) = (w + inset * 2.0, h + inset * 2.0);
-    let padding = if backdrop.padding.is_finite() {
-        backdrop.padding.max(0.0).ceil()
-    } else {
-        0.0
-    };
-    let (mut cw, mut ch) = (fw + padding * 2.0, fh + padding * 2.0);
-    if let Some(aspect) = backdrop.aspect.filter(|a| a.is_finite() && *a > 0.0) {
-        if cw / ch < aspect {
-            cw = (ch * aspect).round().max(cw);
-        } else {
-            ch = (cw / aspect).round().max(ch);
-        }
-    }
-    let frame = Rect::new(((cw - fw) * 0.5).floor(), ((ch - fh) * 0.5).floor(), fw, fh);
-    let content = Rect::new(frame.x + inset, frame.y + inset, w, h);
-    (cw, ch, frame, content)
+    let l = backdrop.layout(w.round().max(1.0) as u32, h.round().max(1.0) as u32);
+    (
+        l.canvas.width as f32,
+        l.canvas.height as f32,
+        l.frame,
+        l.content,
+    )
 }
 
-/// SEAM(WP1): equals `camera.visible().center()` (size `1 / scale`, clamped inside 0..1).
+/// Centre of the source area the camera shows (0–1, kept inside the source).
 fn visible_centre(camera: Camera) -> (f32, f32) {
-    let half = 0.5 / camera.scale.max(1.0);
-    let clamp = |v: f32| {
-        if v.is_finite() {
-            v.clamp(half, 1.0 - half)
-        } else {
-            0.5
-        }
-    };
-    (clamp(camera.cx), clamp(camera.cy))
+    let c = camera.visible().center();
+    (c.x, c.y)
 }
 
 struct ShadowParams {
@@ -729,64 +710,22 @@ impl Layers {
     }
 }
 
-/// SEAM(WP2): once `background::render_background` is implemented, replace the body with
-/// `render_background(&backdrop.background, backdrop.background_blur * scale, w, h, &spec.images)`
-/// (premultiplied). Until then this draws solid colours and linear gradients like
-/// `backdrop::apply`, and a neutral gradient for the newer kinds.
+/// The backdrop background at output size: the same renderer as image backdrops
+/// (wallpapers, meshes, gradients, pictures), blurred in output pixels.
 fn render_background_layer(spec: &ComposeSpec, geo: &Geometry) -> Vec<u8> {
     let (w, h) = (geo.w as u32, geo.h as u32);
-    let mut image = RgbaImage::new(w, h);
     if !geo.enabled {
         // Transparent letterbox, so an unstyled frame keeps the source's alpha exactly.
-        return image.into_raw();
+        return RgbaImage::new(w, h).into_raw();
     }
-    let size = Rect::new(0.0, 0.0, w as f32, h as f32);
-    let fallback = |from: &str, to: &str| Background::Gradient {
-        from: Color::from_hex(from).unwrap_or(Color::BLACK),
-        to: Color::from_hex(to).unwrap_or(Color::WHITE),
-        angle: 135.0,
-    };
-    let background = match &spec.backdrop.background {
-        Background::Mesh { colors, .. } if colors.len() >= 2 => Background::Gradient {
-            from: colors[0],
-            to: colors[colors.len() - 1],
-            angle: 135.0,
-        },
-        Background::Solid { .. } | Background::Gradient { .. } => spec.backdrop.background.clone(),
-        _ => fallback("#4776E6", "#8E54E9"),
-    };
-    // Tiles keep vello's 16-bit device limit.
-    const SIDE: u32 = 8192;
-    for ty in (0..h).step_by(SIDE as usize) {
-        for tx in (0..w).step_by(SIDE as usize) {
-            let mut tile = RgbaImage::new(SIDE.min(w - tx), SIDE.min(h - ty));
-            let mut painter = Painter::default();
-            painter.begin(&tile, Mapping::IDENTITY.shifted(tx as i32, ty as i32), None);
-            match background {
-                Background::Solid { color } => painter.solid_rect(size, color),
-                Background::Gradient { from, to, angle } => {
-                    let (dy, dx) = f64::from(angle).to_radians().sin_cos();
-                    let centre = (f64::from(w) * 0.5, f64::from(h) * 0.5);
-                    let length = centre.0 * dx.abs() + centre.1 * dy.abs();
-                    let gradient = Gradient::new_linear(
-                        (centre.0 - dx * length, centre.1 - dy * length),
-                        (centre.0 + dx * length, centre.1 + dy * length),
-                    )
-                    .with_stops([paint(from), paint(to)]);
-                    painter.gradient(size, gradient);
-                }
-                _ => unreachable!("normalised above"),
-            }
-            painter.finish(&mut tile);
-            image::imageops::replace(&mut image, &tile, i64::from(tx), i64::from(ty));
-        }
-    }
-    image.into_raw()
+    let scale = geo.frame.rect.width / (geo.crop.width + spec.backdrop.inset.max(0.0) * 2.0);
+    let blur = spec.backdrop.background_blur.max(0.0) * scale;
+    crate::background::render_background(&spec.backdrop.background, blur, w, h, &spec.images)
+        .into_raw()
 }
 
-/// SEAM(WP2): the shadow alpha of `backdrop_layer` (black shadow only) over the given canvas
-/// region. Swap for the alpha channel of `backdrop_layer` drawn with a transparent background,
-/// no inset and no border once WP2 lands, so preview, export and images share one shadow.
+/// The card's shadow alpha (black shadow only) over the given canvas region, drawn like
+/// `backdrop_layer`'s shadow.
 fn render_shadow_alpha(
     spec: &ComposeSpec,
     geo: &Geometry,

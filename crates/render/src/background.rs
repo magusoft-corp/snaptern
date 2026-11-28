@@ -1391,7 +1391,7 @@ static WALLPAPERS: [(&str, Wallpaper); 24] = [
         }),
     ),
     (
-        "mist",
+        "haze",
         Wallpaper::Aurora(Aurora {
             sky: [rgb(0xEEF4FF), rgb(0xF4F0FF), rgb(0xFFF1F6)],
             curtains: &[
@@ -1606,7 +1606,7 @@ static WALLPAPERS: [(&str, Wallpaper); 24] = [
         }),
     ),
     (
-        "graphite",
+        "slate",
         Wallpaper::Grid(Grid {
             base: [rgb(0x1C1C21), rgb(0x0D0D10)],
             glow: spot(0.8, 0.35, 0.75, 0.55, 0x33343D, 0.8),

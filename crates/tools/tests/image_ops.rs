@@ -268,6 +268,12 @@ fn backdrop_presets_and_aspect_math() {
     assert_eq!(gradients, snaptern_core::Background::presets().len());
     assert_eq!(wallpapers, snaptern_render::wallpaper_names().len());
     assert_eq!(names.len(), entries.len());
+    let unique: std::collections::BTreeSet<_> = names.iter().collect();
+    assert_eq!(
+        unique.len(),
+        names.len(),
+        "a wallpaper shares a gradient's name"
+    );
     for (name, entry) in names.iter().zip(&entries) {
         assert_eq!(name, &name.to_lowercase());
         assert_eq!(name, &entry.name);

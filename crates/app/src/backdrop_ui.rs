@@ -8,7 +8,7 @@
 use crate::{BackdropModel, BackdropTile};
 use image::RgbaImage;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
-use snaptern_core::{Backdrop, BackdropLayout, Background, Color, Rect, ShadowStyle, Size};
+use snaptern_core::{Backdrop, BackdropLayout, Background, Color, ShadowStyle};
 use snaptern_render::{Images, background_thumbnail, wallpaper_names};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -307,43 +307,8 @@ pub fn color_from_slint(c: slint::Color) -> Color {
 // ----- geometry ---------------------------------------------------------------------------
 
 /// Backdrop layout for an image of `width × height` (same contract as `Backdrop::layout`).
-// TODO(lead): call `Backdrop::layout` once WP1 replaces its stub; this mirrors it.
 pub fn layout(backdrop: &Backdrop, width: u32, height: u32) -> BackdropLayout {
-    let full = Rect::new(0.0, 0.0, width as f32, height as f32);
-    if !backdrop.enabled {
-        return BackdropLayout {
-            canvas: Size::new(width, height),
-            frame: full,
-            content: full,
-        };
-    }
-    let inset = backdrop.inset.max(0.0).ceil() as u32;
-    let fw = width.saturating_add(inset.saturating_mul(2));
-    let fh = height.saturating_add(inset.saturating_mul(2));
-    let padding = backdrop.padding.max(0.0).ceil() as u32;
-    let (mut cw, mut ch) = (
-        fw.saturating_add(padding.saturating_mul(2)),
-        fh.saturating_add(padding.saturating_mul(2)),
-    );
-    if let Some(aspect) = backdrop.aspect.filter(|a| a.is_finite() && *a > 0.0) {
-        let (wf, hf, aspect) = (f64::from(cw), f64::from(ch), f64::from(aspect));
-        if wf / hf < aspect {
-            cw = (hf * aspect).round().max(wf) as u32;
-        } else {
-            ch = (wf / aspect).round().max(hf) as u32;
-        }
-    }
-    let (x, y) = ((cw - fw) / 2, (ch - fh) / 2);
-    BackdropLayout {
-        canvas: Size::new(cw, ch),
-        frame: Rect::new(x as f32, y as f32, fw as f32, fh as f32),
-        content: Rect::new(
-            (x + inset) as f32,
-            (y + inset) as f32,
-            width as f32,
-            height as f32,
-        ),
-    }
+    backdrop.layout(width, height)
 }
 
 /// Copy of `backdrop` with every length multiplied by `k` (output px per image px), for

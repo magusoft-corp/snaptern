@@ -3,13 +3,11 @@
 //! composed export through `snaptern_media::export_composed`, and the project sidecar
 //! (`<stem>.snaptern-video.json`) that keeps zooms and style across reopening.
 //!
-//! The model functions at the top are pure and unit-tested. Engine calls are guarded by
-//! [`engines`]: while a work package is still a stub, the editor keeps the plain preview
-//! and export instead of calling it.
+//! The model functions at the top are pure and unit-tested.
 
 use super::{Editor, State};
 use crate::backdrop_ui;
-use crate::{BackdropModel, BackdropTile, VideoCursorModel, VideoZoomModel, VideoZoomRow};
+use crate::{BackdropTile, VideoCursorModel, VideoZoomModel, VideoZoomRow};
 use image::RgbaImage;
 use slint::{ModelRc, SharedString};
 use snaptern_core::cursor::{CursorTrack, cursor_track_path};
@@ -26,26 +24,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-/// Which engines of the parallel work packages are real (Cargo features of the app).
-pub mod engines {
-    /// WP1: `Backdrop::layout`, camera and cursor timelines, auto zoom.
-    pub const MOTION: bool = cfg!(feature = "engine-motion");
-    /// WP2 + WP3: backgrounds, backdrop layer, compositor, markups on source frames.
-    pub const COMPOSE: bool = cfg!(feature = "engine-compose");
-    /// WP4: `snaptern_media::export_composed`.
-    pub const EXPORT: bool = cfg!(feature = "engine-export");
-    /// WP6: `backdrop_ui` mapping, thumbnails and the desktop wallpaper.
-    pub const BACKDROP_UI: bool = cfg!(feature = "engine-backdrop-ui");
-
-    pub fn styled_preview() -> bool {
-        MOTION && COMPOSE
-    }
-
-    pub fn styled_export() -> bool {
-        MOTION && COMPOSE && EXPORT
-    }
-}
 
 // ----- zoom lane model ---------------------------------------------------------------------
 
@@ -356,8 +334,6 @@ pub fn zoom_model(
     let has_track = track.is_some_and(|t| !t.samples.is_empty());
     let auto_hint = if !has_track {
         "Recordings made with Snaptern remember where you clicked; this video has no cursor track."
-    } else if !engines::MOTION {
-        "Automatic zooms aren't available in this build yet."
     } else if track.is_some_and(CursorTrack::has_clicks) {
         "Adds a zoom around every burst of clicks."
     } else {
@@ -373,7 +349,7 @@ pub fn zoom_model(
         animation: (project.motion.zoom == ZoomMotion::Smooth) as i32,
         blur: project.motion.blur,
         count: project.zooms.len() as i32,
-        can_auto: has_track && engines::MOTION,
+        can_auto: has_track,
         auto_hint: auto_hint.into(),
     }
 }
@@ -385,9 +361,6 @@ pub fn cursor_model(project: &VideoProject, track: Option<&CursorTrack>) -> Vide
         None => "This video has no cursor track, so the pointer stays as recorded.",
         Some(t) if t.cursor_in_video => {
             "The pointer is part of the recorded picture. Record with an editable cursor to restyle or hide it."
-        }
-        Some(_) if !engines::styled_preview() => {
-            "The styled cursor is saved with the project; this build previews the recorded frames."
         }
         Some(_) => "",
     };
@@ -422,57 +395,6 @@ pub fn short_side(project: &VideoProject) -> f32 {
     w.min(h).max(1) as f32
 }
 
-/// Panel values while the shared mapping (WP6) is a stub: the basic keys only.
-fn fallback_backdrop_model(backdrop: &Backdrop, short: f32) -> BackdropModel {
-    let aspect = backdrop_ui::ASPECTS
-        .iter()
-        .position(|a| match (a, backdrop.aspect) {
-            (None, None) => true,
-            (Some(a), Some(b)) => (a - b).abs() < 1e-3,
-            _ => false,
-        })
-        .unwrap_or(0);
-    BackdropModel {
-        enabled: backdrop.enabled,
-        tab: match backdrop.background {
-            Background::Wallpaper { .. } | Background::Mesh { .. } => 0,
-            Background::Gradient { .. } => 1,
-            Background::Solid { .. } => 2,
-            Background::Image { .. } => 3,
-        },
-        padding: backdrop.padding / short * 100.0,
-        radius: backdrop.corner_radius,
-        inset: backdrop.inset,
-        shadow: backdrop.shadow,
-        shadow_blur: 0.0,
-        shadow_distance: 0.0,
-        blur: backdrop.background_blur,
-        aspect: aspect as i32,
-        can_blur: false,
-        padding_percent: true,
-        color: slint::Color::default(),
-    }
-}
-
-fn fallback_backdrop_apply(backdrop: &mut Backdrop, key: &str, value: f32, short: f32) -> bool {
-    let before = backdrop.clone();
-    match key {
-        "enabled" => backdrop.enabled = value > 0.5,
-        "padding" => backdrop.padding = (value.max(0.0) / 100.0 * short).round(),
-        "radius" => backdrop.corner_radius = value.max(0.0),
-        "inset" => backdrop.inset = value.max(0.0),
-        "shadow" => backdrop.shadow = value.clamp(0.0, 1.0),
-        "aspect" => {
-            backdrop.aspect = backdrop_ui::ASPECTS
-                .get(value.round().max(0.0) as usize)
-                .copied()
-                .flatten()
-        }
-        _ => return false,
-    }
-    *backdrop != before
-}
-
 // ----- canvas --------------------------------------------------------------------------------
 
 /// Size of the visible part of the source, in source pixels.
@@ -491,21 +413,8 @@ fn backdrop_canvas(backdrop: &Backdrop, width: u32, height: u32) -> (f32, f32) {
     if !backdrop.enabled {
         return (width as f32, height as f32);
     }
-    if engines::MOTION {
-        let layout = backdrop.layout(width, height);
-        return (layout.canvas.width as f32, layout.canvas.height as f32);
-    }
-    // Same maths as the image backdrop until `Backdrop::layout` lands.
-    let pad = backdrop.padding.max(0.0).ceil() * 2.0;
-    let (mut w, mut h) = (width as f32 + pad, height as f32 + pad);
-    if let Some(aspect) = backdrop.aspect.filter(|a| a.is_finite() && *a > 0.0) {
-        if w / h < aspect {
-            w = (h * aspect).round().max(w);
-        } else {
-            h = (w / aspect).round().max(h);
-        }
-    }
-    (w, h)
+    let layout = backdrop.layout(width, height);
+    (layout.canvas.width as f32, layout.canvas.height as f32)
 }
 
 fn even(v: f32) -> u32 {
@@ -637,29 +546,12 @@ impl ViewMap {
     }
 }
 
-fn view_map(project: &VideoProject, camera: Camera) -> ViewMap {
+/// The project crop as a fraction of the source frame.
+fn crop_fraction(project: &VideoProject) -> Rect {
     let (pw, ph) = (project.width.max(1) as f32, project.height.max(1) as f32);
-    let crop = project.crop.map_or(ViewMap::IDENTITY.crop, |c| {
+    project.crop.map_or(ViewMap::IDENTITY.crop, |c| {
         Rect::new(c.x / pw, c.y / ph, c.width / pw, c.height / ph)
-    });
-    let content = if project.backdrop.enabled && engines::MOTION {
-        let (cw, ch) = crop_size(project);
-        let l = project.backdrop.layout(cw, ch);
-        let (w, h) = (l.canvas.width.max(1) as f32, l.canvas.height.max(1) as f32);
-        Rect::new(
-            l.content.x / w,
-            l.content.y / h,
-            l.content.width / w,
-            l.content.height / h,
-        )
-    } else {
-        ViewMap::IDENTITY.content
-    };
-    ViewMap {
-        content,
-        visible: camera.visible(),
-        crop,
-    }
+    })
 }
 
 /// Output time at which source time `t` shows, or the nearest kept moment.
@@ -673,7 +565,7 @@ fn output_time(project: &VideoProject, t: f64) -> f64 {
     })
 }
 
-// ----- engines: timelines, preview and export ------------------------------------------------
+// ----- timelines, preview and export --- ------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
 struct TimelineKey {
@@ -795,7 +687,7 @@ impl Styler {
         position: f64,
         overview: bool,
     ) -> Option<(RgbaImage, ViewMap)> {
-        if !engines::styled_preview() || !project.is_styled() {
+        if !project.is_styled() {
             return None;
         }
         let k = frame.width() as f32 / project.width.max(1) as f32;
@@ -858,7 +750,12 @@ impl Styler {
         };
         let (_, compositor) = self.compositor.as_mut().expect("created above");
         let image = compositor.frame(&source, &state).clone();
-        Some((image, view_map(project, camera)))
+        let view = ViewMap {
+            content: compositor.content_in_output(camera),
+            visible: ViewMap::IDENTITY.visible,
+            crop: crop_fraction(project),
+        };
+        Some((image, view))
     }
 }
 
@@ -959,11 +856,8 @@ pub fn save_sidecar(project: &VideoProject) -> std::io::Result<()> {
     std::fs::rename(&tmp, &path)
 }
 
-/// Zooms generated from the cursor track (none while the motion engine is a stub).
+/// Zooms generated from the cursor track.
 pub fn generate_zooms(project: &VideoProject, track: &CursorTrack) -> Vec<ZoomSegment> {
-    if !engines::MOTION {
-        return Vec::new();
-    }
     motion::auto_zooms(track, project.duration, DEFAULT_SCALE)
 }
 
@@ -1115,18 +1009,14 @@ impl Editor {
         super::update_model(&self.zoom_rows, rows, |a, b| a.id == b.id);
         w.set_zoom(zoom_model(&st.project, sty.selected_zoom, track));
         w.set_cursor_style(cursor_model(&st.project, track));
-        w.set_can_auto_zoom(track.is_some() && engines::MOTION);
+        w.set_can_auto_zoom(track.is_some());
 
         let short = short_side(&st.project);
         let backdrop = &st.project.backdrop;
-        if engines::BACKDROP_UI {
-            w.set_backdrop(backdrop_ui::model(backdrop, Some(short)));
-            let tiles = backdrop_ui::tiles(&backdrop.background);
-            w.set_wallpapers(ModelRc::from(tiles.wallpapers.as_slice()));
-            w.set_gradients(ModelRc::from(tiles.gradients.as_slice()));
-        } else {
-            w.set_backdrop(fallback_backdrop_model(backdrop, short));
-        }
+        w.set_backdrop(backdrop_ui::model(backdrop, Some(short)));
+        let tiles = backdrop_ui::tiles(&backdrop.background);
+        w.set_wallpapers(ModelRc::from(tiles.wallpapers.as_slice()));
+        w.set_gradients(ModelRc::from(tiles.gradients.as_slice()));
         let images: Vec<BackdropTile> = st
             .project
             .images
@@ -1237,11 +1127,7 @@ impl Editor {
     fn backdrop_edit(&self, key: &str, value: f32) {
         self.style_edit(key, |st| {
             let short = short_side(&st.project);
-            if engines::BACKDROP_UI {
-                backdrop_ui::apply(&mut st.project.backdrop, key, value, Some(short))
-            } else {
-                fallback_backdrop_apply(&mut st.project.backdrop, key, value, short)
-            }
+            backdrop_ui::apply(&mut st.project.backdrop, key, value, Some(short))
         });
     }
 
@@ -1267,33 +1153,22 @@ impl Editor {
             }
             return;
         }
-        if engines::BACKDROP_UI {
-            self.style_edit("pick", |st| {
-                backdrop_ui::pick(&mut st.project.backdrop, tab, index.max(0) as usize)
-            });
-        }
+        self.style_edit("pick", |st| {
+            backdrop_ui::pick(&mut st.project.backdrop, tab, index.max(0) as usize)
+        });
     }
 
     fn backdrop_pick_color(&self, color: slint::Color) {
         let c = Color::rgba(color.red(), color.green(), color.blue(), color.alpha());
         self.style_edit("pick-color", |st| {
-            if engines::BACKDROP_UI {
-                backdrop_ui::pick_color(&mut st.project.backdrop, c)
-            } else {
-                let bg = Background::Solid { color: c };
-                let changed = st.project.backdrop.background != bg;
-                st.project.backdrop.background = bg;
-                changed
-            }
+            backdrop_ui::pick_color(&mut st.project.backdrop, c)
         });
     }
 
     fn backdrop_shuffle(&self) {
-        if engines::BACKDROP_UI {
-            self.style_edit("shuffle", |st| {
-                backdrop_ui::shuffle(&mut st.project.backdrop)
-            });
-        }
+        self.style_edit("shuffle", |st| {
+            backdrop_ui::shuffle(&mut st.project.backdrop)
+        });
     }
 
     /// Adds a picture to the project and uses it as the background.
@@ -1333,12 +1208,7 @@ impl Editor {
     }
 
     fn backdrop_desktop_wallpaper(&self) {
-        let path = if engines::BACKDROP_UI {
-            crate::desktop_wallpaper::current()
-        } else {
-            None
-        };
-        match path {
+        match crate::desktop_wallpaper::current() {
             Some(path) => self.backdrop_use_picture(path),
             None => self.toast("The desktop wallpaper couldn't be found"),
         }
@@ -1519,12 +1389,7 @@ impl Editor {
             return None;
         }
         let size = canvas_size(&st.project, options.height);
-        let note = if engines::styled_export() {
-            "The video is re-encoded with its backdrop, zooms and cursor style."
-        } else {
-            "Backdrop, zooms and cursor style are saved with the project, but this build \
-             exports the recording without them."
-        };
+        let note = "The video is re-encoded with its backdrop, zooms and cursor style.";
         Some((size, note.to_string()))
     }
 }
@@ -1891,15 +1756,13 @@ mod tests {
     }
 
     #[test]
-    fn fallback_panel_maps_padding_in_percent() {
+    fn panel_maps_padding_in_percent_of_the_short_side() {
         let mut b = Backdrop::default();
-        assert!(fallback_backdrop_apply(&mut b, "padding", 10.0, 1080.0));
+        assert!(backdrop_ui::apply(&mut b, "padding", 10.0, Some(1080.0)));
         assert_eq!(b.padding, 108.0);
-        let m = fallback_backdrop_model(&b, 1080.0);
+        let m = backdrop_ui::model(&b, Some(1080.0));
         assert!((m.padding - 10.0).abs() < 1e-4 && m.padding_percent);
-        assert!(fallback_backdrop_apply(&mut b, "aspect", 3.0, 1080.0));
-        assert_eq!(b.aspect, Some(1.0));
-        assert!(!fallback_backdrop_apply(&mut b, "unknown", 1.0, 1080.0));
+        assert!(!backdrop_ui::apply(&mut b, "unknown", 1.0, Some(1080.0)));
     }
 
     #[test]
@@ -1919,10 +1782,6 @@ mod tests {
     /// size and that a corner pixel is background, not video.
     #[test]
     fn styled_export_has_canvas_size_and_backdrop() {
-        if !engines::styled_export() {
-            eprintln!("skipped: styled engines are not enabled in this build");
-            return;
-        }
         let dir = tempfile::tempdir().unwrap();
         let Some(clip) = super::super::decoder::tests::sample_clip(dir.path()) else {
             eprintln!("skipped: ffmpeg not found");

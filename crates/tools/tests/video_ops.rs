@@ -593,10 +593,8 @@ fn style_spec_resolves_into_the_project() {
     }));
 }
 
-/// Exports through the compositor. Ignored until the WP3 compositor replaces its `todo!()`
-/// stub; un-ignore after merging.
+/// Exports through the compositor.
 #[test]
-#[ignore = "needs the WP3 compositor (stub panics)"]
 fn edit_with_backdrop_and_auto_zoom() {
     let r = video_ops::edit(&EditParams {
         end: Some(3.0),
@@ -648,7 +646,6 @@ fn edit_with_backdrop_and_auto_zoom() {
 }
 
 #[test]
-#[ignore = "needs the WP3 compositor (stub panics)"]
 fn styled_frame_uses_the_style() {
     let r = video_ops::frame(&FrameParams {
         input: recording().to_path_buf(),

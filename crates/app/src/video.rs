@@ -730,6 +730,8 @@ impl Editor {
     /// Shows the current frame with the markups visible at the playhead drawn on top.
     fn render_preview(&self) {
         if self.render_styled_preview() {
+            // The selection follows the zoomed view of this frame.
+            self.sync_selection();
             return;
         }
         let st = self.state.borrow();
@@ -2070,7 +2072,7 @@ fn export_blocking(
         on_progress(fraction);
         !cancel.load(Ordering::Relaxed)
     };
-    if project.is_styled() && style::engines::styled_export() {
+    if project.is_styled() {
         return style::export_styled(project, options, output, &mut progress);
     }
     snaptern_media::export(project, options, &overlay, output, &mut progress)
