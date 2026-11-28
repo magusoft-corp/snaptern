@@ -1004,11 +1004,16 @@ export component EditorWindow inherits Window {
                     }
                     Rectangle {
                         horizontal-stretch: 1;
+                        // Keeps the size and the hint apart on narrow windows.
+                        min-width: 16px;
                     }
                     Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         text: root.hint-text;
                         font-size: Theme.font-small + 1px;
                         color: Theme.text-secondary;
+                        horizontal-alignment: right;
                         vertical-alignment: center;
                         overflow: elide;
                     }
