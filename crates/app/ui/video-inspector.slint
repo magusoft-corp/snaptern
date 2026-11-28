@@ -1,7 +1,7 @@
 // Right inspector of the video editor: Backdrop (the shared panel), Zoom and Cursor.
 // Rust side: crates/app/src/video/style.rs.
 import { Theme, Segmented, PillButton } from "theme.slint";
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, LineEdit } from "std-widgets.slint";
 import { InspectorSection, SliderRow, ToggleRow, InspectorRow } from "editor-widgets.slint";
 import { BackdropPanel, BackdropModel, BackdropTile } from "backdrop-panel.slint";
 
@@ -35,6 +35,12 @@ export struct VideoCursorModel {
     always-arrow: bool,
     can-style: bool,
     note: string,
+}
+
+// One caption line in the Overlays tab: its time and editable text.
+export struct VideoCaptionRow {
+    time: string,
+    text: string,
 }
 
 export struct VideoCameraModel {
@@ -114,6 +120,10 @@ export component VideoInspector inherits Rectangle {
     callback cursor-edit(string, float);
     callback camera-edit(string, float);
     callback generate-captions();
+    callback cancel-captions();
+    in property <[VideoCaptionRow]> captions;
+    // A caption line's text was changed (index, new text).
+    callback caption-text(int, string);
 
     width: 280px;
     background: Theme.sidebar-bg;
@@ -237,7 +247,7 @@ export component VideoInspector inherits Rectangle {
                         maximum: 1;
                         step: 0.05;
                         value: root.zoom.blur;
-                        value-text: round(root.zoom.blur * 100) + " %";
+                        value-text: round(root.zoom.blur * 100) + "%";
                         changed(v) => { root.zoom-edit("blur", v); }
                     }
 
@@ -361,8 +371,12 @@ export component VideoInspector inherits Rectangle {
                         checked: root.camera.mirror;
                         toggled(on) => { root.camera-edit("mirror", on ? 1 : 0); }
                     }
+                }
 
-                    if root.camera.has-keys: ToggleRow {
+                if root.tab == 3 && root.camera.has-keys: InspectorSection {
+                    title: "Keyboard";
+
+                    ToggleRow {
                         label: "Show keyboard shortcuts";
                         checked: root.camera.keystrokes;
                         toggled(on) => { root.camera-edit("keystrokes", on ? 1 : 0); }
@@ -376,8 +390,16 @@ export component VideoInspector inherits Rectangle {
                         text: root.camera.captions-note;
                     }
 
-                    if root.camera.captions-busy != "": Hint {
-                        text: root.camera.captions-busy;
+                    if root.camera.captions-busy != "": HorizontalLayout {
+                        spacing: 8px;
+                        Hint {
+                            horizontal-stretch: 1;
+                            text: root.camera.captions-busy;
+                        }
+                        PillButton {
+                            text: "Cancel";
+                            clicked => { root.cancel-captions(); }
+                        }
                     }
 
                     if root.camera.captions-model && root.camera.captions-busy == "": HorizontalLayout {
@@ -401,6 +423,23 @@ export component VideoInspector inherits Rectangle {
                         value: root.camera.captions-size * 100;
                         value-text: round(root.camera.captions-size * 100) + "%";
                         changed(v) => { root.camera-edit("caption-size", v / 100); }
+                    }
+
+                    if root.camera.captions-count > 0: Hint {
+                        text: "Fix a word by editing its line; Return saves it.";
+                    }
+
+                    for row[i] in root.captions: VerticalLayout {
+                        spacing: 2px;
+                        Text {
+                            text: row.time;
+                            font-size: Theme.font-small;
+                            color: Theme.text-tertiary;
+                        }
+                        LineEdit {
+                            text: row.text;
+                            accepted(t) => { root.caption-text(i, t); }
+                        }
                     }
                 }
             }

@@ -7,7 +7,9 @@
 
 use super::{Editor, State};
 use crate::backdrop_ui;
-use crate::{BackdropTile, VideoCameraModel, VideoCursorModel, VideoZoomModel, VideoZoomRow};
+use crate::{
+    BackdropTile, VideoCameraModel, VideoCaptionRow, VideoCursorModel, VideoZoomModel, VideoZoomRow,
+};
 use image::RgbaImage;
 use slint::{ModelRc, SharedString};
 use snaptern_core::cursor::{CursorTrack, cursor_track_path};
@@ -142,14 +144,37 @@ pub fn remove_zoom(zooms: &mut Vec<ZoomSegment>, id: u64) -> bool {
 pub fn merge_generated(zooms: &mut Vec<ZoomSegment>, generated: &[ZoomSegment]) -> usize {
     let mut added = 0;
     for g in generated {
-        if g.end - g.start < MIN_ZOOM_SECONDS
-            || zooms.iter().any(|z| g.start < z.end && z.start < g.end)
-        {
-            continue;
+        // The parts of `g` that no zoom covers yet (a long generated range is clipped
+        // around existing zooms instead of being dropped as a whole).
+        let mut free = vec![(g.start, g.end)];
+        for z in zooms.iter() {
+            free = free
+                .into_iter()
+                .flat_map(|(a, b)| {
+                    if z.end <= a || z.start >= b {
+                        vec![(a, b)]
+                    } else {
+                        [(a, z.start.min(b)), (z.end.max(a), b)]
+                            .into_iter()
+                            .filter(|(x, y)| y > x)
+                            .collect()
+                    }
+                })
+                .collect();
         }
-        let id = next_zoom_id(zooms);
-        zooms.push(ZoomSegment { id, ..*g });
-        added += 1;
+        for (start, end) in free {
+            if end - start < MIN_ZOOM_SECONDS {
+                continue;
+            }
+            let id = next_zoom_id(zooms);
+            zooms.push(ZoomSegment {
+                id,
+                start,
+                end,
+                ..*g
+            });
+            added += 1;
+        }
     }
     zooms.sort_by(|a, b| a.start.total_cmp(&b.start));
     added
@@ -448,6 +473,9 @@ pub fn cursor_model(project: &VideoProject, track: Option<&CursorTrack>) -> Vide
         None => "This video has no cursor track, so the pointer stays as recorded.",
         Some(t) if t.cursor_in_video => {
             "The pointer is part of the recorded picture. Record with an editable cursor to restyle or hide it."
+        }
+        Some(_) if c.mode == CursorMode::Recorded => {
+            "This recording has no pointer in its picture, so Recorded shows none. Choose Styled to draw it."
         }
         Some(_) => "",
     };
@@ -1064,6 +1092,11 @@ pub struct Styling {
     selected_zoom: Option<u64>,
     /// Progress text while captions are generated.
     captions_busy: Option<String>,
+    /// Set to stop the caption generation that is running.
+    captions_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Caption count last pushed to the list (the list is rebuilt only when it changes,
+    /// so typing in a line isn't interrupted).
+    captions_shown: Option<Vec<snaptern_core::video::Caption>>,
     coalesce: Coalesce,
     styler: Styler,
     view: Option<ViewMap>,
@@ -1236,6 +1269,24 @@ impl Editor {
             .is_some_and(|id| !st.project.zooms.iter().any(|z| z.id == id))
         {
             sty.selected_zoom = None;
+        }
+        if sty.captions_shown.as_ref() != Some(&st.project.captions) {
+            let rows: Vec<VideoCaptionRow> = st
+                .project
+                .captions
+                .iter()
+                .map(|c| VideoCaptionRow {
+                    time: format!(
+                        "{} – {}",
+                        super::model::format_time(c.start),
+                        super::model::format_time(c.end)
+                    )
+                    .into(),
+                    text: c.text.clone().into(),
+                })
+                .collect();
+            self.window.set_captions(ModelRc::from(rows.as_slice()));
+            sty.captions_shown = Some(st.project.captions.clone());
         }
         let w = &self.window;
         let track = sty.track.as_ref();
@@ -1531,7 +1582,12 @@ impl Editor {
             let st = self.state.borrow();
             (st.project.source.clone(), st.project.duration)
         };
-        self.style.borrow_mut().captions_busy = Some("Reading the sound…".into());
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let mut sty = self.style.borrow_mut();
+            sty.captions_busy = Some("Reading the sound…".into());
+            sty.captions_cancel = Some(Arc::clone(&cancel));
+        }
         self.sync_style();
         let id = self.id;
         std::thread::spawn(move || {
@@ -1553,10 +1609,12 @@ impl Editor {
                     |done| {
                         let text = format!("Listening… {}%", (done * 100.0).round());
                         super::post(id, move |e| {
-                            e.style.borrow_mut().captions_busy = Some(text);
-                            e.sync_style();
+                            if e.style.borrow().captions_busy.is_some() {
+                                e.style.borrow_mut().captions_busy = Some(text);
+                                e.sync_style();
+                            }
                         });
-                        true
+                        !cancel.load(std::sync::atomic::Ordering::Relaxed)
                     },
                 )
                 .map_err(|e| e.to_string())?;
@@ -1569,8 +1627,18 @@ impl Editor {
                     .flat_map(|s| snaptern_core::video::split_caption(s.start, s.end, &s.text, 42))
                     .collect())
             })();
+            let cancelled = cancel.load(std::sync::atomic::Ordering::Relaxed);
             super::post(id, move |e| {
-                e.style.borrow_mut().captions_busy = None;
+                {
+                    let mut sty = e.style.borrow_mut();
+                    sty.captions_busy = None;
+                    sty.captions_cancel = None;
+                }
+                if cancelled {
+                    e.toast("Captions cancelled");
+                    e.sync_style();
+                    return;
+                }
                 match result {
                     Ok(captions) if captions.is_empty() => e.toast("No speech was found"),
                     Ok(captions) => {
@@ -1588,6 +1656,57 @@ impl Editor {
                 e.sync_style();
             });
         });
+    }
+
+    /// A click on a zoom in the lane: select it, show its settings and, when the playhead
+    /// is outside it, move into it so the preview shows the zoom.
+    fn zoom_clicked(&self, id: u64) {
+        self.select_zoom(Some(id));
+        self.window.set_inspector_open(true);
+        self.window.set_inspector_tab(1);
+        let (zoom, position) = {
+            let st = self.state.borrow();
+            (
+                st.project.zooms.iter().find(|z| z.id == id).copied(),
+                st.position,
+            )
+        };
+        if let Some(z) = zoom
+            && !(z.start..z.end).contains(&position)
+        {
+            // A little after the start, once the zoom has moved in.
+            self.seek((z.start + 0.8).min((z.start + z.end) / 2.0));
+        }
+        self.sync_style();
+    }
+
+    fn cancel_captions(&self) {
+        if let Some(cancel) = self.style.borrow().captions_cancel.as_ref() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.style.borrow_mut().captions_busy = Some("Stopping…".into());
+        self.sync_style();
+    }
+
+    /// A caption line edited in the Overlays tab (an empty line removes it).
+    fn caption_text(&self, index: usize, text: &str) {
+        let text = text.trim().to_string();
+        self.style_edit("caption-text", |st| {
+            match st.project.captions.get_mut(index) {
+                Some(c) if c.text == text => false,
+                Some(_) if text.is_empty() => {
+                    st.project.captions.remove(index);
+                    true
+                }
+                Some(c) => {
+                    c.text = text;
+                    true
+                }
+                None => false,
+            }
+        });
+        self.sync_style();
+        self.render_preview();
     }
 
     fn select_zoom(&self, id: Option<u64>) {
@@ -1618,9 +1737,17 @@ impl Editor {
     fn zoom_add(&self, time: f64) {
         self.pause();
         let mut added = None;
+        // Without a cursor track "follow the cursor" has nothing to follow: aim at the centre.
+        let follow = self.style.borrow().track.is_some();
         self.style_edit("add-zoom", |st| {
             let duration = st.project.duration;
             added = add_zoom(&mut st.project.zooms, time, duration);
+            if !follow
+                && let Some(id) = added
+                && let Some(z) = st.project.zooms.iter_mut().find(|z| z.id == id)
+            {
+                z.target = ZoomTarget::Point { x: 0.5, y: 0.5 };
+            }
             added.is_some()
         });
         match added {
@@ -1788,8 +1915,11 @@ pub(super) fn connect(editor: &Rc<Editor>) {
     on!(on_cursor_edit, |e, key, value| e.cursor_edit(&key, value));
     on!(on_camera_edit, |e, key, value| e.camera_edit(&key, value));
     on!(on_generate_captions, |e| e.generate_captions());
+    on!(on_cancel_captions, |e| e.cancel_captions());
+    on!(on_caption_text, |e, index, text| e
+        .caption_text(index.max(0) as usize, &text));
     on!(on_zoom_add, |e, time| e.zoom_add(f64::from(time)));
-    on!(on_zoom_selected, |e, id| e.select_zoom(Some(id as u64)));
+    on!(on_zoom_selected, |e, id| e.zoom_clicked(id as u64));
     on!(on_zoom_open, |e, id| e.open_zoom_settings(id as u64));
     on!(on_speed_add, |e, time| e.speed_add(f64::from(time)));
     on!(on_speed_selected, |e, id| e
@@ -1986,12 +2116,22 @@ mod tests {
     }
 
     #[test]
-    fn generated_zooms_skip_overlaps_and_get_fresh_ids() {
+    fn generated_zooms_fill_around_existing_ones_with_fresh_ids() {
         let mut zooms = vec![seg(1, 2.0, 4.0)];
         let generated = [seg(1, 3.0, 5.0), seg(2, 6.0, 8.0), seg(3, 9.0, 9.1)];
-        assert_eq!(merge_generated(&mut zooms, &generated), 1);
-        assert_eq!(zooms.len(), 2);
-        assert_eq!((zooms[1].id, zooms[1].start), (2, 6.0));
+        // 4–5 s (the uncovered part of 3–5 s) and 6–8 s; 9–9.1 s is too short.
+        assert_eq!(merge_generated(&mut zooms, &generated), 2);
+        let spans: Vec<(f64, f64)> = zooms.iter().map(|z| (z.start, z.end)).collect();
+        assert_eq!(spans, [(2.0, 4.0), (4.0, 5.0), (6.0, 8.0)]);
+        assert!(no_overlap(&zooms));
+        let mut ids: Vec<u64> = zooms.iter().map(|z| z.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 3, "fresh ids");
+        // One long generated range around a shortened zoom: the clicks after it get one.
+        let mut zooms = vec![seg(1, 1.3, 6.3)];
+        assert_eq!(merge_generated(&mut zooms, &[seg(1, 1.3, 9.3)]), 1);
+        assert_eq!((zooms[1].start, zooms[1].end), (6.3, 9.3));
         assert!(remove_zoom(&mut zooms, 1));
         assert!(!remove_zoom(&mut zooms, 1));
     }

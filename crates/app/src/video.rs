@@ -186,6 +186,8 @@ struct Editor {
     zoom_rows: Rc<VecModel<VideoZoomRow>>,
     speed_rows: Rc<VecModel<VideoZoomRow>>,
     selected_speed: Cell<Option<usize>>,
+    /// The click effect the toolbar's Show Clicks button turns back on.
+    last_click_effect: Cell<ClickEffect>,
     decoder: Option<Decoder>,
     /// Opened on the first play with sound.
     audio: RefCell<Option<audio::Output>>,
@@ -367,6 +369,7 @@ impl Editor {
             zoom_rows,
             speed_rows,
             selected_speed: Cell::new(None),
+            last_click_effect: Cell::new(ClickEffect::Ripple),
             decoder,
             audio: RefCell::new(None),
             reverse_timer: slint::Timer::default(),
@@ -1137,14 +1140,19 @@ impl Editor {
                 return;
             }
             let before = st.project.clone();
+            // Off, or back to the effect chosen in the Cursor tab before.
             st.project.cursor.click_effect = match st.project.cursor.click_effect {
-                ClickEffect::None => ClickEffect::Ripple,
-                _ => ClickEffect::None,
+                ClickEffect::None => self.last_click_effect.get(),
+                effect => {
+                    self.last_click_effect.set(effect);
+                    ClickEffect::None
+                }
             };
             Self::push_undo(&mut st, before);
         }
         self.sync_timeline();
         self.sync_history();
+        self.sync_style();
         self.render_preview();
     }
 
@@ -1273,6 +1281,11 @@ impl Editor {
                 st.drag = hit;
             }
             Tool::Text => {
+                // Clicking elsewhere commits what was typed (like the image editor).
+                if self.window.get_text_edit_visible() {
+                    let typed = self.window.get_text_edit_current();
+                    self.commit_text(&typed);
+                }
                 let (w, h) = {
                     let mut st = self.state.borrow_mut();
                     st.text_at = Some(p);
@@ -1281,6 +1294,8 @@ impl Editor {
                     (st.project.width as f32, st.project.height as f32)
                 };
                 self.window.set_text_edit_text("".into());
+                self.window
+                    .set_text_edit_serial(self.window.get_text_edit_serial() + 1);
                 let (x, y) = self.source_to_view(p.x / w, p.y / h);
                 self.window.set_text_edit_x(x);
                 self.window.set_text_edit_y(y);
@@ -1431,6 +1446,8 @@ impl Editor {
             st.drag = None;
         }
         self.window.set_text_edit_text(text.into());
+        self.window
+            .set_text_edit_serial(self.window.get_text_edit_serial() + 1);
         self.window.set_text_edit_x(origin.x / w);
         self.window.set_text_edit_y(origin.y / h);
         self.window.set_text_edit_visible(true);
@@ -1696,11 +1713,17 @@ impl Editor {
     /// Output heights and frame rates worth offering: never larger than the source.
     fn export_choices(&self) -> (Vec<Option<u32>>, Vec<Option<u32>>) {
         let st = self.state.borrow();
+        // A styled export is as tall as its canvas (backdrop, aspect), not the recording.
+        let tallest = if st.project.is_styled() {
+            style::canvas_size(&st.project, None).1
+        } else {
+            st.project.height
+        };
         let heights = std::iter::once(None)
             .chain(
                 [2160, 1080, 720]
                     .into_iter()
-                    .filter(|h| *h < st.project.height)
+                    .filter(|h| *h < tallest)
                     .map(Some),
             )
             .collect();

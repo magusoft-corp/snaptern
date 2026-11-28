@@ -62,7 +62,7 @@ Drag the yellow handles to trim it.
 Mark a range with **I** and **O**, then press **X** to cut it out.
 Add arrows, boxes, text or blur and drag their timeline bars to set when they show.
 The inspector adds a **Backdrop**, **Zoom** (on the zoom lane, or **Add zooms from clicks**) and a smooth **Cursor** with click effects.
-**Export** saves MP4, WebM or GIF at the original size, 4K, 1080p or 720p.
+**Export** saves MP4, WebM or GIF at the original size or smaller (4K, 1080p, 720p).
 Plain trims save instantly without quality loss.
 
 ## Settings

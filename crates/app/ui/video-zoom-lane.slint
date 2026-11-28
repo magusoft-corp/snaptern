@@ -23,6 +23,8 @@ component ZoomBar inherits Rectangle {
     callback time-changed(start: float, end: float, mode: int, final: bool);
     callback selected();
     callback open();
+    // Pointer over the bar (for the window's shared tooltip).
+    callback hovered(bool, length, length, length, length);
 
     property <int> mode;
     property <float> start0;
@@ -73,6 +75,9 @@ component ZoomBar inherits Rectangle {
 
     touch := TouchArea {
         mouse-cursor: self.mouse-x < 7px || self.mouse-x > self.width - 7px ? ew-resize : move;
+        changed has-hover => {
+            root.hovered(self.has-hover, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+        }
         pointer-event(event) => {
             if (event.button == PointerEventButton.left) {
                 if (event.kind == PointerEventKind.down) {
@@ -187,6 +192,9 @@ export component ZoomLane inherits Rectangle {
         time-changed(start, end, mode, final) => { root.time-changed(row.id, start, end, mode, final); }
         selected => { root.selected(row.id); }
         open => { root.open(row.id); }
+        hovered(on, x, y, w, h) => {
+            root.tip-hover(root.kind == "Speed" ? "speed-section" : "zoom-section", on, x, y, w, h);
+        }
     }
 
     // Playhead, continuing the one in the timeline above.

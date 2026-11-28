@@ -112,7 +112,7 @@ pub fn content(key: &str) -> Option<TipContent> {
         "rate" => (
             "Playback Speed",
             "",
-            "Click to cycle through 1×, 1.5×, 2× and 0.5×. Only the preview: export keeps the original speed.",
+            "Click to cycle through 1×, 1.5×, 2× and 0.5× for watching here. To speed up part of the video in the export, click the speed lane under the zooms.",
         ),
         "clicks" => (
             "Show Clicks",
@@ -127,7 +127,17 @@ pub fn content(key: &str) -> Option<TipContent> {
         "inspector" => (
             "Style",
             "",
-            "Show or hide the backdrop, zoom and cursor settings.",
+            "Show or hide the backdrop, zoom, cursor and overlay settings.",
+        ),
+        "speed-section" => (
+            "Speed Section",
+            "",
+            "Plays this part faster or slower, in the export too. Double-click to change the speed, drag the ends to resize, Delete removes it.",
+        ),
+        "zoom-section" => (
+            "Zoom",
+            "",
+            "Double-click or press Return for its settings. Drag to move, drag the ends to resize, Delete removes it.",
         ),
         "auto-zoom" => (
             "Add Zooms from Clicks",
@@ -180,6 +190,8 @@ mod tests {
             "shortcuts",
             "inspector",
             "auto-zoom",
+            "speed-section",
+            "zoom-section",
             "restore",
         ] {
             assert!(content(key).is_some(), "{key}");

@@ -2,7 +2,7 @@ import { Theme, ToolButton, PillButton, Segmented, ColorSwatch, VSeparator, Shee
 import { VideoMarkup, VideoCut, VideoTick, Timeline } from "video-timeline.slint";
 import { EdTip, TipCard } from "editor-widgets.slint";
 // Styling (video/style.rs): inspector, zoom lane, fixed zoom focus.
-import { VideoInspector, VideoZoomModel, VideoCursorModel, VideoCameraModel, ZoomFocus } from "video-inspector.slint";
+import { VideoInspector, VideoZoomModel, VideoCursorModel, VideoCameraModel, VideoCaptionRow, ZoomFocus } from "video-inspector.slint";
 import { ZoomLane, VideoZoomRow } from "video-zoom-lane.slint";
 import { BackdropModel, BackdropTile } from "backdrop-panel.slint";
 
@@ -86,6 +86,10 @@ export component VideoWindow inherits Window {
     in property <float> text-edit-y;
     // Text the field opens with (an existing markup being edited).
     in property <string> text-edit-text;
+    // Bumped by Rust to (re)start an edit with `text-edit-text` in the open box.
+    in property <int> text-edit-serial;
+    // What is typed in the box right now (to commit it when the user clicks elsewhere).
+    out property <string> text-edit-current;
 
     // Timeline
     in property <float> duration;
@@ -172,6 +176,9 @@ export component VideoWindow inherits Window {
     callback cursor-edit(key: string, value: float);
     callback camera-edit(key: string, value: float);
     callback generate-captions();
+    callback cancel-captions();
+    in property <[VideoCaptionRow]> captions;
+    callback caption-text(int, string);
     callback zoom-add(time: float);
     callback zoom-selected(id: int);
     callback zoom-open(id: int);
@@ -542,10 +549,21 @@ export component VideoWindow inherits Window {
                             color: Theme.text;
                             accessible-role: text-input;
                             accessible-label: "Text";
+                            property <int> serial: root.text-edit-serial;
                             init => {
                                 self.text = root.text-edit-text;
+                                root.text-edit-current = self.text;
                                 self.select-all();
                                 self.focus();
+                            }
+                            changed serial => {
+                                self.text = root.text-edit-text;
+                                root.text-edit-current = self.text;
+                                self.select-all();
+                                self.focus();
+                            }
+                            edited => {
+                                root.text-edit-current = self.text;
                             }
                             accepted => {
                                 root.text-committed(self.text);
@@ -646,6 +664,9 @@ export component VideoWindow inherits Window {
                 cursor-edit(key, value) => { root.cursor-edit(key, value); }
                 camera-edit(key, value) => { root.camera-edit(key, value); }
                 generate-captions => { root.generate-captions(); }
+                cancel-captions => { root.cancel-captions(); }
+                captions: root.captions;
+                caption-text(i, t) => { root.caption-text(i, t); }
             }
             }
 
@@ -922,6 +943,7 @@ export component VideoWindow inherits Window {
                 selected(id) => { root.speed-selected(id); }
                 open(id) => { root.speed-cycle(id); }
                 time-changed(id, start, end, mode, final) => { root.speed-time(id, start, end, mode, final); }
+                tip-hover(key, on, x, y, w, h) => { root.tip-hover(key, on, x, y, w, h); }
             }
         }
     }
@@ -985,10 +1007,10 @@ export component VideoWindow inherits Window {
                     }
                 }
 
-                if root.export-styled: SheetRow {
+                SheetRow {
                     label: "Canvas";
                     Segmented {
-                        width: 330px;
+                        width: 300px;
                         items: ["Auto", "16:9", "9:16", "1:1", "4:3", "4:5"];
                         current: root.export-canvas;
                         changed(i) => { root.export-canvas-changed(i); }
