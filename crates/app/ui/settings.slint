@@ -389,7 +389,10 @@ component FolderRow inherits Rectangle {
 }
 
 export component SettingsWindow inherits Window {
-    title: "Snaptern Settings";
+    // Named after the section, like macOS System Settings; elsewhere the app name stays
+    // in the title for the taskbar.
+    in property <bool> macos;
+    title: macos ? sections[root.section].title : sections[root.section].title + " — Snaptern Settings";
     icon: @image-url("../../../assets/icons/snaptern-64.png");
     background: Theme.window-bg;
     default-font-family: Theme.font-family;
@@ -418,6 +421,8 @@ export component SettingsWindow inherits Window {
     // Capture
     in-out property <int> delay-index;
     in-out property <bool> show-cursor;
+    // Wayland doesn't tell apps where the pointer is.
+    in property <bool> cursor-supported: true;
     in-out property <bool> window-shadow;
     in-out property <bool> remember-area;
     in-out property <int> pixel-mode;
@@ -474,6 +479,7 @@ export component SettingsWindow inherits Window {
     callback open-models-dir();
     callback open-link(id: string);
     callback close-requested();
+    callback quit();
 
     property <[{title: string, icon: image, tint: color}]> sections: [
         { title: "General", icon: @image-url("icons/settings.svg"), tint: Theme.gray },
@@ -490,6 +496,10 @@ export component SettingsWindow inherits Window {
         key-pressed(event) => {
             if ((event.modifiers.control || event.modifiers.meta) && event.text == "w") {
                 root.close-requested();
+                return accept;
+            }
+            if ((event.modifiers.control || event.modifiers.meta) && event.text == "q" && root.recording-index < 0) {
+                root.quit();
                 return accept;
             }
             reject
@@ -511,6 +521,20 @@ export component SettingsWindow inherits Window {
                         tint: item.tint;
                         selected: root.section == i;
                         clicked => { root.section = i; }
+                    }
+                }
+
+                // Snaptern keeps running without windows; this is a way out that doesn't
+                // depend on a tray icon.
+                HorizontalLayout {
+                    y: parent.height - self.height - 12px;
+                    height: 28px;
+                    padding-left: 10px;
+                    alignment: start;
+                    PillButton {
+                        icon: @image-url("icons/power.svg");
+                        text: "Quit Snaptern";
+                        clicked => { root.quit(); }
                     }
                 }
 
@@ -571,18 +595,32 @@ export component SettingsWindow inherits Window {
 
                         RowSeparator { }
 
-                        SwitchRow {
+                        // Copy Only and Save Only always copy / save: their switch shows that.
+                        if root.after-capture != 3: SwitchRow {
                             label: "Copy to clipboard automatically";
                             checked <=> root.auto-copy;
                             toggled(on) => { root.set-bool("auto-copy", on); }
                         }
+                        if root.after-capture == 3: SwitchRow {
+                            label: "Copy to clipboard automatically";
+                            detail: "Copy Only always copies.";
+                            checked: true;
+                            enabled: false;
+                        }
 
                         RowSeparator { }
 
-                        SwitchRow {
+                        if root.after-capture != 4: SwitchRow {
                             label: "Save automatically";
+                            detail: root.after-capture == 0 ? "Unsaved captures stay in Recent for a day." : "";
                             checked <=> root.auto-save;
                             toggled(on) => { root.set-bool("auto-save", on); }
+                        }
+                        if root.after-capture == 4: SwitchRow {
+                            label: "Save automatically";
+                            detail: "Save Only always saves.";
+                            checked: true;
+                            enabled: false;
                         }
                     }
 
@@ -709,6 +747,8 @@ export component SettingsWindow inherits Window {
 
                         SwitchRow {
                             label: "Include the mouse pointer";
+                            detail: root.cursor-supported ? "In area and full-screen screenshots." : "Not available on Wayland.";
+                            enabled: root.cursor-supported;
                             checked <=> root.show-cursor;
                             toggled(on) => { root.set-bool("show-cursor", on); }
                         }
@@ -726,7 +766,7 @@ export component SettingsWindow inherits Window {
 
                         SwitchRow {
                             label: "Remember the last area";
-                            detail: "Start the next area capture with the previous selection.";
+                            detail: "Area captures start with the previous selection; press Return to copy it.";
                             checked <=> root.remember-area;
                             toggled(on) => { root.set-bool("remember-area", on); }
                         }
@@ -886,6 +926,8 @@ export component SettingsWindow inherits Window {
                                         alignment: center;
                                         CheckBox {
                                             checked: language.enabled;
+                                            // A missing model can be switched off, not on.
+                                            enabled: language.installed || language.enabled;
                                             toggled => { root.toggle-language(language.id, self.checked); }
                                             accessible-label: language.title;
                                         }
@@ -902,7 +944,7 @@ export component SettingsWindow inherits Window {
                                         }
 
                                         Text {
-                                            text: language.detail;
+                                            text: language.installed ? language.detail : "Put its model in the models folder to use it.";
                                             font-size: Theme.font-small;
                                             color: Theme.text-secondary;
                                             overflow: elide;
@@ -1044,12 +1086,6 @@ export component SettingsWindow inherits Window {
                         HorizontalLayout {
                             alignment: center;
                             spacing: 8px;
-                            PillButton {
-                                icon: @image-url("icons/globe.svg");
-                                text: "Website";
-                                clicked => { root.open-link("website"); }
-                            }
-
                             PillButton {
                                 icon: @image-url("icons/github.svg");
                                 text: "GitHub";

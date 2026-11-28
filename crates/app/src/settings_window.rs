@@ -301,6 +301,8 @@ fn populate(app: &Rc<App>, ui: &SettingsUi, live: bool) {
             .unwrap_or(3) as i32,
     );
     w.set_show_cursor(s.show_cursor);
+    w.set_cursor_supported(!snaptern_capture::is_wayland());
+    w.set_macos(cfg!(target_os = "macos"));
     w.set_window_shadow(s.window_shadow);
     w.set_remember_area(s.remember_last_area);
     w.set_pixel_mode(i32::from(s.use_physical_pixels));
@@ -598,15 +600,11 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
         move |id, enabled| {
             let Some(ui) = weak.upgrade() else { return };
             {
+                let rows = language_rows(&app.settings.borrow().ocr_languages);
+                let installed = |l: &str| rows.iter().any(|r| r.id == l && r.installed);
                 let mut s = app.settings.borrow_mut();
-                s.ocr_languages.retain(|l| l != id.as_str());
-                if enabled {
-                    s.ocr_languages.push(id.to_string());
-                }
-                if s.ocr_languages.is_empty() {
-                    // At least one language stays on.
-                    s.ocr_languages.push(id.to_string());
-                }
+                s.ocr_languages =
+                    toggled_languages(&s.ocr_languages, id.as_str(), enabled, installed);
             }
             app.save_settings();
             ui.languages
@@ -622,9 +620,15 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
 
     w.on_open_link(|id| match id.as_str() {
         "licenses" => open_license_texts(),
-        // The project site lives in the repository until there is a separate website.
-        "website" => open_url(&format!("{REPOSITORY_URL}#readme")),
         _ => open_url(REPOSITORY_URL),
+    });
+
+    w.on_quit({
+        let app = app.clone();
+        move || {
+            close(&app);
+            app.quit();
+        }
     });
 
     w.on_close_requested({
@@ -941,6 +945,26 @@ fn model_installed(file: &str) -> bool {
         .any(|dir| dir.join(file).is_file())
 }
 
+/// Languages enabled after switching `id` on or off. At least one language stays on, and
+/// at least one installed language stays on when any is installed, so OCR keeps working.
+fn toggled_languages(
+    current: &[String],
+    id: &str,
+    on: bool,
+    installed: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut next: Vec<String> = current.iter().filter(|l| *l != id).cloned().collect();
+    if on {
+        next.push(id.to_string());
+    }
+    let works = |list: &[String]| list.iter().any(|l| installed(l));
+    let any_installed = works(current) || installed(id);
+    if next.is_empty() || (any_installed && !works(&next)) {
+        return current.to_vec();
+    }
+    next
+}
+
 fn language_rows(enabled: &[String]) -> Vec<OcrLanguage> {
     let detector = model_installed("det.onnx");
     OCR_LANGUAGES
@@ -968,7 +992,7 @@ fn background_model_name() -> &'static str {
 }
 
 /// Whether the recorder can capture what the computer plays, or why not.
-fn system_audio_support() -> Result<(), &'static str> {
+pub(crate) fn system_audio_support() -> Result<(), &'static str> {
     if cfg!(target_os = "linux") {
         Ok(())
     } else if cfg!(target_os = "macos") {
@@ -1333,6 +1357,39 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_installed_ocr_language_always_stays_on() {
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let installed = |l: &str| l == "en" || l == "latin";
+        // Uninstalled languages can't be the only ones left on.
+        assert_eq!(
+            toggled_languages(&v(&["en", "ru"]), "en", false, installed),
+            v(&["en", "ru"])
+        );
+        assert_eq!(
+            toggled_languages(&v(&["en", "ru"]), "ru", false, installed),
+            v(&["en"])
+        );
+        assert_eq!(
+            toggled_languages(&v(&["en"]), "latin", true, installed),
+            v(&["en", "latin"])
+        );
+        assert_eq!(
+            toggled_languages(&v(&["en", "latin"]), "en", false, installed),
+            v(&["latin"])
+        );
+        // The last language stays on.
+        assert_eq!(
+            toggled_languages(&v(&["en"]), "en", false, installed),
+            v(&["en"])
+        );
+        // Without any model, any non-empty choice goes.
+        assert_eq!(
+            toggled_languages(&v(&["en"]), "ru", true, |_| false),
+            v(&["en", "ru"])
+        );
+    }
 
     const CTRL_SHIFT: Mods = Mods {
         ctrl: true,

@@ -67,11 +67,15 @@ export component WelcomeWindow inherits Window {
     in property <int> screen-state;
     in property <string> screen-detail;
     in property <bool> needs-restart;
+    // "Open Settings" only helps where the grant happens in System Settings (macOS).
+    in property <bool> can-open-settings;
+    in property <string> login-detail: "Start Snaptern quietly in the menu bar so the shortcuts always work.";
     in-out property <bool> launch-at-login: true;
     in property <[WelcomeShortcut]> shortcuts;
     in property <string> shortcuts-detail;
     callback request-screen();
     callback open-settings();
+    callback relaunch();
     callback done();
 
     VerticalLayout {
@@ -82,20 +86,10 @@ export component WelcomeWindow inherits Window {
         HorizontalLayout {
             spacing: 16px;
             alignment: start;
-            Rectangle {
+            Image {
+                source: @image-url("../../../assets/icons/snaptern-128.png");
                 width: 60px;
                 height: 60px;
-                border-radius: 15px;
-                background: @linear-gradient(160deg, #5e5ce6 0%, #0a84ff 100%);
-                drop-shadow-blur: 10px;
-                drop-shadow-color: #0a84ff55;
-                drop-shadow-offset-y: 3px;
-                Image {
-                    source: @image-url("icons/aperture.svg");
-                    width: 32px;
-                    height: 32px;
-                    colorize: #ffffff;
-                }
             }
             VerticalLayout {
                 alignment: center;
@@ -155,7 +149,7 @@ export component WelcomeWindow inherits Window {
                             text: root.screen-state == 3 ? "Try Again" : "Allow…";
                             clicked => { root.request-screen(); }
                         }
-                        if root.screen-state == 2: PillButton {
+                        if root.screen-state == 2 && root.can-open-settings: PillButton {
                             icon: @image-url("icons/external-link.svg");
                             text: "Open Settings";
                             clicked => { root.open-settings(); }
@@ -205,7 +199,7 @@ export component WelcomeWindow inherits Window {
                     icon: @image-url("icons/power.svg");
                     tint: #30d158;
                     title: "Open at login";
-                    detail: "Start Snaptern quietly in the menu bar so the shortcuts always work.";
+                    detail: root.login-detail;
                     VerticalLayout {
                         alignment: center;
                         Toggle {
@@ -226,6 +220,10 @@ export component WelcomeWindow inherits Window {
                 color: Theme.text-secondary;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
+            }
+            if root.needs-restart: PillButton {
+                text: "Quit & Reopen";
+                clicked => { root.relaunch(); }
             }
             PillButton {
                 primary: true;
