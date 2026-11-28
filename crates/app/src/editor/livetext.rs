@@ -99,17 +99,32 @@ impl LiveText {
             .iter()
             .filter(|l| !l.text.trim().is_empty() && l.bbox.width > 0.0 && l.bbox.height > 0.0)
             .collect();
-        lines.sort_by(|a, b| {
-            let (ca, cb) = (a.bbox.center().y, b.bbox.center().y);
-            let same_row = (ca - cb).abs() < a.bbox.height.min(b.bbox.height) * 0.5;
-            if same_row {
-                a.bbox.x.total_cmp(&b.bbox.x)
-            } else {
-                ca.total_cmp(&cb)
+        // Rows first (a total order: sort by center, then group), then left to right.
+        // A pairwise "same row" comparison isn't transitive and makes `sort_by` panic.
+        lines.sort_by(|a, b| a.bbox.center().y.total_cmp(&b.bbox.center().y));
+        let mut rows: Vec<Vec<&TextLine>> = Vec::new();
+        for line in lines {
+            let joins = rows
+                .last()
+                .and_then(|row| row.first())
+                .is_some_and(|first| {
+                    (line.bbox.center().y - first.bbox.center().y).abs()
+                        < line.bbox.height.min(first.bbox.height) * 0.5
+                });
+            match rows.last_mut() {
+                Some(row) if joins => row.push(line),
+                _ => rows.push(vec![line]),
             }
-        });
+        }
+        for row in &mut rows {
+            row.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+        }
         Self {
-            lines: lines.iter().map(|l| Line::new(&l.text, l.bbox)).collect(),
+            lines: rows
+                .into_iter()
+                .flatten()
+                .map(|l| Line::new(&l.text, l.bbox))
+                .collect(),
             anchor: None,
             focus: None,
         }
@@ -324,6 +339,58 @@ mod tests {
             text: text.into(),
             bbox: Rect::new(x, y, w, 20.0),
             confidence: 0.9,
+        }
+    }
+
+    #[test]
+    fn reading_order_survives_staircase_lines() {
+        // Each line overlaps its neighbour's row but not the one after: a non-transitive
+        // "same row" relation, which used to panic in sort_by (seen on Windows).
+        let mut lines: Vec<TextLine> = (0..40)
+            .map(|i| {
+                tl(
+                    &format!("w{i}"),
+                    ((i * 37) % 500) as f32,
+                    i as f32 * 8.0,
+                    60.0,
+                )
+            })
+            .collect();
+        lines.extend((0..40).map(|i| {
+            tl(
+                &format!("z{i}"),
+                600.0 - i as f32,
+                1000.0 - i as f32 * 9.0,
+                30.0,
+            )
+        }));
+        let live = LiveText::new(&lines);
+        assert_eq!(live.lines.len(), 80);
+        // Rows run top to bottom.
+        let ys: Vec<f32> = live.lines.iter().map(|l| l.bbox.y).collect();
+        assert!(ys.first() < ys.last());
+        let row = LiveText::new(&[tl("right", 300.0, 10.0, 50.0), tl("left", 10.0, 12.0, 50.0)]);
+        assert_eq!(row.lines[0].text, "left");
+    }
+
+    #[test]
+    fn reading_order_never_panics_on_random_layouts() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = |max: f32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % 10_000) as f32 / 10_000.0 * max
+        };
+        for _ in 0..300 {
+            let lines: Vec<TextLine> = (0..60)
+                .map(|i| TextLine {
+                    text: format!("t{i}"),
+                    bbox: Rect::new(rnd(900.0), rnd(700.0), 10.0 + rnd(200.0), 8.0 + rnd(30.0)),
+                    confidence: 0.9,
+                })
+                .collect();
+            assert_eq!(LiveText::new(&lines).lines.len(), 60);
         }
     }
 
