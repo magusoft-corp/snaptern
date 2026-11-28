@@ -76,3 +76,5 @@ pub fn preview_png(path: &Path, max: u32) -> anyhow::Result<Vec<u8>> {
     thumb.write_to(&mut out, image::ImageFormat::Png)?;
     Ok(out.into_inner())
 }
+
+pub mod mcp;
