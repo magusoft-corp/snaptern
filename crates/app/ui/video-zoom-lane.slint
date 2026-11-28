@@ -1,0 +1,197 @@
+// Zoom lane under the video timeline: click to add a zoom, drag a zoom's body to move it and
+// its ends to resize it, double-click (or Return) for its settings, Delete to remove it.
+// Uses the same 30px side padding as the Timeline so times line up. Rust: video/style.rs.
+import { Theme, ToolButton } from "theme.slint";
+
+export struct VideoZoomRow {
+    id: int,
+    start: float,
+    end: float,
+    label: string,
+    selected: bool,
+    disabled: bool,
+}
+
+component ZoomBar inherits Rectangle {
+    in property <VideoZoomRow> zoom;
+    in property <length> track-width;
+    in property <float> duration;
+    // mode: 1 move, 2 start edge, 3 end edge
+    callback time-changed(start: float, end: float, mode: int, final: bool);
+    callback selected();
+    callback open();
+
+    property <int> mode;
+    property <float> start0;
+    property <float> end0;
+    property <length> press-x;
+    property <float> delta: (touch.absolute-position.x + touch.mouse-x - press-x) / track-width * duration;
+
+    border-radius: 5px;
+    background: Theme.purple.with-alpha(zoom.disabled ? 0.3 : zoom.selected ? 1.0 : 0.72);
+    border-width: zoom.selected ? 1.5px : 0px;
+    border-color: Theme.dark ? #ffffff : #000000b3;
+    accessible-role: button;
+    accessible-label: "Zoom " + zoom.label;
+
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        spacing: 4px;
+        Image {
+            width: 11px;
+            height: 11px;
+            y: (parent.height - self.height) / 2;
+            visible: root.width > 30px;
+            colorize: #ffffff;
+            source: @image-url("icons/zoom-in.svg");
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: zoom.label;
+            font-size: Theme.font-small;
+            font-weight: 600;
+            color: #ffffff;
+            vertical-alignment: center;
+            overflow: elide;
+            visible: root.width > 52px;
+        }
+    }
+
+    for side in [0, 1]: Rectangle {
+        x: side == 0 ? 2.5px : parent.width - self.width - 2.5px;
+        width: 2px;
+        height: parent.height - 8px;
+        border-radius: 1px;
+        background: #ffffff8c;
+        visible: zoom.selected && root.width > 22px;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: self.mouse-x < 7px || self.mouse-x > self.width - 7px ? ew-resize : move;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left) {
+                if (event.kind == PointerEventKind.down) {
+                    root.start0 = zoom.start;
+                    root.end0 = zoom.end;
+                    root.press-x = self.absolute-position.x + self.mouse-x;
+                    root.mode = self.mouse-x < 7px ? 2 : self.mouse-x > self.width - 7px ? 3 : 1;
+                    root.selected();
+                } else if (event.kind == PointerEventKind.up) {
+                    if (root.mode != 0) {
+                        root.time-changed(zoom.start, zoom.end, root.mode, true);
+                    }
+                    root.mode = 0;
+                }
+            }
+        }
+        moved => {
+            if (root.mode == 1) {
+                root.time-changed(start0 + delta, end0 + delta, 1, false);
+            } else if (root.mode == 2) {
+                root.time-changed(start0 + delta, end0, 2, false);
+            } else if (root.mode == 3) {
+                root.time-changed(start0, end0 + delta, 3, false);
+            }
+        }
+        double-clicked => { root.open(); }
+    }
+}
+
+export component ZoomLane inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <float> duration;
+    in property <float> position;
+    in property <[VideoZoomRow]> zooms;
+    in property <bool> can-auto;
+
+    callback add(time: float);
+    callback selected(id: int);
+    callback open(id: int);
+    callback time-changed(id: int, start: float, end: float, mode: int, final: bool);
+    callback auto-zoom();
+
+    property <length> pad: 30px;
+    property <length> track-x: pad;
+    property <length> track-w: max(1px, self.width - 2 * pad);
+    property <length> lane-y: 4px;
+    property <length> lane-h: 22px;
+    property <bool> live: enabled && duration > 0;
+
+    pure function tx(time: float) -> length {
+        track-x + (duration > 0 ? clamp(time / duration, 0, 1) : 0) * track-w
+    }
+
+    height: lane-y + lane-h + 10px;
+    background: Theme.toolbar-bg;
+
+    Image {
+        x: (root.pad - self.width) / 2;
+        y: root.lane-y + (root.lane-h - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        source: @image-url("icons/zoom-in.svg");
+        colorize: Theme.purple;
+        accessible-role: text;
+        accessible-label: "Zoom lane";
+    }
+
+    Rectangle {
+        x: root.track-x;
+        y: root.lane-y;
+        width: root.track-w;
+        height: root.lane-h;
+        border-radius: 5px;
+        background: Theme.dark ? #ffffff0a : #0000000a;
+        border-width: 1px;
+        border-color: add-area.has-hover && root.live ? Theme.purple.with-alpha(0.5) : transparent;
+
+        add-area := TouchArea {
+            enabled: root.live;
+            mouse-cursor: copy;
+            clicked => { root.add(clamp(self.mouse-x / root.track-w, 0, 1) * root.duration); }
+        }
+
+        if root.zooms.length == 0 && root.live: Text {
+            x: 8px;
+            text: "Click here to zoom in at that moment";
+            font-size: Theme.font-small;
+            color: Theme.text-tertiary;
+            vertical-alignment: center;
+        }
+    }
+
+    for row in root.zooms: ZoomBar {
+        x: root.tx(row.start);
+        y: root.lane-y;
+        width: max(8px, root.tx(row.end) - self.x);
+        height: root.lane-h;
+        zoom: row;
+        track-width: root.track-w;
+        duration: root.duration;
+        time-changed(start, end, mode, final) => { root.time-changed(row.id, start, end, mode, final); }
+        selected => { root.selected(row.id); }
+        open => { root.open(row.id); }
+    }
+
+    // Playhead, continuing the one in the timeline above.
+    if root.live: Rectangle {
+        x: root.tx(root.position) - 1px;
+        y: 0;
+        width: 2px;
+        height: root.lane-y + root.lane-h + 2px;
+        background: Theme.red;
+    }
+
+    ToolButton {
+        x: root.width - root.pad + (root.pad - self.width) / 2;
+        y: root.lane-y + (root.lane-h - self.height) / 2;
+        size: 24px;
+        icon-size: 14px;
+        icon: @image-url("icons/wand-sparkles.svg");
+        tooltip: "Add zooms from clicks";
+        enabled: root.live && root.can-auto;
+        clicked => { root.auto-zoom(); }
+    }
+}

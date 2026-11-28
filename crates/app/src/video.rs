@@ -4,6 +4,7 @@
 mod decoder;
 mod demo;
 mod model;
+mod style;
 
 pub use demo::shots;
 
@@ -11,7 +12,7 @@ use crate::app::App;
 use crate::settings_window::{
     display_path, existing_ancestor, reveal_in_folder, reveal_label, track_appearance,
 };
-use crate::{VideoCut, VideoHandle, VideoMarkup, VideoTick, VideoWindow};
+use crate::{VideoCut, VideoHandle, VideoMarkup, VideoTick, VideoWindow, VideoZoomRow};
 use decoder::{Decoder, Event, Job};
 use image::RgbaImage;
 use slint::platform::Key;
@@ -114,6 +115,9 @@ struct Editor {
     markups: Rc<VecModel<VideoMarkup>>,
     cuts: Rc<VecModel<VideoCut>>,
     state: RefCell<State>,
+    /// Backdrop, zoom and cursor styling (video/style.rs).
+    style: RefCell<style::Styling>,
+    zoom_rows: Rc<VecModel<VideoZoomRow>>,
     decoder: Option<Decoder>,
     reverse_timer: slint::Timer,
     toast_timer: slint::Timer,
@@ -188,6 +192,8 @@ impl Editor {
         let markups = Rc::new(VecModel::<VideoMarkup>::default());
         let cuts = Rc::new(VecModel::<VideoCut>::default());
         window.set_markups(ModelRc::from(markups.clone()));
+        let zoom_rows = Rc::new(VecModel::<VideoZoomRow>::default());
+        window.set_zooms(ModelRc::from(zoom_rows.clone()));
         window.set_cuts(ModelRc::from(cuts.clone()));
         window.set_file_name(
             path.file_name()
@@ -236,6 +242,8 @@ impl Editor {
                 export: None,
                 exported: None,
             }),
+            style: RefCell::new(style::Styling::new(decode)),
+            zoom_rows,
             decoder,
             reverse_timer: slint::Timer::default(),
             toast_timer: slint::Timer::default(),
@@ -256,10 +264,11 @@ impl Editor {
             let mut st = self.state.borrow_mut();
             let source = st.project.source.clone();
             st.project = VideoProject::new(source.clone(), info.duration, info.width, info.height);
-            st.info = info;
+            st.info = info.clone();
             st.loaded = true;
             source
         };
+        self.style_loaded(&info);
         self.show_project_info();
         self.window.set_loading(false);
         self.sync_all();
@@ -504,6 +513,9 @@ impl Editor {
 
     /// Shows the current frame with the markups visible at the playhead drawn on top.
     fn render_preview(&self) {
+        if self.render_styled_preview() {
+            return;
+        }
         let st = self.state.borrow();
         let Some(frame) = &st.frame else { return };
         let scale = frame.width() as f32 / st.project.width.max(1) as f32;
@@ -533,6 +545,7 @@ impl Editor {
         self.sync_timeline();
         self.sync_markups();
         self.sync_history();
+        self.sync_style();
     }
 
     fn sync_position(&self) {
@@ -617,6 +630,7 @@ impl Editor {
         update_model(&self.markups, rows, |a, b| a.id == b.id);
         drop(st);
         self.sync_selection();
+        self.markup_selection_changed();
     }
 
     /// Selection frame and handles over the player (hidden while the markup isn't on screen).
@@ -634,17 +648,20 @@ impl Editor {
         match selected {
             Some(markup) => {
                 let b = model::selection_bounds(markup);
-                w.set_selection_x(b.x / pw);
-                w.set_selection_y(b.y / ph);
-                w.set_selection_width(b.width / pw);
-                w.set_selection_height(b.height / ph);
+                // Through backdrop, crop and zoom when the preview is styled.
+                let (x, y, width, height) =
+                    self.rect_to_view(b.x / pw, b.y / ph, b.width / pw, b.height / ph);
+                w.set_selection_x(x);
+                w.set_selection_y(y);
+                w.set_selection_width(width);
+                w.set_selection_height(height);
                 w.set_selection_visible(true);
                 let handles: Vec<VideoHandle> = markup
                     .handles()
                     .iter()
-                    .map(|p| VideoHandle {
-                        x: p.x / pw,
-                        y: p.y / ph,
+                    .map(|p| {
+                        let (x, y) = self.source_to_view(p.x / pw, p.y / ph);
+                        VideoHandle { x, y }
                     })
                     .collect();
                 w.set_handles(ModelRc::from(handles.as_slice()));
@@ -660,6 +677,8 @@ impl Editor {
         let st = self.state.borrow();
         self.window.set_can_undo(!st.undo.is_empty());
         self.window.set_can_redo(!st.redo.is_empty());
+        drop(st);
+        self.autosave();
     }
 
     fn toast(&self, text: &str) {
@@ -855,6 +874,7 @@ impl Editor {
     }
 
     fn canvas_pointer(&self, kind: i32, x: f32, y: f32, display_width: f32) {
+        let (x, y) = self.view_to_source(x, y);
         let (point, tolerance) = {
             let st = self.state.borrow();
             if !st.loaded {
@@ -922,8 +942,9 @@ impl Editor {
                     st.selected = None;
                     (st.project.width as f32, st.project.height as f32)
                 };
-                self.window.set_text_edit_x(p.x / w);
-                self.window.set_text_edit_y(p.y / h);
+                let (x, y) = self.source_to_view(p.x / w, p.y / h);
+                self.window.set_text_edit_x(x);
+                self.window.set_text_edit_y(y);
                 self.window.set_text_edit_visible(true);
             }
             Tool::Counter => {
@@ -1180,6 +1201,9 @@ impl Editor {
             }
             return true;
         }
+        if let Some(handled) = self.style_key(text) {
+            return handled;
+        }
         let is = |key: Key| text == SharedString::from(key).as_str();
         let lower = text.to_lowercase();
         if command {
@@ -1296,6 +1320,8 @@ impl Editor {
             }
             None => (st.project.width, st.project.height),
         };
+        let styled = self.styled_export_summary(&options);
+        let (w, h) = styled.as_ref().map_or((w, h), |(size, _)| *size);
         let size = if options.format == VideoFormat::Gif && options.height.is_none() {
             format!("up to {} px wide", snaptern_media::GIF_DEFAULT_MAX_WIDTH)
         } else {
@@ -1320,6 +1346,7 @@ impl Editor {
             ),
             _ => "The video is re-encoded to apply cuts, markups and size changes.".to_string(),
         };
+        let note = styled.map_or(note, |(_, note)| note);
         self.window.set_export_note(note.into());
     }
 
@@ -1468,6 +1495,9 @@ fn export_blocking(
         on_progress(fraction);
         !cancel.load(Ordering::Relaxed)
     };
+    if project.is_styled() && style::engines::styled_export() {
+        return style::export_styled(project, options, output, &mut progress);
+    }
     snaptern_media::export(project, options, &overlay, output, &mut progress)
 }
 
@@ -1559,6 +1589,7 @@ fn connect(editor: &Rc<Editor>) {
         }
     });
     on!(on_close_requested, |e| e.close());
+    style::connect(editor);
 
     let weak = Rc::downgrade(editor);
     w.on_key(move |text, command, shift| {

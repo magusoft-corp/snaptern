@@ -1,0 +1,341 @@
+// Right inspector of the video editor: Backdrop (the shared panel), Zoom and Cursor.
+// Rust side: crates/app/src/video/style.rs.
+import { Theme, Segmented, PillButton } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+import { InspectorSection, SliderRow, ToggleRow, InspectorRow } from "editor-widgets.slint";
+import { BackdropPanel, BackdropModel, BackdropTile } from "backdrop-panel.slint";
+
+export struct VideoZoomModel {
+    has-selection: bool,
+    // 1.2–5.
+    scale: float,
+    // Follow the cursor, or a fixed point (x, y in 0–1 of the video).
+    follow: bool,
+    x: float,
+    y: float,
+    instant: bool,
+    // 0 Focused, 1 Smooth (whole project).
+    animation: int,
+    // Motion blur 0–1 (whole project).
+    blur: float,
+    count: int,
+    can-auto: bool,
+    auto-hint: string,
+}
+
+export struct VideoCursorModel {
+    // 0 Recorded, 1 Styled, 2 Hidden.
+    mode: int,
+    size: float,
+    // 0 Off, 1 Rapid, 2 Medium, 3 Smooth.
+    smoothing: int,
+    hide-idle: bool,
+    // 0 None, 1 Ring, 2 Ripple.
+    click-effect: int,
+    always-arrow: bool,
+    can-style: bool,
+    note: string,
+}
+
+// Segmented control that follows `value` from Rust even after a click (a refused choice
+// snaps back when Rust keeps the old value).
+component Choice inherits Segmented {
+    in property <int> value;
+    current: value;
+    changed value => {
+        self.current = self.value;
+    }
+}
+
+component Hint inherits Text {
+    font-size: Theme.font-small;
+    color: Theme.text-secondary;
+    wrap: word-wrap;
+}
+
+component Labeled inherits VerticalLayout {
+    in property <string> label;
+    spacing: 6px;
+    Text {
+        text: root.label;
+        font-size: Theme.font-body;
+        color: Theme.text-secondary;
+    }
+
+    @children
+}
+
+export component VideoInspector inherits Rectangle {
+    in-out property <int> tab;
+    in property <BackdropModel> backdrop;
+    in property <[BackdropTile]> wallpapers;
+    in property <[BackdropTile]> gradients;
+    in property <[BackdropTile]> images;
+    in property <[color]> mesh-colors;
+    in property <VideoZoomModel> zoom;
+    in property <VideoCursorModel> cursor;
+
+    callback tab-changed(int);
+    callback backdrop-edit(string, float);
+    callback backdrop-pick(int, int);
+    callback backdrop-pick-color(color);
+    callback backdrop-choose-image();
+    callback backdrop-desktop-wallpaper();
+    callback backdrop-shuffle();
+    callback zoom-edit(string, float);
+    callback zoom-delete();
+    callback auto-zoom();
+    callback cursor-edit(string, float);
+
+    width: 280px;
+    background: Theme.sidebar-bg;
+
+    // Hairline between player and inspector.
+    Rectangle {
+        x: 0;
+        width: 1px;
+        background: Theme.separator;
+    }
+
+    VerticalLayout {
+        x: 1px;
+        width: parent.width - 1px;
+        VerticalLayout {
+            padding: 12px;
+            Choice {
+                items: ["Backdrop", "Zoom", "Cursor"];
+                value: root.tab;
+                changed(i) => {
+                    root.tab = i;
+                    root.tab-changed(i);
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.separator;
+        }
+
+        ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            VerticalLayout {
+                width: root.width - 1px;
+                alignment: start;
+
+                if root.tab == 0: VerticalLayout {
+                    padding: 12px;
+                    BackdropPanel {
+                        model: root.backdrop;
+                        wallpapers: root.wallpapers;
+                        gradients: root.gradients;
+                        images: root.images;
+                        mesh-colors: root.mesh-colors;
+                        edit(key, value) => { root.backdrop-edit(key, value); }
+                        pick(tab, index) => { root.backdrop-pick(tab, index); }
+                        pick-color(c) => { root.backdrop-pick-color(c); }
+                        choose-image => { root.backdrop-choose-image(); }
+                        use-desktop-wallpaper => { root.backdrop-desktop-wallpaper(); }
+                        shuffle => { root.backdrop-shuffle(); }
+                    }
+                }
+
+                // ---------- Zoom ----------
+                if root.tab == 1: InspectorSection {
+                    title: root.zoom.has-selection ? "Selected Zoom" : "Zoom";
+
+                    if !root.zoom.has-selection: Hint {
+                        text: root.zoom.count == 0 ? "Click the zoom lane under the timeline to add a zoom at that moment." : "Select a zoom in the lane under the timeline to change it. Drag its ends to set when it starts and stops.";
+                    }
+
+                    if root.zoom.has-selection: SliderRow {
+                        label: "Level";
+                        minimum: 1.2;
+                        maximum: 5;
+                        step: 0.1;
+                        value: root.zoom.scale;
+                        value-text: (round(root.zoom.scale * 10) / 10) + "×";
+                        changed(v) => { root.zoom-edit("scale", v); }
+                    }
+
+                    if root.zoom.has-selection: Labeled {
+                        label: "Focus";
+                        Choice {
+                            items: ["Follow cursor", "Fixed point"];
+                            value: root.zoom.follow ? 0 : 1;
+                            changed(i) => { root.zoom-edit("follow", i == 0 ? 1 : 0); }
+                        }
+
+                        if !root.zoom.follow: Hint {
+                            text: "Drag the dot on the video to choose what the zoom shows.";
+                        }
+                    }
+
+                    if root.zoom.has-selection: ToggleRow {
+                        label: "Instant (no animation)";
+                        checked: root.zoom.instant;
+                        toggled(on) => { root.zoom-edit("instant", on ? 1 : 0); }
+                    }
+
+                    if root.zoom.has-selection: HorizontalLayout {
+                        alignment: start;
+                        PillButton {
+                            icon: @image-url("icons/trash-2.svg");
+                            text: "Remove Zoom";
+                            clicked => { root.zoom-delete(); }
+                        }
+                    }
+                }
+
+                if root.tab == 1: InspectorSection {
+                    title: "All Zooms";
+
+                    Labeled {
+                        label: "Animation";
+                        Choice {
+                            items: ["Focused", "Smooth"];
+                            value: root.zoom.animation;
+                            changed(i) => { root.zoom-edit("animation", i); }
+                        }
+                    }
+
+                    SliderRow {
+                        label: "Motion blur";
+                        minimum: 0;
+                        maximum: 1;
+                        step: 0.05;
+                        value: root.zoom.blur;
+                        value-text: round(root.zoom.blur * 100) + " %";
+                        changed(v) => { root.zoom-edit("blur", v); }
+                    }
+
+                    HorizontalLayout {
+                        alignment: start;
+                        PillButton {
+                            icon: @image-url("icons/wand-sparkles.svg");
+                            text: "Add Zooms from Clicks";
+                            enabled: root.zoom.can-auto;
+                            clicked => { root.auto-zoom(); }
+                        }
+                    }
+
+                    Hint {
+                        text: root.zoom.auto-hint;
+                    }
+                }
+
+                // ---------- Cursor ----------
+                if root.tab == 2: InspectorSection {
+                    title: "Cursor";
+                    separator: false;
+
+                    Choice {
+                        items: ["Recorded", "Styled", "Hidden"];
+                        value: root.cursor.mode;
+                        changed(i) => {
+                            root.cursor-edit("mode", i);
+                            self.current = self.value;
+                        }
+                    }
+
+                    if root.cursor.note != "": Hint {
+                        text: root.cursor.note;
+                    }
+
+                    if root.cursor.mode == 1: SliderRow {
+                        label: "Size";
+                        minimum: 0.5;
+                        maximum: 3;
+                        step: 0.1;
+                        value: root.cursor.size;
+                        value-text: (round(root.cursor.size * 10) / 10) + "×";
+                        changed(v) => { root.cursor-edit("size", v); }
+                    }
+
+                    if root.cursor.mode == 1: Labeled {
+                        label: "Smoothing";
+                        Choice {
+                            items: ["Off", "Rapid", "Medium", "Smooth"];
+                            value: root.cursor.smoothing;
+                            changed(i) => { root.cursor-edit("smoothing", i); }
+                        }
+                    }
+
+                    if root.cursor.mode == 1: Labeled {
+                        label: "Click effect";
+                        Choice {
+                            items: ["None", "Ring", "Ripple"];
+                            value: root.cursor.click-effect;
+                            changed(i) => { root.cursor-edit("click-effect", i); }
+                        }
+                    }
+
+                    if root.cursor.mode == 1: ToggleRow {
+                        label: "Hide when idle";
+                        checked: root.cursor.hide-idle;
+                        toggled(on) => { root.cursor-edit("hide-idle", on ? 1 : 0); }
+                    }
+
+                    if root.cursor.mode == 1: ToggleRow {
+                        label: "Always show the arrow";
+                        checked: root.cursor.always-arrow;
+                        toggled(on) => { root.cursor-edit("always-arrow", on ? 1 : 0); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Fixed zoom focus over the preview: the zoomed area and a draggable dot.
+// Coordinates are 0–1 of the preview image.
+export component ZoomFocus inherits Rectangle {
+    in property <float> dot-x;
+    in property <float> dot-y;
+    in property <float> frame-x;
+    in property <float> frame-y;
+    in property <float> frame-width;
+    in property <float> frame-height;
+    callback moved(x: float, y: float, final: bool);
+
+    Rectangle {
+        x: root.frame-x * root.width;
+        y: root.frame-y * root.height;
+        width: root.frame-width * root.width;
+        height: root.frame-height * root.height;
+        border-width: 2px;
+        border-radius: 4px;
+        border-color: Theme.purple;
+        background: Theme.purple.with-alpha(0.08);
+    }
+
+    Rectangle {
+        x: root.dot-x * root.width - 9px;
+        y: root.dot-y * root.height - 9px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: Theme.purple;
+        border-width: 2.5px;
+        border-color: #ffffff;
+        drop-shadow-blur: 6px;
+        drop-shadow-color: #00000066;
+    }
+
+    TouchArea {
+        mouse-cursor: move;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                root.moved(self.mouse-x / self.width, self.mouse-y / self.height, false);
+            } else if (event.button == PointerEventButton.left && event.kind == PointerEventKind.up) {
+                root.moved(self.mouse-x / self.width, self.mouse-y / self.height, true);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.moved(self.mouse-x / self.width, self.mouse-y / self.height, false);
+            }
+        }
+    }
+}
