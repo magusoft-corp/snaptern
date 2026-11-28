@@ -86,7 +86,11 @@ fn every_annotation_type_draws_where_expected() {
         .unwrap();
     let base = pattern(1000, 600);
     let json = include_str!("fixtures/every_annotation.json")
-        .replace("LOGO_PATH", &logo.to_string_lossy());
+        // JSON-escaped (Windows paths have backslashes).
+        .replace(
+            "\"LOGO_PATH\"",
+            &serde_json::to_string(&logo.to_string_lossy()).unwrap(),
+        );
     let (out, warnings) = render(&base, &json, None);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(out.dimensions(), base.dimensions());

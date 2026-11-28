@@ -118,7 +118,13 @@ mod tests {
 
     #[test]
     fn crashed_worker_is_a_tool_error() {
-        let result = call_in_subprocess(Path::new("/bin/false"), "annotate_image", &json!({}));
+        // `false` lives in /usr/bin on macOS and in /bin (or both) on Linux.
+        let exe = ["/usr/bin/false", "/bin/false"]
+            .into_iter()
+            .map(Path::new)
+            .find(|p| p.exists())
+            .expect("a `false` executable");
+        let result = call_in_subprocess(exe, "annotate_image", &json!({}));
         assert_eq!(result["isError"], true);
         let text = result["content"][0]["text"].as_str().unwrap();
         assert!(text.starts_with("annotate_image crashed"), "{text}");

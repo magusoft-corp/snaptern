@@ -233,7 +233,7 @@ pub struct WebpageParams {
 
 /// Screenshot of a web page with a local headless Chrome/Chromium/Edge.
 ///
-/// `full_page` renders into a very tall window (up to 16384 device pixels) and trims
+/// `full_page` renders into a very tall window (up to 10000 device pixels) and trims
 /// the uniform rows below the content, so pages that size themselves to the viewport
 /// height (`100vh` layouts) are taller than in a browser, and longer pages are cut off.
 pub fn capture_webpage(params: &WebpageParams) -> anyhow::Result<ImageResult> {
@@ -247,7 +247,8 @@ pub fn capture_webpage(params: &WebpageParams) -> anyhow::Result<ImageResult> {
     let width = params.width.unwrap_or(1440).clamp(200, 8192);
     let height = params.height.unwrap_or(900).clamp(200, 8192);
     let scale = params.scale.unwrap_or(2.0).clamp(0.5, 4.0);
-    const MAX_DEVICE_SIDE: f32 = 16_384.0;
+    // Tall enough for most landing pages; taller windows render very slowly without a GPU.
+    const MAX_DEVICE_SIDE: f32 = 10_000.0;
     let window_height = if params.full_page {
         ((MAX_DEVICE_SIDE / scale) as u32).max(height)
     } else {
@@ -278,7 +279,8 @@ pub fn capture_webpage(params: &WebpageParams) -> anyhow::Result<ImageResult> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
-    let result = run_with_timeout(cmd, Duration::from_secs(60 + budget_ms / 1000));
+    let limit = if params.full_page { 180 } else { 60 };
+    let result = run_with_timeout(cmd, Duration::from_secs(limit + budget_ms / 1000));
     let loaded = result.and_then(|stderr| {
         image::open(&shot)
             .map(|i| i.into_rgba8())
