@@ -366,8 +366,9 @@ pub fn start_recording(app: &Rc<App>) {
 
 /// 3-2-1 countdown, then recording of `target`.
 pub fn record(app: &Rc<App>, target: RecordTarget) {
+    let hint = crate::recording::hidden_hud_hint(app, &target);
     let app = app.clone();
-    crate::countdown::run(3, move || crate::recording::start(&app, target));
+    crate::countdown::run_with_hint(3, hint, move || crate::recording::start(&app, target));
 }
 
 // -------------------------------------------------------- scrolling capture

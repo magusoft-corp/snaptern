@@ -18,11 +18,13 @@ const MAX_PENDING: usize = 2;
 pub enum Job {
     /// The exact frame at `time`.
     Still { time: f64 },
-    /// Plays the kept segments in order, `speed` times faster than real time.
+    /// Plays the kept segments in order, `speed` times faster than real time; the first frame
+    /// is due at `start_at` (shared with the audio, so both follow one clock).
     Play {
         segments: Vec<(f64, f64)>,
         fps: f64,
         speed: f64,
+        start_at: Instant,
     },
 }
 
@@ -146,7 +148,8 @@ fn run(shared: &Shared, path: &Path, post: &dyn Fn(Event)) {
                 segments,
                 fps,
                 speed,
-            } => play(shared, path, serial, &segments, fps, speed, post),
+                start_at,
+            } => play(shared, path, serial, &segments, fps, speed, start_at, post),
         };
         if let Err(e) = result
             && current(shared, serial)
@@ -179,6 +182,7 @@ fn wait_until(shared: &Shared, serial: u64, due: Instant) -> bool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn play(
     shared: &Shared,
     path: &Path,
@@ -186,12 +190,12 @@ fn play(
     segments: &[(f64, f64)],
     fps: f64,
     speed: f64,
+    started: Instant,
     post: &dyn Fn(Event),
 ) -> Result<(), MediaError> {
     let fps = if fps > 1.0 { fps.min(60.0) } else { 30.0 };
     let speed = speed.max(0.1);
     let frame = Duration::from_secs_f64(1.0 / fps / speed);
-    let started = Instant::now();
     // Source seconds played before the current segment.
     let mut played = 0.0;
     for &(start, end) in segments {
@@ -287,6 +291,7 @@ pub(crate) mod tests {
             fps: 30.0,
             // Real time: at higher speeds a slow CI machine may drop every late frame.
             speed: 1.0,
+            start_at: Instant::now(),
         });
         let mut times = Vec::new();
         loop {
@@ -330,6 +335,7 @@ pub(crate) mod tests {
             segments: vec![(0.0, 2.0)],
             fps: 30.0,
             speed: 1.0,
+            start_at: Instant::now(),
         });
         let wait = Duration::from_secs(20);
         assert!(matches!(

@@ -219,6 +219,13 @@ export component OverlayWindow inherits Window {
 
     in property <string> hint;
 
+    // Record mode: what the recording will include (saved in Settings).
+    in property <bool> record-mic;
+    in property <bool> record-system-audio;
+    in property <bool> system-audio-supported;
+    in property <bool> record-clicks;
+    in property <bool> clicks-supported;
+
     // Pointer: kind 0 down, 1 up, 2 move, 3 cancel; button 0 left, 1 right, 2 other.
     callback pointer-input(int, int, length, length, bool, bool);
     // Key text and modifiers (shift, control/command); returns true when handled.
@@ -534,7 +541,7 @@ export component OverlayWindow inherits Window {
             Text {
                 text: hint;
                 color: Theme.text-secondary;
-                font-size: 12px;
+                font-size: Theme.font-small + 1px;
                 vertical-alignment: center;
             }
         }
@@ -687,6 +694,42 @@ export component OverlayWindow inherits Window {
                 }
             }
 
+            if mode == 4: HorizontalLayout {
+                spacing: 3px;
+                ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/mic.svg");
+                    tooltip: "Microphone";
+                    description: root.record-mic ? "On: your voice is recorded." : "Off";
+                    checked: root.record-mic;
+                    clicked => {
+                        root.action("toggle-mic");
+                    }
+                }
+                if root.system-audio-supported: ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/volume-2.svg");
+                    tooltip: "System Audio";
+                    description: root.record-system-audio ? "On: sound from this computer is recorded." : "Off";
+                    checked: root.record-system-audio;
+                    clicked => {
+                        root.action("toggle-system-audio");
+                    }
+                }
+                if root.clicks-supported: ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/mouse-pointer-click.svg");
+                    tooltip: "Show Clicks";
+                    description: root.record-clicks ? "On: clicks get a ripple in the editor." : "Off";
+                    checked: root.record-clicks;
+                    clicked => {
+                        root.action("toggle-clicks");
+                    }
+                }
+                VSeparator {
+                    y: (parent.height - self.height) / 2;
+                }
+            }
             ToolButton {
                 y: (parent.height - self.height) / 2;
                 icon: @image-url("icons/x.svg");

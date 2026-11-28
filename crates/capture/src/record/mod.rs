@@ -34,6 +34,12 @@ pub fn system_audio_supported() -> bool {
     cfg!(target_os = "linux")
 }
 
+/// Whether recordings get a cursor track (pointer and clicks). Wayland doesn't let apps read
+/// the global pointer.
+pub fn cursor_tracking_supported() -> bool {
+    !(cfg!(target_os = "linux") && crate::is_wayland())
+}
+
 /// Detects the video encoder in the background so the first recording starts instantly.
 pub fn warm_up() {
     let _ = std::thread::Builder::new()

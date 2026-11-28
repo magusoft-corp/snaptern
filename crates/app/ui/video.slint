@@ -7,50 +7,6 @@ export struct VideoHandle {
     y: float,
 }
 
-// Round transport button (play / step).
-component TransportButton inherits Rectangle {
-    in property <image> icon;
-    in property <string> label;
-    in property <bool> large: false;
-    in property <bool> enabled: true;
-    // Hovered and not clicked since the pointer arrived, for the shared tooltip.
-    out property <bool> hovered: touch.has-hover && armed;
-    callback clicked();
-    callback hover-changed(bool);
-    property <bool> armed: true;
-    changed hovered => { self.hover-changed(self.hovered); }
-    width: large ? 36px : 28px;
-    height: self.width;
-    border-radius: self.width / 2;
-    background: !enabled ? transparent : touch.pressed ? Theme.control-pressed : touch.has-hover || large ? Theme.control-hover : transparent;
-    accessible-role: button;
-    accessible-label: label;
-    accessible-enabled: enabled;
-    accessible-action-default => { self.clicked(); }
-    Image {
-        source: icon;
-        width: large ? 17px : 15px;
-        height: self.width;
-        colorize: enabled ? Theme.text : Theme.text-tertiary;
-    }
-
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-        changed pressed => {
-            if self.pressed {
-                root.armed = false;
-            }
-        }
-        changed has-hover => {
-            if !self.has-hover {
-                root.armed = true;
-            }
-        }
-    }
-}
-
 component SheetRow inherits Rectangle {
     in property <string> label;
     height: 32px;
@@ -101,6 +57,13 @@ export component VideoWindow inherits Window {
     in property <string> time-text: "0:00.0";
     in property <string> duration-text: "0:00.0";
     in property <string> output-text;
+    in property <bool> muted;
+    in property <string> rate-text: "1×";
+    // Shortcut labels follow the platform (⌘ on macOS, Ctrl elsewhere).
+    in property <bool> mac;
+    in property <bool> has-clicks;
+    in property <bool> show-clicks;
+    in-out property <bool> shortcuts-open;
 
     // Markup tools
     in-out property <int> tool;
@@ -117,6 +80,8 @@ export component VideoWindow inherits Window {
     in property <bool> text-edit-visible;
     in property <float> text-edit-x;
     in property <float> text-edit-y;
+    // Text the field opens with (an existing markup being edited).
+    in property <string> text-edit-text;
 
     // Timeline
     in property <float> duration;
@@ -130,6 +95,7 @@ export component VideoWindow inherits Window {
     in property <[VideoTick]> ticks;
     in property <image> filmstrip;
     in property <image> hatch;
+    in property <int> lane-count: 3;
 
     // Export sheet: 0 = options, 1 = exporting, 2 = done, 3 = failed
     in-out property <bool> export-open;
@@ -137,6 +103,15 @@ export component VideoWindow inherits Window {
     in-out property <int> export-format;
     in-out property <int> export-resolution;
     in-out property <int> export-fps;
+    // Only sizes and rates up to the source's are offered.
+    in property <[string]> export-resolution-items: ["Original", "720p"];
+    in property <[string]> export-fps-items: ["Original", "15 fps"];
+    // A save dialog is open.
+    in property <bool> export-busy;
+    // One-line notice above the options ("Export cancelled.").
+    in property <string> export-notice;
+    // Secondary line under `export-message` (the folder of the saved file).
+    in property <string> export-detail;
     in-out property <int> export-gif-quality;
     in-out property <bool> export-mute;
     in property <bool> has-audio: true;
@@ -168,6 +143,7 @@ export component VideoWindow inherits Window {
     callback markup-time(id: int, start: float, end: float, final: bool);
     callback markup-selected(id: int);
     callback remove-cut(index: int);
+    callback cut-time(index: int, start: float, end: float, final: bool);
     callback mark(out: bool);
     callback cut-selection();
     // kind: 0 = press, 1 = drag, 2 = release; x/y are 0–1 inside the frame.
@@ -181,6 +157,14 @@ export component VideoWindow inherits Window {
     callback export-cancel();
     callback export-reveal();
     callback export-copy-path();
+    callback export-retry();
+    callback export-copy-file();
+    callback export-copy-error();
+    callback toggle-mute();
+    callback cycle-rate();
+    callback toggle-clicks();
+    // A click on empty timeline space: clear the markup selection.
+    callback deselect();
     callback close-requested();
     // The export sheet was closed without exporting (Cancel, Done).
     callback export-dismissed();
@@ -208,7 +192,8 @@ export component VideoWindow inherits Window {
 
                 VerticalLayout {
                     x: 16px;
-                    width: min(300px, (parent.width - tools.width) / 2 - 28px);
+                    width: max(0px, min(300px, (parent.width - tools.width) / 2 - 28px));
+                    visible: self.width > 60px;
                     alignment: center;
                     spacing: 1px;
                     Text {
@@ -321,9 +306,45 @@ export component VideoWindow inherits Window {
                             clicked => { root.redo(); }
                         }
                     }
+
+                    if root.has-clicks: Rectangle {
+                        width: 6px;
+                    }
+
+                    if root.has-clicks: VerticalLayout {
+                        alignment: center;
+                        VSeparator { }
+                    }
+
+                    if root.has-clicks: Rectangle {
+                        width: 6px;
+                    }
+
+                    if root.has-clicks: VerticalLayout {
+                        alignment: center;
+                        ToolButton {
+                            icon: @image-url("icons/mouse-pointer-click.svg");
+                            tooltip: "Show Clicks";
+                            external-tip: true;
+                            hover-changed(h) => { root.tip-hover("clicks", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                            checked: root.show-clicks;
+                            enabled: root.ready;
+                            clicked => { root.toggle-clicks(); }
+                        }
+                    }
                 }
 
-                PillButton {
+                ToolButton {
+                    x: parent.width - export-button.width - self.width - 22px;
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/keyboard.svg");
+                    tooltip: "Keyboard Shortcuts";
+                    external-tip: true;
+                    hover-changed(h) => { root.tip-hover("shortcuts", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                    clicked => { root.shortcuts-open = true; }
+                }
+
+                export-button := PillButton {
                     x: parent.width - self.width - 14px;
                     width: self.min-width;
                     icon: @image-url("icons/upload.svg");
@@ -412,9 +433,10 @@ export component VideoWindow inherits Window {
                     }
 
                     if root.text-edit-visible: Rectangle {
-                        x: min(root.text-edit-x * parent.width, parent.width - self.width);
+                        x: max(0px, min(root.text-edit-x * parent.width, parent.width - self.width));
                         y: min(root.text-edit-y * parent.height, parent.height - self.height);
-                        width: 240px;
+                        // Grows with the text, up to the frame's width.
+                        width: min(parent.width, max(240px, entry.preferred-width + 30px));
                         height: 32px;
                         border-radius: 7px;
                         background: Theme.control-bg;
@@ -433,7 +455,11 @@ export component VideoWindow inherits Window {
                             color: Theme.text;
                             accessible-role: text-input;
                             accessible-label: "Text";
-                            init => { self.focus(); }
+                            init => {
+                                self.text = root.text-edit-text;
+                                self.select-all();
+                                self.focus();
+                            }
                             accepted => {
                                 root.text-committed(self.text);
                                 keys.focus();
@@ -523,25 +549,59 @@ export component VideoWindow inherits Window {
                     x: 16px;
                     width: self.preferred-width;
                     spacing: 5px;
+                    // Fixed width so the readout doesn't jitter while the digits change.
                     Text {
-                        min-width: 52px;
+                        width: 58px;
                         text: root.time-text;
                         font-size: Theme.font-body;
                         font-weight: 600;
                         color: Theme.text;
+                        horizontal-alignment: right;
                         vertical-alignment: center;
                     }
 
                     Text {
-                        text: "/  " + root.duration-text;
+                        text: "/ " + root.duration-text;
                         font-size: Theme.font-body;
                         color: Theme.text-secondary;
                         vertical-alignment: center;
                     }
 
+                    Rectangle {
+                        width: 4px;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        rate := Rectangle {
+                            width: rate-label.preferred-width + 16px;
+                            height: 22px;
+                            border-radius: 11px;
+                            background: rate-touch.pressed ? Theme.control-pressed : rate-touch.has-hover ? Theme.control-hover : transparent;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            accessible-role: button;
+                            accessible-label: "Playback speed " + root.rate-text;
+                            accessible-action-default => { root.cycle-rate(); }
+                            rate-label := Text {
+                                text: root.rate-text;
+                                font-size: Theme.font-small;
+                                font-weight: 600;
+                                color: root.ready ? Theme.text : Theme.text-tertiary;
+                            }
+
+                            rate-touch := TouchArea {
+                                enabled: root.ready;
+                                mouse-cursor: pointer;
+                                clicked => { root.cycle-rate(); }
+                                changed has-hover => { root.tip-hover("rate", self.has-hover, rate.absolute-position.x, rate.absolute-position.y, rate.width, rate.height); }
+                            }
+                        }
+                    }
+
                     if root.speed-text != "": VerticalLayout {
                         alignment: center;
-                        padding-left: 6px;
+                        padding-left: 2px;
                         Rectangle {
                             width: speed.preferred-width + 14px;
                             height: 18px;
@@ -563,9 +623,12 @@ export component VideoWindow inherits Window {
                     spacing: 6px;
                     VerticalLayout {
                         alignment: center;
-                        TransportButton {
+                        ToolButton {
+                            size: 28px;
+                            icon-size: 15px;
                             icon: @image-url("icons/skip-back.svg");
-                            label: "Go to start";
+                            tooltip: "Go to Start";
+                            external-tip: true;
                             hover-changed(h) => { root.tip-hover("start", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             enabled: root.ready;
                             clicked => { root.jump(false); }
@@ -574,9 +637,12 @@ export component VideoWindow inherits Window {
 
                     VerticalLayout {
                         alignment: center;
-                        TransportButton {
+                        ToolButton {
+                            size: 28px;
+                            icon-size: 15px;
                             icon: @image-url("icons/step-back.svg");
-                            label: "Previous frame";
+                            tooltip: "Previous Frame";
+                            external-tip: true;
                             hover-changed(h) => { root.tip-hover("prev-frame", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             enabled: root.ready;
                             clicked => { root.step(-1); }
@@ -585,10 +651,12 @@ export component VideoWindow inherits Window {
 
                     VerticalLayout {
                         alignment: center;
-                        TransportButton {
-                            large: true;
+                        ToolButton {
+                            size: 34px;
+                            icon-size: 18px;
                             icon: root.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
-                            label: root.playing ? "Pause" : "Play";
+                            tooltip: root.playing ? "Pause" : "Play";
+                            external-tip: true;
                             hover-changed(h) => { root.tip-hover("play", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             enabled: root.ready;
                             clicked => { root.toggle-play(); }
@@ -597,9 +665,12 @@ export component VideoWindow inherits Window {
 
                     VerticalLayout {
                         alignment: center;
-                        TransportButton {
+                        ToolButton {
+                            size: 28px;
+                            icon-size: 15px;
                             icon: @image-url("icons/step-forward.svg");
-                            label: "Next frame";
+                            tooltip: "Next Frame";
+                            external-tip: true;
                             hover-changed(h) => { root.tip-hover("next-frame", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             enabled: root.ready;
                             clicked => { root.step(1); }
@@ -608,12 +679,30 @@ export component VideoWindow inherits Window {
 
                     VerticalLayout {
                         alignment: center;
-                        TransportButton {
+                        ToolButton {
+                            size: 28px;
+                            icon-size: 15px;
                             icon: @image-url("icons/skip-forward.svg");
-                            label: "Go to end";
+                            tooltip: "Go to End";
+                            external-tip: true;
                             hover-changed(h) => { root.tip-hover("end", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             enabled: root.ready;
                             clicked => { root.jump(true); }
+                        }
+                    }
+
+                    if root.has-audio: VerticalLayout {
+                        alignment: center;
+                        padding-left: 8px;
+                        ToolButton {
+                            size: 28px;
+                            icon-size: 15px;
+                            icon: root.muted ? @image-url("icons/volume-x.svg") : @image-url("icons/volume-2.svg");
+                            tooltip: root.muted ? "Turn Sound On" : "Turn Sound Off";
+                            external-tip: true;
+                            hover-changed(h) => { root.tip-hover(root.muted ? "unmute" : "mute", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                            enabled: root.ready;
+                            clicked => { root.toggle-mute(); }
                         }
                     }
                 }
@@ -666,7 +755,7 @@ export component VideoWindow inherits Window {
                 }
             }
 
-            Timeline {
+            timeline := Timeline {
                 enabled: root.ready;
                 duration: root.duration;
                 position: root.position;
@@ -679,20 +768,17 @@ export component VideoWindow inherits Window {
                 ticks: root.ticks;
                 filmstrip: root.filmstrip;
                 hatch: root.hatch;
+                lane-count: root.lane-count;
+                deselect => { root.deselect(); }
                 seek(time, final) => { root.seek(time, final); }
                 trim(start, end, final) => { root.trim(start, end, final); }
                 markup-time(id, start, end, final) => { root.markup-time(id, start, end, final); }
                 markup-selected(id) => { root.markup-selected(id); }
                 remove-cut(index) => { root.remove-cut(index); }
                 tip-hover(key, on, x, y, w, h) => { root.tip-hover(key, on, x, y, w, h); }
+                cut-time(index, start, end, final) => { root.cut-time(index, start, end, final); }
             }
         }
-    }
-
-    Toast {
-        y: parent.height - self.height - 196px;
-        text: root.toast-text;
-        shown: root.toast-shown;
     }
 
     Sheet {
@@ -737,8 +823,8 @@ export component VideoWindow inherits Window {
                 SheetRow {
                     label: "Resolution";
                     Segmented {
-                        width: 288px;
-                        items: ["Original", "4K", "1080p", "720p"];
+                        width: 72px * root.export-resolution-items.length;
+                        items: root.export-resolution-items;
                         current <=> root.export-resolution;
                         changed => { root.export-options-changed(); }
                     }
@@ -747,8 +833,8 @@ export component VideoWindow inherits Window {
                 SheetRow {
                     label: "Frame rate";
                     Segmented {
-                        width: 288px;
-                        items: ["Original", "60 fps", "30 fps", "15 fps"];
+                        width: 72px * root.export-fps-items.length;
+                        items: root.export-fps-items;
                         current <=> root.export-fps;
                         changed => { root.export-options-changed(); }
                     }
@@ -764,13 +850,21 @@ export component VideoWindow inherits Window {
                     }
                 }
 
-                if root.export-format != 2: SheetRow {
+                if root.export-format != 2 && root.has-audio: SheetRow {
                     label: "Mute audio";
                     Toggle {
                         label: "Mute audio";
-                        enabled: root.has-audio;
                         checked <=> root.export-mute;
                         toggled => { root.export-options-changed(); }
+                    }
+                }
+
+                if root.export-format != 2 && !root.has-audio: SheetRow {
+                    label: "Audio";
+                    Text {
+                        text: "No audio track";
+                        font-size: Theme.font-body;
+                        color: Theme.text-secondary;
                     }
                 }
 
@@ -793,6 +887,13 @@ export component VideoWindow inherits Window {
                     }
                 }
 
+                if root.export-notice != "": Text {
+                    text: root.export-notice;
+                    font-size: Theme.font-small + 1px;
+                    color: Theme.orange;
+                    wrap: word-wrap;
+                }
+
                 Rectangle {
                     height: 10px;
                 }
@@ -802,6 +903,7 @@ export component VideoWindow inherits Window {
                     alignment: end;
                     PillButton {
                         text: "Cancel";
+                        enabled: !root.export-busy;
                         clicked => {
                             root.export-open = false;
                             keys.focus();
@@ -812,6 +914,7 @@ export component VideoWindow inherits Window {
                     PillButton {
                         text: "Export…";
                         primary: true;
+                        enabled: !root.export-busy;
                         clicked => { root.export-start(); }
                     }
                 }
@@ -870,13 +973,25 @@ export component VideoWindow inherits Window {
                         }
                     }
 
-                    Text {
+                    VerticalLayout {
                         horizontal-stretch: 1;
-                        text: root.export-message;
-                        font-size: Theme.font-body;
-                        color: Theme.text;
-                        wrap: word-wrap;
-                        vertical-alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: root.export-message;
+                            font-size: Theme.font-body;
+                            font-weight: root.export-state == 2 ? 600 : 400;
+                            color: Theme.text;
+                            wrap: root.export-state == 2 ? no-wrap : word-wrap;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+
+                        if root.export-state == 2 && root.export-detail != "": Text {
+                            text: root.export-detail;
+                            font-size: Theme.font-small + 1px;
+                            color: Theme.text-secondary;
+                            overflow: elide;
+                        }
                     }
                 }
 
@@ -891,8 +1006,24 @@ export component VideoWindow inherits Window {
 
                     if root.export-state == 2: PillButton {
                         icon: @image-url("icons/copy.svg");
+                        text: "Copy";
+                        clicked => { root.export-copy-file(); }
+                    }
+
+                    if root.export-state == 2: PillButton {
                         text: "Copy Path";
                         clicked => { root.export-copy-path(); }
+                    }
+
+                    if root.export-state == 3: PillButton {
+                        icon: @image-url("icons/copy.svg");
+                        text: "Copy Error";
+                        clicked => { root.export-copy-error(); }
+                    }
+
+                    if root.export-state == 3: PillButton {
+                        text: "Try Again";
+                        clicked => { root.export-retry(); }
                     }
 
                     PillButton {
@@ -907,6 +1038,90 @@ export component VideoWindow inherits Window {
                 }
             }
         }
+    }
+
+    Sheet {
+        open: root.shortcuts-open;
+        sheet-width: 600px;
+        top: Theme.toolbar-height;
+        dismissed => {
+            root.shortcuts-open = false;
+            keys.focus();
+        }
+        VerticalLayout {
+            padding: 20px;
+            padding-top: 18px;
+            spacing: 4px;
+            Text {
+                text: "Keyboard Shortcuts";
+                font-size: Theme.font-headline;
+                font-weight: 600;
+                color: Theme.text;
+            }
+
+            Rectangle {
+                height: 6px;
+            }
+
+            for row in [
+                { keys: "Space", what: "Play or pause" },
+                { keys: "J  K  L", what: "Backwards, pause, forwards (again: faster)" },
+                { keys: "←  →", what: "Previous or next frame (Shift: one second)" },
+                { keys: "Home  End", what: "Go to the start or end of the trimmed clip" },
+                { keys: "M", what: "Turn preview sound on or off" },
+                { keys: "I  O", what: "Mark the start and end of a range" },
+                { keys: "X", what: "Cut the marked range" },
+                { keys: "Esc", what: "Deselect; press again to clear the marks" },
+                { keys: "V  A  R  T  H  B  C", what: "Select, Arrow, Rectangle, Text, Highlight, Blur, Counter tools" },
+                { keys: "Delete", what: "Delete the selected markup" },
+                { keys: root.mac ? "⌘Z  ⇧⌘Z" : "Ctrl+Z  Ctrl+Shift+Z", what: "Undo, redo" },
+                { keys: root.mac ? "⌘E" : "Ctrl+E", what: "Export" },
+            ]: HorizontalLayout {
+                spacing: 12px;
+                height: 24px;
+                Text {
+                    width: 132px;
+                    text: row.keys;
+                    font-size: Theme.font-body;
+                    font-weight: 600;
+                    color: Theme.text;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: row.what;
+                    font-size: Theme.font-body;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            Rectangle {
+                height: 10px;
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                PillButton {
+                    text: "Done";
+                    primary: true;
+                    clicked => {
+                        root.shortcuts-open = false;
+                        keys.focus();
+                    }
+                }
+            }
+        }
+    }
+
+    // Above the sheets, just over the transport bar.
+    Toast {
+        y: timeline.y - 46px - self.height - 14px;
+        text: root.toast-text;
+        shown: root.toast-shown;
     }
 
     SaveChangesSheet {

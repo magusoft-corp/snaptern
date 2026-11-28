@@ -456,6 +456,10 @@ export component SettingsWindow inherits Window {
     in property <bool> system-audio-supported: true;
     in property <string> system-audio-note;
     in-out property <bool> record-show-clicks;
+    // 0 Editable, 1 In video, 2 Hidden (`record_cursor`).
+    in-out property <int> record-cursor-index;
+    // Clicks are tracked everywhere but on Wayland.
+    in property <bool> clicks-supported: true;
 
     // Text recognition & AI
     in property <[OcrLanguage]> ocr-languages;
@@ -912,9 +916,20 @@ export component SettingsWindow inherits Window {
 
                         RowSeparator { }
 
-                        SwitchRow {
+                        SegmentedRow {
+                            label: "Mouse pointer";
+                            detail: root.record-cursor-index == 0 ? "Recorded separately, so the editor can restyle, smooth or hide it." : root.record-cursor-index == 1 ? "Drawn into the video as it was on screen." : "Left out of the video.";
+                            control-width: 240px;
+                            items: ["Editable", "In video", "Hidden"];
+                            current <=> root.record-cursor-index;
+                            changed(i) => { root.set-int("record-cursor-index", i); }
+                        }
+
+                        if root.clicks-supported: RowSeparator { }
+
+                        if root.clicks-supported: SwitchRow {
                             label: "Show mouse clicks";
-                            detail: "Draws a ripple around the pointer when you click.";
+                            detail: "Draws a ripple where you click. Turn it on or off for each video in the editor.";
                             checked <=> root.record-show-clicks;
                             toggled(on) => { root.set-bool("record-show-clicks", on); }
                         }

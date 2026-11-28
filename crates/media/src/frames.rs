@@ -393,9 +393,33 @@ impl AudioReader {
         sample_rate: u32,
         channels: u16,
     ) -> Result<AudioReader, MediaError> {
+        Self::open_at_speed(path, start, end, sample_rate, channels, 1.0)
+    }
+
+    /// Like [`AudioReader::open`], played `speed` times faster (0.5–4) at the original pitch.
+    pub fn open_at_speed(
+        path: &Path,
+        start: f64,
+        end: Option<f64>,
+        sample_rate: u32,
+        channels: u16,
+        speed: f64,
+    ) -> Result<AudioReader, MediaError> {
         let mut a = input_args(path, start.max(0.0));
+        let speed = speed.clamp(0.5, 4.0);
         if let Some(end) = end {
-            a.extend([s("-t"), format!("{:.6}", (end - start.max(0.0)).max(0.0))]);
+            // `-t` limits the output, which atempo has already sped up.
+            let length = (end - start.max(0.0)).max(0.0) / speed;
+            a.extend([s("-t"), format!("{length:.6}")]);
+        }
+        if (speed - 1.0).abs() > 1e-3 {
+            // atempo takes 0.5–2 per instance; chain two for 4×.
+            let filter = if speed > 2.0 {
+                format!("atempo=2,atempo={:.4}", speed / 2.0)
+            } else {
+                format!("atempo={speed:.4}")
+            };
+            a.extend([s("-af"), filter]);
         }
         a.extend([
             s("-vn"),
