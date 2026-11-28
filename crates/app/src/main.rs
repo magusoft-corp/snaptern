@@ -7,6 +7,10 @@ mod app;
 mod cli;
 mod imaging;
 
+// Shared backdrop panel mapping (image editor + video inspector) and desktop wallpaper lookup.
+mod backdrop_ui;
+mod desktop_wallpaper;
+
 // Window controllers — one module per window (see AGENTS.md for ownership).
 mod editor;
 mod home;

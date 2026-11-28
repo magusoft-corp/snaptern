@@ -25,6 +25,7 @@ fn main() {
         microphone: false,
         system_audio: false,
         show_cursor: true,
+        cursor: None,
         output: out.clone(),
     })
     .unwrap();

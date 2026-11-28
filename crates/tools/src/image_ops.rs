@@ -689,6 +689,7 @@ fn framed_tile(img: &RgbaImage, radius: f32, shadow: f32) -> (RgbaImage, RgbaIma
             corner_radius: radius,
             shadow,
             aspect: None,
+            ..Default::default()
         };
         snaptern_render::export(&doc)
     };

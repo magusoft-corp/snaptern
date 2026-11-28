@@ -51,6 +51,7 @@ pub fn start(app: &Rc<App>, target: RecordTarget) {
         microphone: settings.record_microphone,
         system_audio: settings.record_system_audio,
         show_cursor: true,
+        cursor: None,
         output,
     };
     let recorder = match Recorder::start(config) {

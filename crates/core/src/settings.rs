@@ -125,6 +125,8 @@ pub struct Settings {
     pub record_microphone: bool,
     pub record_system_audio: bool,
     pub record_show_clicks: bool,
+    /// Cursor handling for screen recordings (`show_cursor` stays for screenshots).
+    pub record_cursor: crate::cursor::RecordCursor,
     pub ocr_join_lines: bool,
     pub ocr_languages: Vec<String>,
     pub use_physical_pixels: bool,
@@ -158,6 +160,7 @@ impl Default for Settings {
             record_microphone: false,
             record_system_audio: false,
             record_show_clicks: true,
+            record_cursor: crate::cursor::RecordCursor::default(),
             ocr_join_lines: false,
             ocr_languages: vec!["en".into(), "latin".into()],
             use_physical_pixels: false,

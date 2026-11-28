@@ -340,6 +340,12 @@ impl EditorWin {
                     b: sc(*to),
                     angle: *angle,
                 },
+                // Replaced by the shared backdrop panel (WP6).
+                _ => EdBackdropPreset {
+                    a: sc(Color::WHITE),
+                    b: sc(Color::WHITE),
+                    angle: 0.0,
+                },
             })
             .collect();
         w.set_presets(ModelRc::new(VecModel::from(presets)));
@@ -680,6 +686,8 @@ impl EditorWin {
         let (a, b, angle) = match &bd.background {
             Background::Solid { color } => (*color, *color, 0.0),
             Background::Gradient { from, to, angle } => (*from, *to, *angle),
+            // The preview switches to `backdrop_layer` in WP6.
+            _ => (Color::WHITE, Color::WHITE, 0.0),
         };
         w.set_backdrop_view(EdBackdropView {
             enabled: bd.enabled && !cropping,

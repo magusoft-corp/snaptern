@@ -16,6 +16,8 @@ export { PinWindow } from "pin.slint";
 export { CountdownWindow, ToastWindow, ScrollingHud, CaptureNotice } from "hud.slint";
 export { PermissionWindow } from "permission.slint";
 export { WelcomeWindow } from "welcome.slint";
+// Shared panels: exported so their structs are generated for Rust (backdrop_ui.rs).
+export { BackdropTile, BackdropModel } from "backdrop-panel.slint";
 
 // Invisible tiny window shown for a moment at startup on Wayland, only to reach the
 // display connection before any real window takes focus (see wl_clipboard.rs).

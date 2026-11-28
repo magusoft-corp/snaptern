@@ -55,6 +55,10 @@ pub(crate) fn apply(image: RgbaImage, backdrop: &Backdrop) -> RgbaImage {
                 .with_stops([paint(from), paint(to)]);
                 painter.gradient(size, gradient);
             }
+            // WP2 replaces this function with `Backdrop::layout` + `backdrop_layer`.
+            Background::Mesh { .. } | Background::Wallpaper { .. } | Background::Image { .. } => {
+                painter.solid_rect(size, Color::WHITE)
+            }
         }
         if shadow > 0.0 {
             let sigma = ((w.min(h) as f32 * 0.04).clamp(5.0, 32.0)) * (0.7 + shadow * 0.55);

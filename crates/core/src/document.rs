@@ -35,8 +35,32 @@ impl Rotation {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Background {
-    Solid { color: Color },
-    Gradient { from: Color, to: Color, angle: f32 },
+    Solid {
+        color: Color,
+    },
+    /// Two-colour linear gradient; `angle` in degrees, 0 points right, clockwise.
+    Gradient {
+        from: Color,
+        to: Color,
+        angle: f32,
+    },
+    /// Smooth multi-colour field (2–6 colours): each colour gets an anchor point and radius
+    /// derived from `seed`, blended in OKLab over a first-to-last linear base.
+    Mesh {
+        colors: Vec<Color>,
+        #[serde(default)]
+        seed: u32,
+    },
+    /// Built-in procedural wallpaper by its stable lowercase name
+    /// (see `snaptern_render::wallpaper_names`). Unknown names render the default preset.
+    Wallpaper {
+        name: String,
+    },
+    /// A picture from `Document::images` (images) or `VideoProject::images` (video),
+    /// scaled to cover the canvas.
+    Image {
+        image: ImageId,
+    },
 }
 
 impl Background {
@@ -67,15 +91,30 @@ impl Background {
 }
 
 /// Decorative frame around the screenshot: background, padding, rounded corners, shadow.
+///
+/// Every field has a default so documents written before a field existed load unchanged.
+/// Lengths are in canvas pixels (source pixels for video).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Backdrop {
     pub enabled: bool,
     pub background: Background,
     pub padding: f32,
     pub corner_radius: f32,
+    /// Shadow strength 0..1; ignored when `shadow_style` is set.
     pub shadow: f32,
     /// Optional fixed output aspect ratio (width / height).
     pub aspect: Option<f32>,
+    /// Gaussian sigma applied to the background in canvas px; 0 = off.
+    pub background_blur: f32,
+    /// Px between the image and the rounded frame, filled with `inset_color`.
+    pub inset: f32,
+    /// Inset fill; `None` = average colour of the image edge.
+    pub inset_color: Option<Color>,
+    /// Explicit shadow; `None` = derived from `shadow` as before.
+    pub shadow_style: Option<ShadowStyle>,
+    pub border: Option<Border>,
+    pub corner_style: CornerStyle,
 }
 
 impl Default for Backdrop {
@@ -87,7 +126,79 @@ impl Default for Backdrop {
             corner_radius: 12.0,
             shadow: 0.5,
             aspect: None,
+            background_blur: 0.0,
+            inset: 0.0,
+            inset_color: None,
+            shadow_style: None,
+            border: None,
+            corner_style: CornerStyle::Round,
         }
+    }
+}
+
+/// Explicit drop shadow under the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShadowStyle {
+    /// 0..1.
+    pub opacity: f32,
+    /// Gaussian sigma in canvas px.
+    pub blur: f32,
+    /// Offset length in canvas px.
+    pub distance: f32,
+    /// Offset direction in degrees, 0 points right, 90 points down.
+    pub angle: f32,
+}
+
+impl Default for ShadowStyle {
+    fn default() -> Self {
+        Self {
+            opacity: 0.35,
+            blur: 24.0,
+            distance: 16.0,
+            angle: 90.0,
+        }
+    }
+}
+
+/// Stroke drawn on the frame edge, inside the rounded outline.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Border {
+    pub width: f32,
+    pub color: Color,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CornerStyle {
+    /// Circular arcs.
+    #[default]
+    Round,
+    /// Superellipse ("squircle") corners with continuous curvature.
+    Continuous,
+}
+
+/// Where things go on a backdrop canvas, in output pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BackdropLayout {
+    /// Size of the whole output canvas.
+    pub canvas: Size,
+    /// The rounded card: content plus inset; shadow and border follow this rect.
+    pub frame: Rect,
+    /// Where the image itself is drawn (`frame` shrunk by `inset`).
+    pub content: Rect,
+}
+
+impl Backdrop {
+    /// Layout for an image of `width × height`: canvas grows by `padding` on every side,
+    /// then (with `aspect`) grows in one direction to that ratio with the frame centred;
+    /// `content` is `frame` inset by `inset`. Must match what `snaptern_render::export`
+    /// produced before this function existed (the existing reference images stay identical).
+    /// Disabled backdrops return the image size with frame = content = the whole canvas.
+    /// The single source of this maths for render, editor, video compositor and tools.
+    pub fn layout(&self, width: u32, height: u32) -> BackdropLayout {
+        let _ = (width, height);
+        todo!("WP1: Backdrop::layout")
     }
 }
 
@@ -322,6 +433,72 @@ mod tests {
         assert_eq!(d.hit_test(Point::new(20.0, 20.0), 1.0), Some(b));
         d.bring_to_front(a);
         assert_eq!(d.hit_test(Point::new(20.0, 20.0), 1.0), Some(a));
+    }
+
+    #[test]
+    fn old_backdrop_json_loads_unchanged() {
+        let json = r#"{"enabled":true,"background":{"kind":"gradient",
+            "from":{"r":255,"g":95,"b":109,"a":255},
+            "to":{"r":255,"g":195,"b":113,"a":255},"angle":135.0},
+            "padding":40.0,"corner_radius":8.0,"shadow":0.3,"aspect":1.5}"#;
+        let old: Backdrop = serde_json::from_str(json).unwrap();
+        let expected = Backdrop {
+            enabled: true,
+            background: Background::presets().remove(0),
+            padding: 40.0,
+            corner_radius: 8.0,
+            shadow: 0.3,
+            aspect: Some(1.5),
+            ..Backdrop::default()
+        };
+        assert_eq!(old, expected);
+    }
+
+    #[test]
+    fn old_doc_state_loads_and_new_backgrounds_round_trip() {
+        let d = doc();
+        let mut value = serde_json::to_value(&d.state).unwrap();
+        let backdrop = value["backdrop"].as_object_mut().unwrap();
+        for key in [
+            "background_blur",
+            "inset",
+            "inset_color",
+            "shadow_style",
+            "border",
+            "corner_style",
+        ] {
+            assert!(backdrop.remove(key).is_some(), "{key}");
+        }
+        let state: DocState = serde_json::from_value(value).unwrap();
+        assert_eq!(state, d.state);
+
+        for background in [
+            Background::Mesh {
+                colors: vec![Color::RED, Color::BLUE, Color::GREEN],
+                seed: 7,
+            },
+            Background::Wallpaper {
+                name: "dunes-dark".into(),
+            },
+            Background::Image { image: 3 },
+        ] {
+            let backdrop = Backdrop {
+                background,
+                shadow_style: Some(ShadowStyle::default()),
+                border: Some(Border {
+                    width: 1.0,
+                    color: Color::WHITE,
+                }),
+                corner_style: CornerStyle::Continuous,
+                ..Backdrop::default()
+            };
+            let json = serde_json::to_string(&backdrop).unwrap();
+            assert_eq!(serde_json::from_str::<Backdrop>(&json).unwrap(), backdrop);
+        }
+        let mesh: Background =
+            serde_json::from_str(r#"{"kind":"mesh","colors":[{"r":255,"g":0,"b":0,"a":255}]}"#)
+                .unwrap();
+        assert!(matches!(mesh, Background::Mesh { seed: 0, .. }));
     }
 
     #[test]

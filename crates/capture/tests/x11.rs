@@ -162,6 +162,7 @@ fn record_config(output: PathBuf) -> RecordConfig {
         microphone: false,
         system_audio: false,
         show_cursor: true,
+        cursor: None,
         output,
     }
 }

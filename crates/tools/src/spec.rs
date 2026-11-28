@@ -985,6 +985,7 @@ pub fn backdrop(spec: &BackdropSpec, width: u32, height: u32) -> Result<Backdrop
             0.0
         },
         aspect: spec.aspect.as_deref().map(parse_aspect).transpose()?,
+        ..Backdrop::default()
     })
 }
 

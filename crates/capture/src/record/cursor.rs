@@ -1,49 +1,11 @@
-//! Cursor track recorded next to a video so the editor can restyle or smooth the cursor.
+//! Cursor tracking while recording; the track types live in `snaptern_core::cursor`.
 
 use super::Clock;
-use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+pub use snaptern_core::cursor::{CursorSample, CursorTrack, cursor_track_path};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
-
-/// Cursor positions in video pixels, timestamps in seconds on the recording timeline
-/// (paused time excluded). Samples are taken at ~60 Hz and stored only when something changed.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CursorTrack {
-    pub version: u32,
-    /// Size of the captured area in video pixels.
-    pub width: u32,
-    pub height: u32,
-    pub samples: Vec<CursorSample>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct CursorSample {
-    pub t: f64,
-    pub x: f32,
-    pub y: f32,
-    /// Bit 0 left, bit 1 right, bit 2 middle.
-    pub buttons: u8,
-}
-
-impl CursorTrack {
-    pub fn load(path: &Path) -> std::io::Result<CursorTrack> {
-        let data = std::fs::read(path)?;
-        serde_json::from_slice(&data).map_err(std::io::Error::other)
-    }
-
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let data = serde_json::to_vec(self).map_err(std::io::Error::other)?;
-        std::fs::write(path, data)
-    }
-}
-
-/// `<output stem>.cursor.json` next to the recording.
-pub fn cursor_track_path(output: &Path) -> PathBuf {
-    output.with_extension("cursor.json")
-}
 
 /// Maps pointer coordinates (platform pointer space) into video pixels.
 #[derive(Debug, Clone, Copy)]
@@ -88,7 +50,13 @@ impl Tracker {
                         .last()
                         .is_none_or(|s| s.x != x || s.y != y || s.buttons != buttons);
                     if changed || t - last_t >= 1.0 {
-                        samples.push(CursorSample { t, x, y, buttons });
+                        samples.push(CursorSample {
+                            t,
+                            x,
+                            y,
+                            buttons,
+                            shape: 0,
+                        });
                         last_t = t;
                     }
                 }
@@ -110,6 +78,7 @@ impl Tracker {
             width: self.mapping.width,
             height: self.mapping.height,
             samples,
+            cursor_in_video: true,
         }
     }
 }
@@ -229,7 +198,9 @@ mod tests {
                 x: 10.0,
                 y: 20.5,
                 buttons: 1,
+                shape: 0,
             }],
+            cursor_in_video: true,
         };
         track.save(&path).unwrap();
         assert_eq!(CursorTrack::load(&path).unwrap(), track);

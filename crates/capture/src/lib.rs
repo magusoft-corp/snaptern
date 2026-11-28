@@ -4,6 +4,10 @@
 //! Backends: X11 via xcb (RandR, XShm) on Linux/X11; xdg-desktop-portal on Wayland;
 //! `xcap` on macOS and Windows. Recording runs a bundled FFmpeg subprocess
 //! (`x11grab`, `avfoundation`, `ddagrab`/`gdigrab`, or PipeWire frames piped as rawvideo).
+//!
+//! [`CursorTrack`], [`CursorSample`], [`cursor_track_path`] and [`RecordCursor`] are defined
+//! in `snaptern_core::cursor` and re-exported here; [`RecordConfig::cursor`] selects
+//! editable / baked / hidden cursor recording.
 
 #[cfg(target_os = "linux")]
 mod convert;
@@ -26,6 +30,7 @@ pub use record::{
     Recorder, set_wayland_restore_token, system_audio_supported, warm_up, wayland_restore_token,
 };
 pub use shadow::{ShadowPadding, add_window_shadow, shadow_padding};
+pub use snaptern_core::cursor::RecordCursor;
 #[cfg(target_os = "linux")]
 pub use wayland::{
     reset_denied_screenshot_permission, screenshot_permission, start_portal_registration,
@@ -275,6 +280,9 @@ pub struct RecordConfig {
     pub microphone: bool,
     pub system_audio: bool,
     pub show_cursor: bool,
+    /// Cursor handling; `None` = derived from `show_cursor`
+    /// (`RecordCursor::from_show_cursor`), the behaviour before this field existed.
+    pub cursor: Option<RecordCursor>,
     pub output: PathBuf,
 }
 

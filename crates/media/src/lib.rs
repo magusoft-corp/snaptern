@@ -5,22 +5,29 @@
 //! otherwise (see [`export_method`]).
 //!
 //! Required in the bundled ffmpeg build:
-//! - decoders: h264, hevc, vp8, vp9, av1 (libdav1d), aac, opus, vorbis, mp3, png, gif
+//! - decoders: h264, hevc, vp8, vp9, av1 (libdav1d), aac, opus, vorbis, mp3, png, gif, rawvideo
 //! - encoders: libx264, libvpx-vp9, aac, libopus, gif, png, pam (+ h264_videotoolbox / nvenc /
 //!   qsv / amf / vaapi where the platform has them)
-//! - demuxers: mov/mp4, matroska/webm, image2, png_pipe, gif, lavfi (hardware-encoder probe)
+//! - demuxers: mov/mp4, matroska/webm, image2, png_pipe, gif, rawvideo, lavfi (hardware-encoder
+//!   probe)
 //! - muxers: mp4, webm, gif, image2, image2pipe, f32le, null, framecrc
 //! - filters: setpts, asetpts, concat, overlay, scale, crop, fps, format, null, palettegen,
-//!   paletteuse, showinfo, aresample, color (lavfi source), hwupload (vaapi)
+//!   paletteuse, showinfo, aresample, atempo, color (lavfi source), hwupload (vaapi)
 //! - protocols: file, pipe
 //!
 //! CONTRACT (owned by the media agent — keep these signatures stable):
+//!
+//! * [`probe`], [`extract_frame`], [`thumbnails`], [`FrameReader`], [`AudioReader`].
+//! * [`export`] for unstyled projects (stream copy or one filter graph with markups).
+//! * [`export_composed`] for styled projects (`VideoProject::is_styled`): every output frame
+//!   is produced by a [`ComposeFn`] (the app passes `snaptern_render::Compositor`).
 
 use image::RgbaImage;
 use snaptern_core::video::{ExportOptions, VideoProject};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+mod compose_export;
 pub mod encoders;
 mod export;
 mod frames;
@@ -153,4 +160,28 @@ pub fn export(
     progress: ProgressFn,
 ) -> Result<(), MediaError> {
     export::export(project, options, overlay, output, progress)
+}
+
+/// Called once per output frame with the source time, the output time and the decoded
+/// source frame (full source resolution, RGBA); fills `out` with the canvas
+/// (`canvas.0 × canvas.1 × 4` bytes, straight-alpha RGBA).
+pub type ComposeFn<'a> = &'a mut dyn FnMut(f64, f64, RgbaImage, &mut [u8]);
+
+/// Exports a styled project to MP4, WebM or GIF at `canvas` size (`options.height` is ignored;
+/// the caller sizes the canvas). Opens one [`FrameReader`] per kept segment (reader fps =
+/// output fps / segment speed), calls `compose` for each output frame and writes the result
+/// to ffmpeg as `-f rawvideo -pix_fmt rgba`. Audio comes from the source with the same
+/// trim/cut graph plus `atempo` for speed segments (unless `options.mute`). GIF goes through
+/// a lossless temporary file for `palettegen`/`paletteuse`. Memory stays bounded (a couple
+/// of frames). Cancelling via `progress` returns [`MediaError::Cancelled`] and removes the
+/// partial output.
+pub fn export_composed(
+    project: &VideoProject,
+    options: &ExportOptions,
+    canvas: (u32, u32),
+    compose: ComposeFn,
+    output: &Path,
+    progress: ProgressFn,
+) -> Result<(), MediaError> {
+    compose_export::export_composed(project, options, canvas, compose, output, progress)
 }

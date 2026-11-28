@@ -9,6 +9,11 @@
 //!   canvas (used to burn markups into video).
 //! * [`text_size`] measures text for hit-testing and text-box layout.
 //! * [`warm_up`] loads fonts on the calling thread ahead of the first text frame.
+//! * [`render_background`], [`background_thumbnail`], [`backdrop_layer`] and
+//!   [`wallpaper_names`] draw every `Background` kind and the backdrop layer (WP2).
+//! * [`Compositor`] composes styled video frames from [`ComposeSpec`] + [`FrameState`];
+//!   [`apply_markups`] burns markups into a source frame; [`cursor_sprite`] draws the
+//!   vector cursors (WP3).
 //!
 //! Returned images contain straight-alpha sRGB pixels.
 //!
@@ -31,6 +36,9 @@
 //! no special drag API is needed. [`CanvasRenderer::invalidate`] only frees memory.
 
 mod backdrop;
+mod background;
+mod compose;
+mod cursor;
 mod editor;
 mod effects;
 mod pixels;
@@ -39,6 +47,12 @@ mod vector;
 
 use image::{RgbaImage, imageops};
 use snaptern_core::{Annotation, AnnotationId, Document, Point, Rect, Rotation, Shape};
+
+pub use background::{
+    Images, backdrop_layer, background_thumbnail, render_background, wallpaper_names,
+};
+pub use compose::{ComposeSpec, Compositor, FrameState, apply_markups};
+pub use cursor::{CursorSprite, cursor_sprite};
 
 use editor::EditorCache;
 use effects::Stage;

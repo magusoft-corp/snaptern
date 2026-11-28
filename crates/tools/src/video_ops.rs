@@ -64,6 +64,7 @@ pub fn record(params: &RecordParams) -> anyhow::Result<VideoResult> {
         microphone: params.microphone,
         system_audio: params.system_audio,
         show_cursor: params.show_cursor.unwrap_or(true),
+        cursor: None,
         output,
     };
     let recorder =

@@ -1,0 +1,102 @@
+// Shared backdrop inspector panel, used by the image editor inspector and the video inspector.
+// Rust side: crates/app/src/backdrop_ui.rs (model, tiles, apply). Skeleton from Phase 0;
+// WP6 finishes the layout (thumbnail grid, disclosure, colour tab).
+import { Theme, Segmented, GroupBox, FormRow, Toggle } from "theme.slint";
+import { Slider, ComboBox } from "std-widgets.slint";
+
+export struct BackdropTile {
+    image: image,
+    label: string,
+    selected: bool,
+}
+
+// Values shown by the panel. Keys passed to `edit` are the field names below
+// ("enabled", "padding", "radius", "inset", "shadow", "shadow-blur", "shadow-distance",
+// "blur", "aspect").
+export struct BackdropModel {
+    enabled: bool,
+    // 0 Wallpaper, 1 Gradient, 2 Color, 3 Image.
+    tab: int,
+    // Pixels, or percent of the shorter side when `padding-percent`.
+    padding: float,
+    radius: float,
+    inset: float,
+    shadow: float,
+    shadow-blur: float,
+    shadow-distance: float,
+    blur: float,
+    // Index into Auto, 16:9, 9:16, 1:1, 4:3, 3:4, 4:5, 3:2.
+    aspect: int,
+    can-blur: bool,
+    padding-percent: bool,
+}
+
+export component BackdropPanel inherits Rectangle {
+    in property <BackdropModel> model;
+    in property <[BackdropTile]> wallpapers;
+    in property <[BackdropTile]> gradients;
+    in property <[BackdropTile]> images;
+    in property <[color]> mesh-colors;
+    callback edit(string, float);
+    callback pick(int, int);
+    callback pick-color(color);
+    callback choose-image();
+    callback use-desktop-wallpaper();
+    callback shuffle();
+
+    GroupBox {
+        title: "Backdrop";
+        FormRow {
+            label: "Enabled";
+            Toggle {
+                checked: root.model.enabled;
+                label: "Backdrop";
+                toggled(on) => { root.edit("enabled", on ? 1 : 0); }
+            }
+        }
+        Segmented {
+            items: ["Wallpaper", "Gradient", "Color", "Image"];
+            current: root.model.tab;
+            changed(i) => { root.edit("tab", i); }
+        }
+        FormRow {
+            label: "Padding";
+            Slider {
+                width: 120px;
+                minimum: 0;
+                maximum: root.model.padding-percent ? 30 : 256;
+                value: root.model.padding;
+                changed(v) => { root.edit("padding", v); }
+            }
+        }
+        FormRow {
+            label: "Corners";
+            Slider {
+                width: 120px;
+                minimum: 0;
+                maximum: 64;
+                value: root.model.radius;
+                changed(v) => { root.edit("radius", v); }
+            }
+        }
+        FormRow {
+            label: "Shadow";
+            Slider {
+                width: 120px;
+                minimum: 0;
+                maximum: 1;
+                value: root.model.shadow;
+                changed(v) => { root.edit("shadow", v); }
+            }
+        }
+        FormRow {
+            label: "Aspect";
+            ComboBox {
+                width: 120px;
+                model: ["Auto", "16:9", "9:16", "1:1", "4:3", "3:4", "4:5", "3:2"];
+                current-index: root.model.aspect;
+                selected => { root.edit("aspect", self.current-index); }
+            }
+        }
+    }
+}

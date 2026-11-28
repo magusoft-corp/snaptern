@@ -1,8 +1,12 @@
 //! Video editing model: trim points, cuts and timed markups over a source recording.
 
 use crate::annotation::Annotation;
+use crate::color::Color;
+use crate::document::{Backdrop, ImageId};
+use crate::geom::Rect;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VideoFormat {
@@ -58,6 +62,171 @@ pub struct VideoProject {
     pub cuts: Vec<(f64, f64)>,
     /// Markups drawn over the video; each has a `time` range.
     pub markups: Vec<Annotation>,
+    /// Visible part of the source in source pixels; `None` = whole frame.
+    #[serde(default)]
+    pub crop: Option<Rect>,
+    /// Frame around the (cropped) video; lengths in source pixels, disabled by default.
+    #[serde(default)]
+    pub backdrop: Backdrop,
+    /// Background pictures referenced by `Background::Image`, loaded lazily.
+    #[serde(default)]
+    pub images: BTreeMap<ImageId, PathBuf>,
+    /// Zoom segments, sorted by `start`, never overlapping.
+    #[serde(default)]
+    pub zooms: Vec<ZoomSegment>,
+    #[serde(default)]
+    pub cursor: CursorStyle,
+    #[serde(default)]
+    pub motion: MotionStyle,
+    /// Playback-rate changes, sorted by `start`, never overlapping.
+    #[serde(default)]
+    pub speeds: Vec<SpeedSegment>,
+}
+
+/// A zoomed stretch of the source timeline (source seconds).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ZoomSegment {
+    /// Unique within the project; stable across edits (for selection and undo).
+    pub id: u64,
+    pub start: f64,
+    pub end: f64,
+    /// Magnification, 1.2..=5.0.
+    pub scale: f32,
+    pub target: ZoomTarget,
+    /// Jump to the zoom instead of animating with the spring.
+    #[serde(default)]
+    pub instant: bool,
+    /// Kept in the project but ignored by the camera.
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ZoomTarget {
+    /// Follow the cursor (click clusters, then the smoothed position).
+    #[default]
+    Cursor,
+    /// Fixed focus; `x`, `y` in 0..1 of the cropped source.
+    Point { x: f32, y: f32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CursorMode {
+    /// Whatever is baked into the frames; nothing drawn on top.
+    #[default]
+    Recorded,
+    /// Drawn by the compositor from the cursor track (needs `cursor_in_video == false`).
+    Styled,
+    /// No cursor drawn (the frames must not contain one either).
+    Hidden,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CursorSmoothing {
+    Off,
+    Rapid,
+    #[default]
+    Medium,
+    Smooth,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClickEffect {
+    #[default]
+    None,
+    Ring,
+    Ripple,
+}
+
+/// How the styled cursor looks and moves (used when `mode == Styled`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CursorStyle {
+    pub mode: CursorMode,
+    /// Multiplier of the natural cursor size (1.0 = 24 source px tall at 1x).
+    pub size: f32,
+    pub smoothing: CursorSmoothing,
+    pub hide_when_idle: bool,
+    /// Seconds without movement before the cursor fades out.
+    pub idle_delay: f32,
+    pub click_effect: ClickEffect,
+    pub click_color: Color,
+    /// Shrink to 0.85 for 150 ms on press.
+    pub press_scale: bool,
+    /// Lean the cursor in the direction of travel.
+    pub tilt: bool,
+    /// Draw every shape as the arrow.
+    pub always_arrow: bool,
+    /// Glide back to the first position over the final 0.7 s.
+    pub loop_to_start: bool,
+}
+
+impl Default for CursorStyle {
+    fn default() -> Self {
+        Self {
+            mode: CursorMode::Recorded,
+            size: 1.0,
+            smoothing: CursorSmoothing::Medium,
+            hide_when_idle: false,
+            idle_delay: 2.0,
+            click_effect: ClickEffect::None,
+            click_color: Color::rgba(255, 255, 255, 200),
+            press_scale: true,
+            tilt: false,
+            always_arrow: false,
+            loop_to_start: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoomMotion {
+    /// Spring 0.55 s, damping 1.0.
+    #[default]
+    Focused,
+    /// Spring 0.9 s, damping 0.9.
+    Smooth,
+}
+
+/// Camera animation and motion blur (blur amounts 0..1; `blur` scales the per-channel ones).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MotionStyle {
+    pub zoom: ZoomMotion,
+    pub blur: f32,
+    pub blur_cursor: f32,
+    pub blur_zoom: f32,
+    pub blur_pan: f32,
+}
+
+impl Default for MotionStyle {
+    fn default() -> Self {
+        Self {
+            zoom: ZoomMotion::Focused,
+            blur: 0.5,
+            blur_cursor: 1.0,
+            blur_zoom: 1.0,
+            blur_pan: 1.0,
+        }
+    }
+}
+
+/// Plays `start..end` (source seconds) at `rate` (0.25..=16, 1 = normal).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SpeedSegment {
+    pub start: f64,
+    pub end: f64,
+    pub rate: f32,
+}
+
+/// `<stem>.snaptern-video.json` next to the source: where the editor saves the project.
+pub fn project_sidecar_path(source: &Path) -> PathBuf {
+    source.with_extension("snaptern-video.json")
 }
 
 impl VideoProject {
@@ -71,6 +240,13 @@ impl VideoProject {
             trim_end: duration,
             cuts: Vec::new(),
             markups: Vec::new(),
+            crop: None,
+            backdrop: Backdrop::default(),
+            images: BTreeMap::new(),
+            zooms: Vec::new(),
+            cursor: CursorStyle::default(),
+            motion: MotionStyle::default(),
+            speeds: Vec::new(),
         }
     }
 
@@ -128,8 +304,19 @@ impl VideoProject {
         self.segments().iter().map(|(s, e)| e - s).sum()
     }
 
+    /// No cuts, no visible markups and no styling: a stream copy reproduces it exactly.
     pub fn is_plain_trim(&self) -> bool {
-        self.cuts.is_empty() && self.markups.iter().all(|m| m.hidden)
+        self.cuts.is_empty() && self.markups.iter().all(|m| m.hidden) && !self.is_styled()
+    }
+
+    /// True when export must compose frames: a crop, an enabled backdrop, an enabled zoom,
+    /// a non-recorded cursor mode or a speed change.
+    pub fn is_styled(&self) -> bool {
+        self.crop.is_some()
+            || self.backdrop.enabled
+            || self.zooms.iter().any(|z| !z.disabled)
+            || self.cursor.mode != CursorMode::Recorded
+            || self.speeds.iter().any(|s| s.rate != 1.0)
     }
 }
 
@@ -147,6 +334,38 @@ mod tests {
         assert_eq!(p.cuts, vec![(10.0, 25.0), (48.0, 60.0)]);
         assert_eq!(p.segments(), vec![(5.0, 10.0), (25.0, 48.0)]);
         assert!((p.output_duration() - 28.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn old_project_json_loads_unstyled() {
+        let json = r#"{"source":"a.mp4","duration":10.0,"width":640,"height":480,
+            "trim_start":1.0,"trim_end":9.0,"cuts":[[2.0,3.0]],"markups":[]}"#;
+        let p: VideoProject = serde_json::from_str(json).unwrap();
+        assert_eq!(p.cuts, vec![(2.0, 3.0)]);
+        assert!(!p.is_styled());
+        assert!(!p.backdrop.enabled);
+        assert_eq!(p.cursor, CursorStyle::default());
+        let back: VideoProject = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back, p);
+    }
+
+    #[test]
+    fn styled_project_round_trips() {
+        let mut p = VideoProject::new("a.mp4".into(), 10.0, 640, 480);
+        assert!(p.is_plain_trim());
+        p.zooms.push(ZoomSegment {
+            id: 1,
+            start: 1.0,
+            end: 3.0,
+            scale: 2.0,
+            target: ZoomTarget::Point { x: 0.4, y: 0.3 },
+            instant: false,
+            disabled: false,
+        });
+        p.cursor.mode = CursorMode::Styled;
+        assert!(p.is_styled() && !p.is_plain_trim());
+        let back: VideoProject = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back, p);
     }
 
     #[test]
