@@ -4,15 +4,19 @@ Snaptern takes screenshots and screen recordings, lets you mark them up, read te
 
 ## Capture
 
-| Shortcut (Ctrl on Windows/Linux) | What it does |
+| Shortcut (⌥ Option on macOS) | What it does |
 |---|---|
-| **Cmd+Shift+4** | Capture an area. Drag a box; Shift keeps it square; arrow keys move the cursor by one pixel. Press **Space** to switch to window mode. |
-| **Cmd+Shift+3** | Capture the full screen under the cursor. |
-| **Cmd+Shift+6** | Capture a window (with a soft shadow, which you can turn off in Settings). |
-| **Cmd+Shift+7** | Capture the last area again. |
-| **Cmd+Shift+5** | Record the screen, an area or a window. |
-| **Cmd+Shift+2** | Copy text from an area (OCR). |
-| **Cmd+Shift+C** | Pick a color from the screen. |
+| **Alt+Shift+4** | Capture an area. Drag a box; Shift keeps it square; arrow keys move the cursor by one pixel. Press **Space** to switch to window mode. |
+| **Alt+Shift+3** | Capture the full screen under the cursor. |
+| **Alt+Shift+6** | Capture a window (with a soft shadow, which you can turn off in Settings). |
+| **Alt+Shift+7** | Capture the last area again. |
+| **Alt+Shift+5** | Record the screen, an area or a window. |
+| **Alt+Shift+2** | Copy text from an area (OCR). |
+| **Alt+Shift+C** | Pick a color from the screen. |
+
+Every screenshot is copied to the clipboard and announced with a notification: click it to open the editor, or choose **Save**.
+Screenshots are saved to `Pictures/Screenshots` and recordings to `Videos/Screencasts` (Windows: `Videos/Screen Recordings`, macOS: Desktop).
+On first launch Snaptern asks for screen-capture permission and turns on **Open at login**.
 
 You can also start captures from the menu-bar (tray) icon, the Home window, or the command line: `snaptern area`, `snaptern screen --delay 5`, `snaptern record`.
 On Linux Wayland, bind these commands to keys in your desktop's keyboard settings.
@@ -22,7 +26,9 @@ While selecting, a magnifier shows the pixels under the cursor and the selection
 
 ## Edit an image
 
-Pick a tool from the toolbar or press its letter.
+Pick a tool from the toolbar or press its letter; hover a tool for a description, keep hovering for an animated preview.
+Text in the image is recognized automatically: drag over it to select and copy it, double-click a line to edit it.
+Snaptern is also an image viewer: open one or more images and use ← / → to move through them and the rest of the folder.
 
 | Key | Tool | Key | Tool |
 |---|---|---|---|

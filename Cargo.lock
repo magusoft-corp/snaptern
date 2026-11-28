@@ -5396,7 +5396,7 @@ dependencies = [
 
 [[package]]
 name = "snaptern"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -5425,7 +5425,7 @@ dependencies = [
 
 [[package]]
 name = "snaptern-capture"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ashpd",
  "image",
@@ -5447,7 +5447,7 @@ dependencies = [
 
 [[package]]
 name = "snaptern-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -5462,7 +5462,7 @@ dependencies = [
 
 [[package]]
 name = "snaptern-media"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "libc",
@@ -5474,7 +5474,7 @@ dependencies = [
 
 [[package]]
 name = "snaptern-ml"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "imageproc",
@@ -5491,7 +5491,7 @@ dependencies = [
 
 [[package]]
 name = "snaptern-render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "parley 0.13.0",

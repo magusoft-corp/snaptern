@@ -15,6 +15,9 @@ Everything runs offline on your device. It is free and open source under the GNU
 - **Quick markup** right on the frozen screen, then copy, save, pin, OCR or record that area.
 - **Annotate** with arrows (straight or curved), lines, shapes, pen with shape recognition, highlighter, text, numbered steps, blur, pixelate, redact, spotlight, magnifier and ruler; hand-drawn style, shadows and line styles.
 - **Backdrops** with gradients, padding, rounded corners and shadow; combine several screenshots on one canvas.
+- **Notify, don't interrupt**: captures go to the clipboard and a notification; click it to edit.
+- **Live Text**: text in every screenshot is selectable and copyable; double-click a line to edit it.
+- **Image viewer**: open several images (or a folder's worth) and flip through them with the arrow keys.
 - **Text recognition (OCR)** for English, European languages, Chinese, Japanese and Korean (PaddleOCR PP-OCRv5); QR codes; automatic redaction of emails, phone and card numbers.
 - **Color tools**: picker with HEX/RGB/HSL/OKLCH, average and text color, WCAG and APCA contrast checker.
 - **Background removal** (U²-Netp, BiRefNet-lite).
@@ -22,7 +25,7 @@ Everything runs offline on your device. It is free and open source under the GNU
 - **Record** the screen, a window or an area with microphone and system audio, pause and resume.
 - **Edit video**: lossless trims, cuts, timed markups, and export to MP4, WebM or GIF.
 - **Projects** (`.snaptern`) keep every annotation editable.
-- Global shortcuts, a menu-bar/tray icon and a command line (`snaptern area`, `snaptern record`).
+- Global shortcuts (Alt+Shift+4 area, +3 screen, +5 record), a menu-bar/tray icon and a command line (`snaptern area`, `snaptern record`).
 
 ## Screens
 
