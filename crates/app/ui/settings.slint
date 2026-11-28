@@ -445,6 +445,9 @@ export component SettingsWindow inherits Window {
     in property <bool> system-audio-supported: true;
     in property <string> system-audio-note;
     in-out property <bool> record-show-clicks;
+    in-out property <bool> record-show-cursor: true;
+    // Clicks are tracked everywhere but on Wayland.
+    in property <bool> clicks-supported: true;
 
     // Text recognition & AI
     in property <[OcrLanguage]> ocr-languages;
@@ -833,8 +836,16 @@ export component SettingsWindow inherits Window {
                         RowSeparator { }
 
                         SwitchRow {
+                            label: "Show mouse pointer";
+                            checked <=> root.record-show-cursor;
+                            toggled(on) => { root.set-bool("record-show-cursor", on); }
+                        }
+
+                        if root.clicks-supported: RowSeparator { }
+
+                        if root.clicks-supported: SwitchRow {
                             label: "Show mouse clicks";
-                            detail: "Draws a ripple around the pointer when you click.";
+                            detail: "Draws a ripple where you click. Turn it on or off for each video in the editor.";
                             checked <=> root.record-show-clicks;
                             toggled(on) => { root.set-bool("record-show-clicks", on); }
                         }

@@ -334,6 +334,8 @@ fn populate(app: &Rc<App>, ui: &SettingsUi, live: bool) {
     w.set_system_audio_note(system_audio.err().unwrap_or_default().into());
     w.set_record_system_audio(s.record_system_audio && system_audio.is_ok());
     w.set_record_show_clicks(s.record_show_clicks);
+    w.set_record_show_cursor(s.record_show_cursor);
+    w.set_clicks_supported(snaptern_capture::cursor_tracking_supported());
 
     ui.languages.set_vec(language_rows(&s.ocr_languages));
     w.set_ocr_languages(ModelRc::from(ui.languages.clone()));
@@ -374,6 +376,7 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
                     "record-microphone" => s.record_microphone = value,
                     "record-system-audio" => s.record_system_audio = value,
                     "record-show-clicks" => s.record_show_clicks = value,
+                    "record-show-cursor" => s.record_show_cursor = value,
                     "ocr-join-lines" => s.ocr_join_lines = value,
                     other => log::warn!("unknown setting {other}"),
                 }
@@ -968,7 +971,7 @@ fn background_model_name() -> &'static str {
 }
 
 /// Whether the recorder can capture what the computer plays, or why not.
-fn system_audio_support() -> Result<(), &'static str> {
+pub(crate) fn system_audio_support() -> Result<(), &'static str> {
     if cfg!(target_os = "linux") {
         Ok(())
     } else if cfg!(target_os = "macos") {

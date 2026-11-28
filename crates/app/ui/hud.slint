@@ -10,13 +10,15 @@ export component CountdownWindow inherits Window {
     always-on-top: true;
     background: transparent;
     default-font-family: Theme.font-family;
-    preferred-width: 220px;
-    preferred-height: 220px;
+    preferred-width: hint == "" ? 220px : 300px;
+    preferred-height: hint == "" ? 220px : 300px;
     forward-focus: keys;
 
     in property <int> seconds: 3;
     in property <int> total: 3;
     in property <image> backdrop;
+    // Optional advice under the badge.
+    in property <string> hint;
     callback cancel();
 
     Image {
@@ -27,6 +29,7 @@ export component CountdownWindow inherits Window {
     }
 
     badge := Rectangle {
+        y: root.hint == "" ? (parent.height - self.height) / 2 : (parent.height - self.height - hint-box.height - 12px) / 2;
         width: 168px;
         height: 168px;
         border-radius: 38px;
@@ -64,6 +67,25 @@ export component CountdownWindow inherits Window {
             color: #ffffff80;
             font-size: 11px;
             horizontal-alignment: center;
+        }
+    }
+
+    hint-box := Rectangle {
+        y: badge.y + badge.height + 12px;
+        width: min(parent.width - 16px, 280px);
+        height: root.hint == "" ? 0 : hint-text.preferred-height + 16px;
+        visible: root.hint != "";
+        border-radius: 12px;
+        background: #1c1c1ee0;
+        hint-text := Text {
+            x: 12px;
+            width: parent.width - 24px;
+            text: root.hint;
+            color: #ffffffd9;
+            font-size: 12px;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 
