@@ -369,13 +369,22 @@ pub fn handle_error(app: &Rc<App>, error: CaptureError) {
 /// Saves an image to the configured folder using the filename template, format and
 /// counter from settings; adds it to recents. Returns the written path.
 pub fn save_image(app: &Rc<App>, image: &image::RgbaImage) -> anyhow::Result<PathBuf> {
+    save_image_taken(app, image, chrono::Local::now())
+}
+
+/// Like [`save_image`], naming the file after the moment the capture was `taken`.
+pub fn save_image_taken(
+    app: &Rc<App>,
+    image: &image::RgbaImage,
+    taken: chrono::DateTime<chrono::Local>,
+) -> anyhow::Result<PathBuf> {
     let settings = app.settings.borrow().clone();
     let path = save_path(
         &settings,
         "Screenshot",
         settings.image_format.extension(),
         image.dimensions(),
-        chrono::Local::now(),
+        taken,
     );
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;

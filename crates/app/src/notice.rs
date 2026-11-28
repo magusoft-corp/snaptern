@@ -126,7 +126,12 @@ pub fn forget_capture(cached: &Path) {
 /// Saves an unsaved capture with the usual name and folder; it then leaves the cache.
 pub fn save_cached(app: &Rc<App>, cached: &Path) -> anyhow::Result<PathBuf> {
     let image = image::open(cached)?.to_rgba8();
-    let path = crate::capture_flow::save_image(app, &image)?;
+    // Named after when it was taken, as Recent shows it.
+    let taken = std::fs::metadata(cached)
+        .and_then(|m| m.modified())
+        .map(chrono::DateTime::<chrono::Local>::from)
+        .unwrap_or_else(|_| chrono::Local::now());
+    let path = crate::capture_flow::save_image_taken(app, &image, taken)?;
     mark_saved(cached, &path);
     Ok(path)
 }

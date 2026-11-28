@@ -1709,6 +1709,33 @@ impl Editor {
         self.render_preview();
     }
 
+    /// Right-click on a zoom: off (kept in the lane, dimmed) or back on.
+    fn zoom_toggled(&self, id: u64) {
+        let off = self
+            .state
+            .borrow()
+            .project
+            .zooms
+            .iter()
+            .find(|z| z.id == id)
+            .is_some_and(|z| !z.disabled);
+        self.style_edit("zoom-toggle", |st| {
+            apply_zoom_edit(
+                &mut st.project,
+                Some(id),
+                "disabled",
+                if off { 1.0 } else { 0.0 },
+            )
+        });
+        self.toast(if off {
+            "Zoom turned off"
+        } else {
+            "Zoom turned on"
+        });
+        self.sync_style();
+        self.render_preview();
+    }
+
     fn select_zoom(&self, id: Option<u64>) {
         self.style.borrow_mut().selected_zoom = id;
         if id.is_some() {
@@ -1796,9 +1823,12 @@ impl Editor {
                 Rect::new(c.x / pw, c.y / ph, c.width / pw, c.height / ph)
             });
             if let Some(z) = st.project.zooms.iter_mut().find(|z| z.id == id) {
+                // The camera can't look past the edges: keep the dot where the zoomed view
+                // can be centred, so the dot and its frame agree.
+                let half = 0.5 / z.scale.max(1.0);
                 z.target = ZoomTarget::Point {
-                    x: ((sx - c.x) / c.width.max(1e-6)).clamp(0.0, 1.0),
-                    y: ((sy - c.y) / c.height.max(1e-6)).clamp(0.0, 1.0),
+                    x: ((sx - c.x) / c.width.max(1e-6)).clamp(half, 1.0 - half),
+                    y: ((sy - c.y) / c.height.max(1e-6)).clamp(half, 1.0 - half),
                 };
             }
         }
@@ -1920,6 +1950,8 @@ pub(super) fn connect(editor: &Rc<Editor>) {
         .caption_text(index.max(0) as usize, &text));
     on!(on_zoom_add, |e, time| e.zoom_add(f64::from(time)));
     on!(on_zoom_selected, |e, id| e.zoom_clicked(id as u64));
+    on!(on_zoom_toggled, |e, id| e.zoom_toggled(id as u64));
+    on!(on_speed_toggled, |e, id| e.speed_toggled(id));
     on!(on_zoom_open, |e, id| e.open_zoom_settings(id as u64));
     on!(on_speed_add, |e, time| e.speed_add(f64::from(time)));
     on!(on_speed_selected, |e, id| e

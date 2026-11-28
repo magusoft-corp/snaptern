@@ -1740,7 +1740,10 @@ impl Editor {
 
     fn sync_export_choices(&self) {
         let (heights, rates) = self.export_choices();
+        let gif = self.window.get_export_format() == 2;
         let label = |v: &Option<u32>, unit: &str| match v {
+            // GIFs default to 15 fps, not the recording's rate.
+            None if gif && unit == "fps" => SharedString::from("15 fps"),
             None => SharedString::from("Original"),
             Some(2160) if unit == "p" => "4K".into(),
             Some(n) if unit == "p" => format!("{n}p").into(),

@@ -554,17 +554,27 @@ fn modified_label(path: &Path, now: SystemTime) -> String {
         .unwrap_or_default()
 }
 
-fn row_for(path: &Path, now: SystemTime) -> HomeRecent {
+fn row_for(
+    path: &Path,
+    now: SystemTime,
+    settings: &snaptern_core::settings::Settings,
+) -> HomeRecent {
     let unsaved = crate::notice::is_unsaved_capture(path);
     let name = if unsaved {
-        // The cache file is named by a timestamp; show what it is instead.
-        match modified_time(path) {
-            Some(m) => format!(
-                "Screenshot {}",
-                chrono::DateTime::<chrono::Local>::from(m).format("%H.%M.%S")
-            ),
-            None => "Screenshot".into(),
-        }
+        // The cache file is named by a timestamp; show the name saving will give it.
+        let taken = modified_time(path)
+            .map(chrono::DateTime::<chrono::Local>::from)
+            .unwrap_or_else(chrono::Local::now);
+        crate::capture_flow::save_path(
+            settings,
+            "Screenshot",
+            settings.image_format.extension(),
+            (0, 0),
+            taken,
+        )
+        .file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Screenshot".into())
     } else {
         path.file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -602,12 +612,13 @@ fn refresh_recents(app: &Rc<App>, home: &Rc<Home>) {
         crate::notice::unsaved_captures(),
     );
     let now = SystemTime::now();
+    let settings = app.settings.borrow().clone();
     // Keep thumbnails that are already on screen to avoid flicker.
     let old: Vec<HomeRecent> = home.recents.iter().collect();
     let rows: Vec<HomeRecent> = paths
         .iter()
         .map(|path| {
-            let mut row = row_for(path, now);
+            let mut row = row_for(path, now, &settings);
             if let Some(prev) = old.iter().find(|o| o.path == row.path && o.loaded) {
                 row.thumb = prev.thumb.clone();
                 row.loaded = true;

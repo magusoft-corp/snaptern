@@ -25,6 +25,8 @@ component ZoomBar inherits Rectangle {
     callback open();
     // Pointer over the bar (for the window's shared tooltip).
     callback hovered(bool, length, length, length, length);
+    // Right-click: turn the section off or back on.
+    callback toggled();
 
     property <int> mode;
     property <float> start0;
@@ -79,6 +81,9 @@ component ZoomBar inherits Rectangle {
             root.hovered(self.has-hover, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
         }
         pointer-event(event) => {
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                root.toggled();
+            }
             if (event.button == PointerEventButton.left) {
                 if (event.kind == PointerEventKind.down) {
                     root.start0 = zoom.start;
@@ -125,6 +130,7 @@ export component ZoomLane inherits Rectangle {
     callback open(id: int);
     callback time-changed(id: int, start: float, end: float, mode: int, final: bool);
     callback auto-zoom();
+    callback toggled(id: int);
     // Hover of the wand button, for the window's shared tooltip.
     callback tip-hover(string, bool, length, length, length, length);
 
@@ -192,6 +198,7 @@ export component ZoomLane inherits Rectangle {
         time-changed(start, end, mode, final) => { root.time-changed(row.id, start, end, mode, final); }
         selected => { root.selected(row.id); }
         open => { root.open(row.id); }
+        toggled => { root.toggled(row.id); }
         hovered(on, x, y, w, h) => {
             root.tip-hover(root.kind == "Speed" ? "speed-section" : "zoom-section", on, x, y, w, h);
         }

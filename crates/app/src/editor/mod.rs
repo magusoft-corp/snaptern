@@ -1105,6 +1105,14 @@ impl EditorWin {
         } else {
             format!("{pw} × {ph} px")
         };
+        // With a backdrop the saved image is the whole canvas.
+        let bd = &ed.doc.state.backdrop;
+        let size = if bd.enabled {
+            let c = bd.layout(pw.max(1.0) as u32, ph.max(1.0) as u32).canvas;
+            format!("{size}  ·  saves {} × {} px", c.width, c.height)
+        } else {
+            size
+        };
         w.set_size_text(size.into());
         let hint = if ed.editing.is_some() {
             format!(

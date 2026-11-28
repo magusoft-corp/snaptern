@@ -344,7 +344,7 @@ fn populate(app: &Rc<App>, ui: &SettingsUi, live: bool) {
     w.set_update_status(
         match (latest, s.updates.last_check) {
             (Some(v), _) => crate::update::available_text(v),
-            (None, Some(_)) => "Snaptern is up to date".to_string(),
+            (None, Some(t)) => crate::update::up_to_date_text(Some(t)),
             (None, None) => String::new(),
         }
         .into(),

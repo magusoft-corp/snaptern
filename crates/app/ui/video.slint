@@ -184,6 +184,8 @@ export component VideoWindow inherits Window {
     callback zoom-open(id: int);
     // mode: 1 move, 2 start edge, 3 end edge
     callback zoom-time(id: int, start: float, end: float, mode: int, final: bool);
+    callback zoom-toggled(id: int);
+    callback speed-toggled(id: int);
     callback zoom-point(x: float, y: float, final: bool);
     callback export-canvas-changed(preset: int);
     // Speed sections: rows reuse the zoom lane's row type (`label` is the rate, e.g. "2×").
@@ -924,6 +926,7 @@ export component VideoWindow inherits Window {
                 selected(id) => { root.zoom-selected(id); }
                 open(id) => { root.zoom-open(id); }
                 time-changed(id, start, end, mode, final) => { root.zoom-time(id, start, end, mode, final); }
+                toggled(id) => { root.zoom-toggled(id); }
                 auto-zoom => { root.auto-zoom(); }
                 tip-hover(key, on, x, y, w, h) => { root.tip-hover(key, on, x, y, w, h); }
             }
@@ -943,6 +946,7 @@ export component VideoWindow inherits Window {
                 selected(id) => { root.speed-selected(id); }
                 open(id) => { root.speed-cycle(id); }
                 time-changed(id, start, end, mode, final) => { root.speed-time(id, start, end, mode, final); }
+                toggled(id) => { root.speed-toggled(id); }
                 tip-hover(key, on, x, y, w, h) => { root.tip-hover(key, on, x, y, w, h); }
             }
         }

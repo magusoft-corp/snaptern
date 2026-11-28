@@ -187,6 +187,28 @@ pub fn check(manual: bool) {
     });
 }
 
+/// "Snaptern is up to date · checked at 14:02" (the time of the last check, when known).
+pub fn up_to_date_text(checked: Option<u64>) -> String {
+    let when = checked
+        .and_then(|t| chrono::DateTime::from_timestamp(t as i64, 0))
+        .map(|t| {
+            let local = t.with_timezone(&chrono::Local);
+            if local.date_naive() == chrono::Local::now().date_naive() {
+                format!(" · checked at {}", local.format("%H:%M"))
+            } else {
+                format!(" · checked {}", local.format("%Y-%m-%d"))
+            }
+        })
+        .unwrap_or_default();
+    format!("Snaptern is up to date{when}")
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 fn finish(result: Result<Release, String>, manual: bool) {
     STATE.with(|s| s.checking.set(false));
     let Some(app) = app() else { return };
@@ -233,7 +255,7 @@ fn finish(result: Result<Release, String>, manual: bool) {
     if newer {
         crate::settings_window::set_update_status(&available_text(&release.version), true);
     } else {
-        crate::settings_window::set_update_status("Snaptern is up to date", false);
+        crate::settings_window::set_update_status(&up_to_date_text(Some(now_secs())), false);
     }
     if notify {
         crate::notice::update_available(&release.version);

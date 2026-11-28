@@ -132,12 +132,12 @@ pub fn content(key: &str) -> Option<TipContent> {
         "speed-section" => (
             "Speed Section",
             "",
-            "Plays this part faster or slower, in the export too. Double-click to change the speed, drag the ends to resize, Delete removes it.",
+            "Plays this part faster or slower, in the export too. Double-click to change the speed, right-click to turn it off, drag the ends to resize, Delete removes it.",
         ),
         "zoom-section" => (
             "Zoom",
             "",
-            "Double-click or press Return for its settings. Drag to move, drag the ends to resize, Delete removes it.",
+            "Double-click or press Return for its settings, right-click to turn it off. Drag to move, drag the ends to resize, Delete removes it.",
         ),
         "auto-zoom" => (
             "Add Zooms from Clicks",

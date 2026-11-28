@@ -98,7 +98,8 @@ pub fn speed_rows(project: &VideoProject, selected: Option<usize>) -> Vec<VideoZ
             end: s.end as f32,
             label: super::model::format_rate(f64::from(s.rate)).into(),
             selected: selected == Some(i),
-            disabled: false,
+            // At 1× a section changes nothing (turned off with a right-click).
+            disabled: (s.rate - 1.0).abs() < 1e-3,
         })
         .collect()
 }
@@ -170,6 +171,25 @@ impl Editor {
             None => false,
         });
         self.select_speed(Some(i));
+    }
+
+    /// Right-click on a section: off (1×, kept in the lane) or back to 2×.
+    pub(super) fn speed_toggled(&self, id: i32) {
+        let Some(i) = index(id) else { return };
+        let mut off = false;
+        self.speed_edit(|p| match p.speeds.get_mut(i) {
+            Some(s) => {
+                off = (s.rate - 1.0).abs() >= 1e-3;
+                s.rate = if off { 1.0 } else { RATES[0] };
+                true
+            }
+            None => false,
+        });
+        self.toast(if off {
+            "Speed section turned off"
+        } else {
+            "Speed section turned on"
+        });
     }
 
     pub(super) fn speed_time(&self, id: i32, start: f64, end: f64, mode: i32, done: bool) {
