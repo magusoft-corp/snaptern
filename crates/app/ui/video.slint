@@ -2,7 +2,7 @@ import { Theme, ToolButton, PillButton, Segmented, ColorSwatch, VSeparator, Shee
 import { VideoMarkup, VideoCut, VideoTick, Timeline } from "video-timeline.slint";
 import { EdTip, TipCard } from "editor-widgets.slint";
 // Styling (video/style.rs): inspector, zoom lane, fixed zoom focus.
-import { VideoInspector, VideoZoomModel, VideoCursorModel, ZoomFocus } from "video-inspector.slint";
+import { VideoInspector, VideoZoomModel, VideoCursorModel, VideoCameraModel, ZoomFocus } from "video-inspector.slint";
 import { ZoomLane, VideoZoomRow } from "video-zoom-lane.slint";
 import { BackdropModel, BackdropTile } from "backdrop-panel.slint";
 
@@ -145,6 +145,7 @@ export component VideoWindow inherits Window {
     in property <[color]> mesh-colors;
     in property <VideoZoomModel> zoom;
     in property <VideoCursorModel> cursor-style;
+    in property <VideoCameraModel> camera;
     in property <[VideoZoomRow]> zooms;
     in property <bool> can-auto-zoom;
     in property <bool> zoom-dot-visible;
@@ -169,6 +170,7 @@ export component VideoWindow inherits Window {
     callback zoom-delete();
     callback auto-zoom();
     callback cursor-edit(key: string, value: float);
+    callback camera-edit(key: string, value: float);
     callback zoom-add(time: float);
     callback zoom-selected(id: int);
     callback zoom-open(id: int);
@@ -628,6 +630,7 @@ export component VideoWindow inherits Window {
                 mesh-colors: root.mesh-colors;
                 zoom: root.zoom;
                 cursor: root.cursor-style;
+                camera: root.camera;
                 tab-changed => { root.inspector-changed(); }
                 backdrop-edit(key, value) => { root.backdrop-edit(key, value); }
                 backdrop-pick(tab, index) => { root.backdrop-pick(tab, index); }
@@ -640,6 +643,7 @@ export component VideoWindow inherits Window {
                 zoom-delete => { root.zoom-delete(); }
                 auto-zoom => { root.auto-zoom(); }
                 cursor-edit(key, value) => { root.cursor-edit(key, value); }
+                camera-edit(key, value) => { root.camera-edit(key, value); }
             }
             }
 

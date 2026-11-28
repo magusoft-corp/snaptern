@@ -7,7 +7,7 @@
 
 use super::{Editor, State};
 use crate::backdrop_ui;
-use crate::{BackdropTile, VideoCursorModel, VideoZoomModel, VideoZoomRow};
+use crate::{BackdropTile, VideoCameraModel, VideoCursorModel, VideoZoomModel, VideoZoomRow};
 use image::RgbaImage;
 use slint::{ModelRc, SharedString};
 use snaptern_core::cursor::{CursorTrack, cursor_track_path};
@@ -354,6 +354,60 @@ pub fn zoom_model(
     }
 }
 
+pub fn camera_model(project: &VideoProject) -> VideoCameraModel {
+    use snaptern_core::video::{CameraShape, Corner};
+    let c = &project.camera;
+    VideoCameraModel {
+        available: snaptern_core::video::camera_path(&project.source).is_file(),
+        enabled: c.enabled,
+        shape: match c.shape {
+            CameraShape::Circle => 0,
+            CameraShape::Rounded => 1,
+            CameraShape::Square => 2,
+        },
+        size: c.size,
+        corner: match c.corner {
+            Corner::TopLeft => 0,
+            Corner::TopRight => 1,
+            Corner::BottomLeft => 2,
+            Corner::BottomRight => 3,
+        },
+        mirror: c.mirror,
+    }
+}
+
+/// Applies one Camera-tab edit; returns whether the overlay changed.
+pub fn apply_camera_edit(
+    camera: &mut snaptern_core::video::CameraOverlay,
+    key: &str,
+    value: f32,
+) -> bool {
+    use snaptern_core::video::{CameraShape, Corner};
+    let before = *camera;
+    match key {
+        "enabled" => camera.enabled = value > 0.5,
+        "shape" => {
+            camera.shape = match value as i32 {
+                1 => CameraShape::Rounded,
+                2 => CameraShape::Square,
+                _ => CameraShape::Circle,
+            }
+        }
+        "size" => camera.size = value.clamp(0.1, 0.5),
+        "corner" => {
+            camera.corner = match value as i32 {
+                0 => Corner::TopLeft,
+                1 => Corner::TopRight,
+                2 => Corner::BottomLeft,
+                _ => Corner::BottomRight,
+            }
+        }
+        "mirror" => camera.mirror = value > 0.5,
+        _ => {}
+    }
+    *camera != before
+}
+
 pub fn cursor_model(project: &VideoProject, track: Option<&CursorTrack>) -> VideoCursorModel {
     let c = &project.cursor;
     let can_style = can_style_cursor(track);
@@ -651,6 +705,27 @@ pub struct Styler {
     timelines: Option<Timelines>,
     compositor: Option<(ComposeKey, Compositor)>,
     images: HashMap<ImageId, Arc<RgbaImage>>,
+    /// The webcam video of the current project, read as the preview moves.
+    camera: Option<(PathBuf, snaptern_media::CameraFeed)>,
+}
+
+/// Largest side of webcam frames decoded for the bubble.
+const CAMERA_MAX_SIDE: u32 = 720;
+
+impl Styler {
+    /// The webcam frame at source time `t`, when the project shows the camera.
+    fn camera_frame(&mut self, project: &VideoProject, t: f64) -> Option<&RgbaImage> {
+        if !project.camera.enabled {
+            return None;
+        }
+        let path = snaptern_core::video::camera_path(&project.source);
+        if self.camera.as_ref().is_none_or(|(p, _)| *p != path) {
+            let feed = snaptern_media::CameraFeed::new(&path, 30.0, CAMERA_MAX_SIDE);
+            self.camera = Some((path, feed));
+        }
+        let (_, feed) = self.camera.as_mut()?;
+        feed.frame_at(t - project.camera.offset)
+    }
 }
 
 impl Styler {
@@ -748,10 +823,20 @@ impl Styler {
             blur: project.motion,
             fast: true,
         };
-        let (_, compositor) = self.compositor.as_mut().expect("created above");
-        let image = compositor.frame(&source, &state).clone();
+        let (mut image, content) = {
+            let (_, compositor) = self.compositor.as_mut().expect("created above");
+            (
+                compositor.frame(&source, &state).clone(),
+                compositor.content_in_output(camera),
+            )
+        };
+        let overlay = project.camera;
+        if let Some(frame) = self.camera_frame(project, position) {
+            let (w, h) = image.dimensions();
+            snaptern_render::draw_camera(&mut image, w, h, frame, &overlay);
+        }
         let view = ViewMap {
-            content: compositor.content_in_output(camera),
+            content,
             visible: ViewMap::IDENTITY.visible,
             crop: crop_fraction(project),
         };
@@ -782,6 +867,13 @@ pub fn export_styled(
         cursor,
     };
     let mut compositor = Compositor::new(spec);
+    let mut camera_feed = project.camera.enabled.then(|| {
+        snaptern_media::CameraFeed::new(
+            &snaptern_core::video::camera_path(&project.source),
+            f64::from(options.fps.unwrap_or(30).max(1)),
+            CAMERA_MAX_SIDE,
+        )
+    });
     let mut prev: Option<(Camera, Option<CursorState>)> = None;
     let mut compose = |source_t: f64, output_t: f64, mut frame: RgbaImage, out: &mut [u8]| {
         snaptern_render::apply_markups(&mut frame, &project.markups, source_t);
@@ -796,6 +888,11 @@ pub fn export_styled(
             fast: false,
         };
         compositor.frame_into(&frame, &state, out);
+        if let Some(feed) = camera_feed.as_mut()
+            && let Some(cam) = feed.frame_at(source_t - project.camera.offset)
+        {
+            snaptern_render::draw_camera(out, canvas.0, canvas.1, cam, &project.camera);
+        }
         prev = Some((camera, cursor));
     };
     snaptern_media::export_composed(project, options, canvas, &mut compose, output, progress)
@@ -904,6 +1001,8 @@ impl Editor {
                 sty.saved = Some(st.project.clone());
             }
             None => {
+                // A webcam recorded with the screen shows from the start.
+                st.project.camera.enabled = snaptern_core::video::camera_path(&source).is_file();
                 if let Some(preset) = self.app.settings.borrow().video_style.clone() {
                     st.project.backdrop = preset.backdrop;
                     st.project.cursor = preset.cursor;
@@ -1022,6 +1121,7 @@ impl Editor {
         super::update_model(&self.zoom_rows, rows, |a, b| a.id == b.id);
         w.set_zoom(zoom_model(&st.project, sty.selected_zoom, track));
         w.set_cursor_style(cursor_model(&st.project, track));
+        w.set_camera(camera_model(&st.project));
         w.set_can_auto_zoom(track.is_some());
 
         let short = short_side(&st.project);
@@ -1264,6 +1364,15 @@ impl Editor {
         self.sync_style();
     }
 
+    fn camera_edit(&self, key: &str, value: f32) {
+        let key_name = format!("camera-{key}");
+        self.style_edit(&key_name, |st| {
+            apply_camera_edit(&mut st.project.camera, key, value)
+        });
+        self.sync_style();
+        self.render_preview();
+    }
+
     fn select_zoom(&self, id: Option<u64>) {
         self.style.borrow_mut().selected_zoom = id;
         if id.is_some() {
@@ -1460,6 +1569,7 @@ pub(super) fn connect(editor: &Rc<Editor>) {
     on!(on_zoom_delete, |e| e.zoom_delete());
     on!(on_auto_zoom, |e| e.auto_zoom());
     on!(on_cursor_edit, |e, key, value| e.cursor_edit(&key, value));
+    on!(on_camera_edit, |e, key, value| e.camera_edit(&key, value));
     on!(on_zoom_add, |e, time| e.zoom_add(f64::from(time)));
     on!(on_zoom_selected, |e, id| e.select_zoom(Some(id as u64)));
     on!(on_zoom_open, |e, id| e.open_zoom_settings(id as u64));

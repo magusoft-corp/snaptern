@@ -340,6 +340,30 @@ pub struct VideoStyleSpec {
     /// `[start, end, rate]` playback-rate changes (rate 0.25–16).
     #[serde(default)]
     pub speed: Vec<[f64; 3]>,
+    /// Webcam bubble from `<video>.camera.mp4` (recorded with "Record camera"). Shown by
+    /// default when that file exists; `{"enabled": false}` hides it.
+    #[serde(default)]
+    pub camera: Option<CameraSpec>,
+}
+
+/// Webcam picture-in-picture.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CameraSpec {
+    /// Show the webcam (default true when the camera video exists).
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    /// circle (default), rounded or square.
+    #[serde(default)]
+    pub shape: Option<String>,
+    /// Bubble size as a fraction of the shorter side, 0.1–0.5 (default 0.24).
+    #[serde(default)]
+    pub size: Option<f32>,
+    /// top-left, top-right, bottom-left or bottom-right (default).
+    #[serde(default)]
+    pub corner: Option<String>,
+    /// Mirror the camera (default true).
+    #[serde(default)]
+    pub mirror: Option<bool>,
 }
 
 /// Everything applied to one image.

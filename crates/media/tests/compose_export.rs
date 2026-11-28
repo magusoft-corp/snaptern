@@ -606,3 +606,33 @@ fn five_minute_1080p_export_peak_rss() {
     assert!(peak < 300.0, "peak RSS {peak:.0} MB");
     drop(dir);
 }
+
+#[test]
+fn camera_feed_streams_forward_and_reopens_on_jumps() {
+    let Some(ffmpeg) = snaptern_media::ffmpeg_path() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cam.mp4");
+    let ok = std::process::Command::new(ffmpeg)
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg("testsrc=duration=3:size=160x120:rate=30")
+        .args(["-pix_fmt", "yuv420p"])
+        .arg(&path)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    let mut feed = snaptern_media::CameraFeed::new(&path, 30.0, 100);
+    let first = feed.frame_at(0.0).expect("first frame").clone();
+    assert!(first.width() <= 100 && first.height() <= 100);
+    for i in 1..20 {
+        assert!(feed.frame_at(f64::from(i) / 30.0).is_some());
+    }
+    let later = feed.frame_at(2.5).expect("after a jump").clone();
+    assert_ne!(first.as_raw(), later.as_raw(), "a different moment");
+    assert!(feed.frame_at(0.2).is_some(), "jumping back reopens");
+    assert!(feed.frame_at(-1.0).is_none());
+    let mut missing = snaptern_media::CameraFeed::new(&dir.path().join("none.mp4"), 30.0, 100);
+    assert!(missing.frame_at(0.0).is_none());
+}

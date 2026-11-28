@@ -3126,6 +3126,32 @@
           ],
           "type": "object"
         },
+        "CameraSpec": {
+          "description": "Webcam picture-in-picture.",
+          "properties": {
+            "corner": {
+              "description": "top-left, top-right, bottom-left or bottom-right (default).",
+              "type": "string"
+            },
+            "enabled": {
+              "description": "Show the webcam (default true when the camera video exists).",
+              "type": "boolean"
+            },
+            "mirror": {
+              "description": "Mirror the camera (default true).",
+              "type": "boolean"
+            },
+            "shape": {
+              "description": "circle (default), rounded or square.",
+              "type": "string"
+            },
+            "size": {
+              "description": "Bubble size as a fraction of the shorter side, 0.1–0.5 (default 0.24).",
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
         "CursorSpec": {
           "description": "How the cursor of a recording is drawn (needs the `<name>.cursor.json` track that\nSnaptern records next to the video).",
           "properties": {
@@ -3841,6 +3867,10 @@
           "$ref": "#/$defs/BackdropSpec",
           "description": "Frame around the video (same fields as for images; lengths in video pixels)."
         },
+        "camera": {
+          "$ref": "#/$defs/CameraSpec",
+          "description": "Webcam bubble from `<video>.camera.mp4` (recorded with \"Record camera\"). Shown by\ndefault when that file exists; `{\"enabled\": false}` hides it."
+        },
         "crop": {
           "description": "`[x, y, width, height]` of the source to keep, in video pixels.",
           "items": {
@@ -4050,6 +4080,32 @@
           ],
           "type": "object"
         },
+        "CameraSpec": {
+          "description": "Webcam picture-in-picture.",
+          "properties": {
+            "corner": {
+              "description": "top-left, top-right, bottom-left or bottom-right (default).",
+              "type": "string"
+            },
+            "enabled": {
+              "description": "Show the webcam (default true when the camera video exists).",
+              "type": "boolean"
+            },
+            "mirror": {
+              "description": "Mirror the camera (default true).",
+              "type": "boolean"
+            },
+            "shape": {
+              "description": "circle (default), rounded or square.",
+              "type": "string"
+            },
+            "size": {
+              "description": "Bubble size as a fraction of the shorter side, 0.1–0.5 (default 0.24).",
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
         "CursorSpec": {
           "description": "How the cursor of a recording is drawn (needs the `<name>.cursor.json` track that\nSnaptern records next to the video).",
           "properties": {
@@ -4129,6 +4185,10 @@
         "backdrop": {
           "$ref": "#/$defs/BackdropSpec",
           "description": "Frame around the video (same fields as for images; lengths in video pixels)."
+        },
+        "camera": {
+          "$ref": "#/$defs/CameraSpec",
+          "description": "Webcam bubble from `<video>.camera.mp4` (recorded with \"Record camera\"). Shown by\ndefault when that file exists; `{\"enabled\": false}` hides it."
         },
         "crop": {
           "description": "`[x, y, width, height]` of the source to keep, in video pixels.",

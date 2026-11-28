@@ -5,7 +5,7 @@ use crate::process::{FfmpegProcess, SpawnOptions};
 use crate::{MediaError, probe};
 use image::RgbaImage;
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ChildStdout;
 
 fn s(v: impl ToString) -> String {
@@ -475,5 +475,78 @@ impl AudioReader {
 impl Drop for AudioReader {
     fn drop(&mut self) {
         self.process.kill();
+    }
+}
+
+/// Frames of a second video (the webcam) looked up by time while another video plays or
+/// exports. Reading forward streams; jumping back or far ahead reopens the reader. Holds at
+/// most two frames.
+pub struct CameraFeed {
+    path: PathBuf,
+    fps: f64,
+    max_side: u32,
+    reader: Option<FrameReader>,
+    current: Option<(f64, RgbaImage)>,
+    next: Option<(f64, RgbaImage)>,
+    failed: bool,
+}
+
+impl CameraFeed {
+    pub fn new(path: &Path, fps: f64, max_side: u32) -> CameraFeed {
+        CameraFeed {
+            path: path.to_path_buf(),
+            fps: if fps > 1.0 { fps.min(60.0) } else { 30.0 },
+            max_side,
+            reader: None,
+            current: None,
+            next: None,
+            failed: false,
+        }
+    }
+
+    /// The camera frame shown at `t` (camera seconds), or `None` before its start, after its
+    /// end, or when the file can't be read.
+    pub fn frame_at(&mut self, t: f64) -> Option<&RgbaImage> {
+        if self.failed || t < 0.0 {
+            return None;
+        }
+        let step = 1.0 / self.fps;
+        let behind = self.current.as_ref().is_some_and(|(ct, _)| t + step < *ct);
+        let far = self.current.as_ref().is_none_or(|(ct, _)| t > ct + 1.0);
+        if self.reader.is_none() || behind || far {
+            self.reopen(t);
+        }
+        loop {
+            match &self.next {
+                Some((nt, _)) if *nt <= t + step * 0.5 => {
+                    self.current = self.next.take();
+                    self.next = self.reader.as_mut().and_then(Iterator::next);
+                }
+                _ => break,
+            }
+        }
+        self.current.as_ref().map(|(_, image)| image)
+    }
+
+    fn reopen(&mut self, t: f64) {
+        let options = FrameReaderOptions {
+            start: t.max(0.0),
+            end: None,
+            fps: self.fps,
+            max_width: self.max_side,
+            max_height: self.max_side,
+        };
+        match FrameReader::open(&self.path, &options) {
+            Ok(mut reader) => {
+                self.current = reader.next();
+                self.next = reader.next();
+                self.reader = Some(reader);
+            }
+            Err(_) => {
+                // A missing or broken camera file just shows no bubble.
+                self.failed = true;
+                self.reader = None;
+            }
+        }
     }
 }

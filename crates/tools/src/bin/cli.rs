@@ -10,7 +10,8 @@ use serde_json::Value;
 use snaptern_tools::image_ops::{self, ImageResult};
 use snaptern_tools::mcp::tools;
 use snaptern_tools::spec::{
-    BackdropSpec, BorderSpec, CursorSpec, ImageSpec, OverlaySpec, VideoStyleSpec, ZoomSpec,
+    BackdropSpec, BorderSpec, CameraSpec, CursorSpec, ImageSpec, OverlaySpec, VideoStyleSpec,
+    ZoomSpec,
 };
 use snaptern_tools::video_ops::{self, VideoResult};
 use std::io::Read;
@@ -381,6 +382,18 @@ struct VideoStyleArgs {
     /// Play A-B at a different rate, A-BxRATE (repeatable), e.g. 10-14x2.
     #[arg(long = "speed", value_parser = parse_speed)]
     speed: Vec<[f64; 3]>,
+    /// Leave out the webcam bubble (shown when <video>.camera.mp4 exists).
+    #[arg(long)]
+    no_camera: bool,
+    /// Webcam bubble shape: circle, rounded or square.
+    #[arg(long)]
+    camera_shape: Option<String>,
+    /// Webcam bubble size, 0.1-0.5 of the shorter side.
+    #[arg(long)]
+    camera_size: Option<f32>,
+    /// Webcam corner: top-left, top-right, bottom-left or bottom-right.
+    #[arg(long)]
+    camera_corner: Option<String>,
 }
 
 impl VideoStyleArgs {
@@ -406,6 +419,17 @@ impl VideoStyleArgs {
             }),
             motion_blur: self.motion_blur,
             speed: self.speed.clone(),
+            camera: (self.no_camera
+                || self.camera_shape.is_some()
+                || self.camera_size.is_some()
+                || self.camera_corner.is_some())
+            .then(|| CameraSpec {
+                enabled: self.no_camera.then_some(false),
+                shape: self.camera_shape.clone(),
+                size: self.camera_size,
+                corner: self.camera_corner.clone(),
+                mirror: None,
+            }),
         }
     }
 }

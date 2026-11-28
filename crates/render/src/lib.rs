@@ -37,6 +37,7 @@
 
 mod backdrop;
 mod background;
+mod camera;
 mod compose;
 mod cursor;
 mod editor;
@@ -52,6 +53,7 @@ pub use background::{
     Images, backdrop_layer, background_thumbnail, edge_color, frame_content, render_background,
     wallpaper_names,
 };
+pub use camera::{camera_rect, draw_camera};
 pub use compose::{ComposeSpec, Compositor, FrameState, apply_markups};
 pub use cursor::{CursorSprite, cursor_sprite};
 

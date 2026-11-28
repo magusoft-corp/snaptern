@@ -514,6 +514,8 @@ pub fn apply_style(
     }
     project.zooms = zooms;
 
+    apply_camera(project, style.camera.as_ref(), warnings)?;
+
     match &style.cursor {
         Some(cursor) => apply_cursor(project, cursor, track, warnings)?,
         // A recording without the pointer in its frames gets the styled one.
@@ -521,6 +523,56 @@ pub fn apply_style(
             project.cursor.mode = CursorMode::Styled;
         }
         None => {}
+    }
+    Ok(())
+}
+
+fn apply_camera(
+    project: &mut VideoProject,
+    spec: Option<&crate::spec::CameraSpec>,
+    warnings: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    use snaptern_core::video::{CameraShape, Corner};
+    let path = snaptern_core::video::camera_path(&project.source);
+    let exists = path.is_file();
+    let c = &mut project.camera;
+    c.enabled = spec.and_then(|s| s.enabled).unwrap_or(exists);
+    if c.enabled && !exists {
+        warnings.push(format!("no camera video {}; skipped", path.display()));
+        c.enabled = false;
+    }
+    let Some(spec) = spec else { return Ok(()) };
+    if let Some(shape) = &spec.shape {
+        c.shape = parse_choice(
+            "camera shape",
+            shape,
+            &[
+                ("circle", CameraShape::Circle),
+                ("rounded", CameraShape::Rounded),
+                ("square", CameraShape::Square),
+            ],
+        )?;
+    }
+    if let Some(size) = spec.size {
+        if !(size.is_finite() && size > 0.0) {
+            bail!("camera size must be a positive fraction");
+        }
+        c.size = size.clamp(0.1, 0.5);
+    }
+    if let Some(corner) = &spec.corner {
+        c.corner = parse_choice(
+            "camera corner",
+            corner,
+            &[
+                ("top-left", Corner::TopLeft),
+                ("top-right", Corner::TopRight),
+                ("bottom-left", Corner::BottomLeft),
+                ("bottom-right", Corner::BottomRight),
+            ],
+        )?;
+    }
+    if let Some(mirror) = spec.mirror {
+        c.mirror = mirror;
     }
     Ok(())
 }
@@ -611,6 +663,9 @@ struct StyledFrames {
     images: HashMap<u64, RgbaImage>,
     motion: snaptern_core::video::MotionStyle,
     dt: f64,
+    camera_overlay: snaptern_core::video::CameraOverlay,
+    camera_feed: Option<snaptern_media::CameraFeed>,
+    output: (u32, u32),
 }
 
 impl StyledFrames {
@@ -645,6 +700,15 @@ impl StyledFrames {
             images,
             motion: project.motion,
             dt: 1.0 / fps,
+            camera_overlay: project.camera,
+            camera_feed: project.camera.enabled.then(|| {
+                snaptern_media::CameraFeed::new(
+                    &snaptern_core::video::camera_path(&project.source),
+                    fps,
+                    720,
+                )
+            }),
+            output,
         })
     }
 
@@ -691,6 +755,12 @@ impl StyledFrames {
         self.burn(&mut frame, src_t);
         let state = self.state(out_t);
         self.compositor.frame_into(&frame, &state, out);
+        let overlay = self.camera_overlay;
+        if let Some(feed) = self.camera_feed.as_mut()
+            && let Some(cam) = feed.frame_at(src_t - overlay.offset)
+        {
+            snaptern_render::draw_camera(out, self.output.0, self.output.1, cam, &overlay);
+        }
     }
 }
 

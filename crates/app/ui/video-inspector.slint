@@ -37,6 +37,19 @@ export struct VideoCursorModel {
     note: string,
 }
 
+export struct VideoCameraModel {
+    // A webcam video was recorded next to this recording.
+    available: bool,
+    enabled: bool,
+    // 0 Circle, 1 Rounded, 2 Square.
+    shape: int,
+    // Fraction of the shorter side, 0.1–0.5.
+    size: float,
+    // 0 top left, 1 top right, 2 bottom left, 3 bottom right.
+    corner: int,
+    mirror: bool,
+}
+
 // Segmented control that follows `value` from Rust even after a click (a refused choice
 // snaps back when Rust keeps the old value).
 component Choice inherits Segmented {
@@ -74,6 +87,7 @@ export component VideoInspector inherits Rectangle {
     in property <[color]> mesh-colors;
     in property <VideoZoomModel> zoom;
     in property <VideoCursorModel> cursor;
+    in property <VideoCameraModel> camera;
 
     callback tab-changed(int);
     callback backdrop-edit(string, float);
@@ -87,6 +101,7 @@ export component VideoInspector inherits Rectangle {
     callback zoom-delete();
     callback auto-zoom();
     callback cursor-edit(string, float);
+    callback camera-edit(string, float);
 
     width: 280px;
     background: Theme.sidebar-bg;
@@ -104,7 +119,7 @@ export component VideoInspector inherits Rectangle {
         VerticalLayout {
             padding: 12px;
             Choice {
-                items: ["Backdrop", "Zoom", "Cursor"];
+                items: ["Backdrop", "Zoom", "Cursor", "Camera"];
                 value: root.tab;
                 changed(i) => {
                     root.tab = i;
@@ -285,6 +300,54 @@ export component VideoInspector inherits Rectangle {
                         label: "Always show the arrow";
                         checked: root.cursor.always-arrow;
                         toggled(on) => { root.cursor-edit("always-arrow", on ? 1 : 0); }
+                    }
+                }
+
+                if root.tab == 3: InspectorSection {
+                    title: "Camera";
+                    separator: false;
+
+                    if !root.camera.available: Hint {
+                        text: "Turn on \"Record camera\" in Settings › Recording to show your webcam in a bubble over the video.";
+                    }
+
+                    if root.camera.available: ToggleRow {
+                        label: "Show camera";
+                        checked: root.camera.enabled;
+                        toggled(on) => { root.camera-edit("enabled", on ? 1 : 0); }
+                    }
+
+                    if root.camera.available && root.camera.enabled: Labeled {
+                        label: "Shape";
+                        Choice {
+                            items: ["Circle", "Rounded", "Square"];
+                            value: root.camera.shape;
+                            changed(i) => { root.camera-edit("shape", i); }
+                        }
+                    }
+
+                    if root.camera.available && root.camera.enabled: SliderRow {
+                        label: "Size";
+                        minimum: 10;
+                        maximum: 50;
+                        value: root.camera.size * 100;
+                        value-text: round(root.camera.size * 100) + "%";
+                        changed(v) => { root.camera-edit("size", v / 100); }
+                    }
+
+                    if root.camera.available && root.camera.enabled: Labeled {
+                        label: "Position";
+                        Choice {
+                            items: ["↖", "↗", "↙", "↘"];
+                            value: root.camera.corner;
+                            changed(i) => { root.camera-edit("corner", i); }
+                        }
+                    }
+
+                    if root.camera.available && root.camera.enabled: ToggleRow {
+                        label: "Mirror";
+                        checked: root.camera.mirror;
+                        toggled(on) => { root.camera-edit("mirror", on ? 1 : 0); }
                     }
                 }
             }

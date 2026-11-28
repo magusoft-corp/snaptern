@@ -530,6 +530,7 @@ fn style_spec_resolves_into_the_project() {
         }),
         motion_blur: Some(0.8),
         speed: vec![[3.0, 4.0, 2.0]],
+        camera: None,
     };
     let mut p = project();
     let mut warnings = Vec::new();
@@ -662,4 +663,77 @@ fn styled_frame_uses_the_style() {
     })
     .unwrap();
     assert_eq!((r.width, r.height), (700, 420));
+}
+
+/// A webcam video next to the recording is drawn as a bubble by default and can be left out.
+#[test]
+fn camera_bubble_from_the_camera_video() {
+    let source = generate("withcam.mp4", "640x360", 2);
+    // A solid red "webcam" next to it.
+    let camera = snaptern_core::video::camera_path(&source);
+    let status = Command::new(ffmpeg())
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+        ])
+        .arg("color=c=red:size=320x240:rate=30:duration=2")
+        .args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(&camera)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let r = video_ops::edit(&EditParams {
+        end: Some(1.0),
+        output: out("withcam-out.mp4"),
+        ..edit(&source)
+    })
+    .unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    let f = frame_at(&r.path, 0.5);
+    let o = snaptern_core::video::CameraOverlay::default();
+    let rect = snaptern_render::camera_rect(&o, f.width(), f.height());
+    let c = f
+        .get_pixel(
+            (rect.x + rect.width / 2.0) as u32,
+            (rect.y + rect.height / 2.0) as u32,
+        )
+        .0;
+    assert!(
+        c[0] > 200 && c[1] < 60 && c[2] < 60,
+        "bubble shows the camera: {c:?}"
+    );
+
+    let plain = video_ops::edit(&EditParams {
+        end: Some(1.0),
+        output: out("withcam-plain.mp4"),
+        style: VideoStyleSpec {
+            camera: Some(snaptern_tools::spec::CameraSpec {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            ..VideoStyleSpec::default()
+        },
+        ..edit(&source)
+    })
+    .unwrap();
+    let f = frame_at(&plain.path, 0.5);
+    let c = f
+        .get_pixel(
+            (rect.x + rect.width / 2.0) as u32,
+            (rect.y + rect.height / 2.0) as u32,
+        )
+        .0;
+    assert!(!(c[0] > 200 && c[1] < 60 && c[2] < 60), "no bubble: {c:?}");
 }

@@ -82,6 +82,9 @@ pub struct VideoProject {
     /// Playback-rate changes, sorted by `start`, never overlapping.
     #[serde(default)]
     pub speeds: Vec<SpeedSegment>,
+    /// Webcam picture-in-picture from `<stem>.camera.mp4` (see [`camera_path`]).
+    #[serde(default)]
+    pub camera: CameraOverlay,
     /// Mouse clicks recorded with the video, from its cursor track (reloaded with the video,
     /// not saved in the project). Drawn when `cursor.click_effect` is not `None`.
     #[serde(skip)]
@@ -229,6 +232,63 @@ pub struct SpeedSegment {
     pub rate: f32,
 }
 
+/// Shape of the webcam bubble.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CameraShape {
+    #[default]
+    Circle,
+    Rounded,
+    Square,
+}
+
+/// Corner of the output the webcam bubble sits in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+}
+
+/// Webcam recorded next to the screen, drawn as a bubble over the composed frame.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CameraOverlay {
+    pub enabled: bool,
+    pub shape: CameraShape,
+    /// Bubble size as a fraction of the output's shorter side (0.1..=0.5).
+    pub size: f32,
+    pub corner: Corner,
+    /// Gap to the output edges as a fraction of the shorter side.
+    pub margin: f32,
+    /// Show the camera like a mirror (what people expect of their own face).
+    pub mirror: bool,
+    /// Seconds the camera starts after the screen recording (usually ~0).
+    pub offset: f64,
+}
+
+impl Default for CameraOverlay {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            shape: CameraShape::Circle,
+            size: 0.24,
+            corner: Corner::BottomRight,
+            margin: 0.04,
+            mirror: true,
+            offset: 0.0,
+        }
+    }
+}
+
+/// `<stem>.camera.mp4` next to the source: the webcam recorded with it.
+pub fn camera_path(source: &Path) -> PathBuf {
+    source.with_extension("camera.mp4")
+}
+
 /// `<stem>.snaptern-video.json` next to the source: where the editor saves the project.
 pub fn project_sidecar_path(source: &Path) -> PathBuf {
     source.with_extension("snaptern-video.json")
@@ -252,6 +312,7 @@ impl VideoProject {
             cursor: CursorStyle::default(),
             motion: MotionStyle::default(),
             speeds: Vec::new(),
+            camera: CameraOverlay::default(),
             clicks: Vec::new(),
         }
     }
@@ -367,6 +428,7 @@ impl VideoProject {
             || self.zooms.iter().any(|z| !z.disabled)
             || self.cursor.mode != CursorMode::Recorded
             || self.speeds.iter().any(|s| s.rate != 1.0)
+            || self.camera.enabled
     }
 
     /// True when click effects will be drawn.
