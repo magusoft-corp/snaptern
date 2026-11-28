@@ -267,6 +267,12 @@ pub fn capture_webpage(params: &WebpageParams) -> anyhow::Result<ImageResult> {
         .arg("--disable-extensions")
         .arg("--disable-sync")
         .arg("--run-all-compositor-stages-before-draw")
+        // Unattended: never wait for the login keychain (macOS) or a password store,
+        // and skip background network chatter.
+        .arg("--use-mock-keychain")
+        .arg("--password-store=basic")
+        .arg("--disable-background-networking")
+        .arg("--disable-component-update")
         .arg(format!(
             "--user-data-dir={}",
             work.join("profile").display()
