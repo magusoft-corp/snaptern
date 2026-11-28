@@ -56,57 +56,23 @@ pub fn open(app: &Rc<App>) {
 thread_local! {
     /// The clipboard image last shown on Home (opened by Edit / Ctrl+V without re-reading).
     static CLIP: RefCell<Option<image::RgbaImage>> = const { RefCell::new(None) };
+    /// A clipboard read is running; another one is not started meanwhile.
+    static CLIP_READING: Cell<bool> = const { Cell::new(false) };
+    /// Hash of the image in `CLIP`, to skip re-thumbnailing an unchanged clipboard.
+    static CLIP_HASH: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
+/// Polling interval (in 500 ms ticks) where no clipboard change counter is available.
+const CLIP_POLL_TICKS: u32 = 6;
+
 /// Shows a card for an image on the clipboard while Home is open. The clipboard is read
-/// off the UI thread, again whenever it changes (Wayland) or every few seconds.
+/// off the UI thread, and only again when it changed (every platform reports changes:
+/// NSPasteboard changeCount, GetClipboardSequenceNumber, Wayland offers, X11 XFixes) or,
+/// without such a counter, when Home gains focus and every 3 s while it has focus.
 fn watch_clipboard(home: &Rc<Home>) {
-    fn check(home: &Rc<Home>) {
-        let weak = home.window.as_weak();
-        std::thread::spawn(move || {
-            let pasted = crate::clipboard::paste();
-            let _ = slint::invoke_from_event_loop(move || {
-                let Some(w) = weak.upgrade() else { return };
-                match pasted {
-                    Some(crate::clipboard::Pasted::Image(img)) => {
-                        let thumb = image::imageops::thumbnail(
-                            &img,
-                            (img.width() * 160 / img.height().max(1)).clamp(1, 320),
-                            160.min(img.height()).max(1),
-                        );
-                        w.set_clip_image(crate::imaging::to_slint(&thumb));
-                        w.set_clip_detail(
-                            format!(
-                                "{} × {} px · press {} or Edit to annotate it",
-                                img.width(),
-                                img.height(),
-                                if cfg!(target_os = "macos") {
-                                    "⌘V"
-                                } else {
-                                    "Ctrl+V"
-                                }
-                            )
-                            .into(),
-                        );
-                        log::info!(
-                            "clipboard image {}x{} shown on Home",
-                            img.width(),
-                            img.height()
-                        );
-                        w.set_has_clip(true);
-                        CLIP.with(|c| *c.borrow_mut() = Some(img));
-                    }
-                    _ => {
-                        w.set_has_clip(false);
-                        CLIP.with(|c| *c.borrow_mut() = None);
-                    }
-                }
-            });
-        });
-    }
-    check(home);
+    check_clipboard(home);
     let weak = Rc::downgrade(home);
-    let last = Cell::new(clipboard_generation());
+    let last = Cell::new(crate::clipboard::change_count());
     let ticks = Cell::new(0u32);
     home.clip_timer.start(
         slint::TimerMode::Repeated,
@@ -121,33 +87,114 @@ fn watch_clipboard(home: &Rc<Home>) {
             // The native window exists only after the first frame.
             #[cfg(target_os = "linux")]
             if snaptern_capture::is_wayland()
-                && clipboard_generation().is_none()
+                && crate::clipboard::change_count().is_none()
                 && ticks.get() < 20
             {
                 crate::wl_clipboard::attach(home.window.window());
-                if clipboard_generation().is_some() {
-                    check(&home);
+                if crate::clipboard::change_count().is_some() {
+                    check_clipboard(&home);
                 }
             }
-            let generation = clipboard_generation();
-            // Wayland reports changes; elsewhere poll every 3 s.
-            if generation != last.get() || (generation.is_none() && ticks.get().is_multiple_of(6)) {
-                last.set(generation);
-                check(&home);
+            let count = crate::clipboard::change_count();
+            let changed = match count {
+                Some(_) => count != last.get(),
+                None => ticks.get().is_multiple_of(CLIP_POLL_TICKS) && has_focus(&home),
+            };
+            if changed {
+                last.set(count);
+                check_clipboard(&home);
             }
         },
     );
 }
 
-fn clipboard_generation() -> Option<u64> {
-    #[cfg(target_os = "linux")]
-    {
-        crate::wl_clipboard::generation()
+fn has_focus(home: &Home) -> bool {
+    home.window
+        .window()
+        .with_winit_window(|w| w.has_focus())
+        .unwrap_or(true)
+}
+
+/// Reads the clipboard on a worker thread and updates the Home card. An image that is
+/// already shown is not thumbnailed or redrawn again.
+fn check_clipboard(home: &Home) {
+    if CLIP_READING.with(|r| r.replace(true)) {
+        return;
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
+    let weak = home.window.as_weak();
+    let shown = CLIP_HASH
+        .with(|h| h.get())
+        .filter(|_| home.window.get_has_clip());
+    std::thread::spawn(move || {
+        enum Found {
+            Nothing,
+            Same,
+            New(RgbaImage, RgbaImage, u64),
+        }
+        let found = match crate::clipboard::paste() {
+            Some(crate::clipboard::Pasted::Image(img)) => {
+                let hash = image_hash(&img);
+                if shown == Some(hash) {
+                    Found::Same
+                } else {
+                    let thumb = clip_thumbnail(&img);
+                    Found::New(img, thumb, hash)
+                }
+            }
+            _ => Found::Nothing,
+        };
+        let _ = slint::invoke_from_event_loop(move || {
+            CLIP_READING.with(|r| r.set(false));
+            let Some(w) = weak.upgrade() else { return };
+            match found {
+                Found::Same => {}
+                Found::Nothing => {
+                    w.set_has_clip(false);
+                    CLIP.with(|c| *c.borrow_mut() = None);
+                    CLIP_HASH.with(|h| h.set(None));
+                }
+                Found::New(img, thumb, hash) => {
+                    w.set_clip_image(crate::imaging::to_slint(&thumb));
+                    w.set_clip_detail(clip_detail(img.width(), img.height()).into());
+                    log::info!(
+                        "clipboard image {}x{} shown on Home",
+                        img.width(),
+                        img.height()
+                    );
+                    w.set_has_clip(true);
+                    CLIP.with(|c| *c.borrow_mut() = Some(img));
+                    CLIP_HASH.with(|h| h.set(Some(hash)));
+                }
+            }
+        });
+    });
+}
+
+fn image_hash(img: &RgbaImage) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    img.dimensions().hash(&mut hasher);
+    img.as_raw().hash(&mut hasher);
+    hasher.finish()
+}
+
+fn clip_thumbnail(img: &RgbaImage) -> RgbaImage {
+    image::imageops::thumbnail(
+        img,
+        (img.width() * 160 / img.height().max(1)).clamp(1, 320),
+        160.min(img.height()).max(1),
+    )
+}
+
+fn clip_detail(width: u32, height: u32) -> String {
+    format!(
+        "{width} × {height} px · press {} or Edit to annotate it",
+        if cfg!(target_os = "macos") {
+            "⌘V"
+        } else {
+            "Ctrl+V"
+        }
+    )
 }
 
 /// The image shown on the Home clipboard card, taken (so it opens once).
@@ -317,6 +364,13 @@ fn create(app: &Rc<App>) -> Rc<Home> {
                     log::debug!("home window focused");
                     // In front: now the desktop may ask to confirm the shortcuts.
                     crate::hotkeys::bind_now();
+                    // Without a change counter (X11), something may have been copied
+                    // while Home was in the background.
+                    if crate::clipboard::change_count().is_none()
+                        && let Some(home) = HOME.with(|h| h.borrow().clone())
+                    {
+                        check_clipboard(&home);
+                    }
                 }
                 winit::event::WindowEvent::HoveredFile(_) => {
                     if let Some(window) = weak.upgrade() {
@@ -355,6 +409,8 @@ fn release_later() {
         if hidden {
             GENERATION.fetch_add(1, Ordering::Relaxed);
             HOME.with(|h| h.borrow_mut().take());
+            CLIP.with(|c| c.borrow_mut().take());
+            CLIP_HASH.with(|h| h.set(None));
         }
     });
 }
@@ -734,6 +790,14 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     home.recents.set_vec(rows);
     home.window.set_has_last(true);
     shot("home", home.window.window(), 720, 520);
+    let clip = crate::shots::demo_image(1440, 900);
+    home.window
+        .set_clip_image(crate::imaging::to_slint(&clip_thumbnail(&clip)));
+    home.window
+        .set_clip_detail(clip_detail(clip.width(), clip.height()).into());
+    home.window.set_has_clip(true);
+    shot("home-clipboard", home.window.window(), 720, 520);
+    home.window.set_has_clip(false);
     home.recents.set_vec(Vec::new());
     home.window.set_has_last(false);
     shot("home-empty", home.window.window(), 720, 520);

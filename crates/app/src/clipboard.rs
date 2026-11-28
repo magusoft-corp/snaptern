@@ -4,7 +4,8 @@
 //! process that owns the selection must stay alive and answer paste requests, and encoding
 //! a large screenshot for the clipboard must not block the UI thread.
 //!
-//! CONTRACT used by other windows: `copy_image`, `copy_text`, `paste_image`.
+//! CONTRACT used by other windows: `copy_image`, `copy_text`, `paste_image`, `paste`,
+//! `change_count`.
 
 use std::sync::OnceLock;
 use std::sync::mpsc::{Sender, channel};
@@ -110,6 +111,83 @@ pub fn paste_image() -> Option<image::RgbaImage> {
     rx.recv_timeout(std::time::Duration::from_secs(3))
         .ok()
         .flatten()
+}
+
+/// A cheap counter that changes whenever the clipboard does, so callers only read the
+/// clipboard after a change. `None` when the platform can't tell (e.g. X11 without
+/// XFixes, or before the Wayland listener is attached).
+pub fn change_count() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        let count = objc2_app_kit::NSPasteboard::generalPasteboard().changeCount();
+        Some(count as u64)
+    }
+    #[cfg(windows)]
+    {
+        // SAFETY: no arguments; only reads the clipboard's sequence number.
+        let count =
+            unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+        (count != 0).then_some(count as u64)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if snaptern_capture::is_wayland() {
+            crate::wl_clipboard::generation()
+        } else {
+            x11_change_count()
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// Counts XFixes selection-owner changes of CLIPBOARD, from a thread with its own X
+/// connection (started on first use).
+#[cfg(target_os = "linux")]
+fn x11_change_count() -> Option<u64> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    static LISTENING: OnceLock<bool> = OnceLock::new();
+
+    fn listen() -> anyhow::Result<std::thread::JoinHandle<()>> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::Event;
+        use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
+        use x11rb::protocol::xproto::ConnectionExt as _;
+        let (conn, screen) = x11rb::connect(None)?;
+        conn.xfixes_query_version(5, 0)?.reply()?;
+        let root = conn.setup().roots[screen].root;
+        let clipboard = conn.intern_atom(false, b"CLIPBOARD")?.reply()?.atom;
+        conn.xfixes_select_selection_input(
+            root,
+            clipboard,
+            SelectionEventMask::SET_SELECTION_OWNER
+                | SelectionEventMask::SELECTION_WINDOW_DESTROY
+                | SelectionEventMask::SELECTION_CLIENT_CLOSE,
+        )?;
+        conn.flush()?;
+        Ok(std::thread::Builder::new()
+            .name("snaptern-x11-clipboard".into())
+            .spawn(move || {
+                while let Ok(event) = conn.wait_for_event() {
+                    if let Event::XfixesSelectionNotify(_) = event {
+                        COUNT.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                log::debug!("x11 clipboard listener stopped");
+            })?)
+    }
+
+    let listening = *LISTENING.get_or_init(|| match listen() {
+        Ok(_) => true,
+        Err(e) => {
+            log::debug!("x11 clipboard changes unavailable: {e}");
+            false
+        }
+    });
+    listening.then(|| COUNT.load(Ordering::Relaxed))
 }
 
 /// Image (or copied image files) currently on the clipboard. On Wayland the app's own
