@@ -3,8 +3,9 @@
 //! segment's stdin at a steady frame rate. The session outlives pause/resume segments.
 
 use super::SharedProcess;
-use crate::CaptureError;
+use super::cursor::{CursorFeed, FeedState, shape_from_bitmap};
 use crate::wayland::portal_err;
+use crate::{CaptureError, RecordCursor};
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::{PersistMode, Session};
 use pipewire::spa::param::ParamType;
@@ -12,6 +13,7 @@ use pipewire::spa::param::format::{FormatProperties, MediaSubtype, MediaType};
 use pipewire::spa::param::format_utils;
 use pipewire::spa::param::video::{VideoFormat, VideoInfoRaw};
 use pipewire::spa::pod::{self, Pod, serialize::PodSerializer};
+use pipewire::spa::sys as spa_sys;
 use pipewire::spa::utils::{Direction, Fraction, Rectangle, SpaTypes};
 use std::io::Write;
 use std::os::fd::OwnedFd;
@@ -30,6 +32,19 @@ pub(crate) struct CastInfo {
     /// Logical position and size of the captured monitor, when the portal reports them.
     pub position: Option<(i32, i32)>,
     pub logical_size: Option<(i32, i32)>,
+    /// How the compositor delivers the cursor.
+    pub cursor: CastCursor,
+}
+
+/// Cursor mode the portal session ended up with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CastCursor {
+    /// Drawn into the frames.
+    Embedded,
+    /// Not in the frames; position and bitmap arrive as stream metadata.
+    Metadata,
+    /// Not in the frames and not reported.
+    Hidden,
 }
 
 static RESTORE_TOKEN: Mutex<Option<String>> = Mutex::new(None);
@@ -52,19 +67,25 @@ pub(crate) struct Cast {
     pw_thread: Option<JoinHandle<()>>,
     writer_stop: Arc<AtomicBool>,
     writer: Option<JoinHandle<()>>,
+    /// Cursor position and shape from the stream metadata (metadata mode only).
+    pub feed: Option<CursorFeed>,
 }
 
 impl Cast {
     /// Opens the portal (showing its picker unless a restore token is accepted), then waits
     /// for the PipeWire stream to negotiate a format.
+    /// `Editable` asks for cursor metadata and falls back to an embedded cursor when the
+    /// compositor doesn't offer it.
     pub fn start(
         window: bool,
-        cursor: bool,
+        cursor: RecordCursor,
         fps: u32,
         sink: SharedProcess,
     ) -> Result<(Cast, CastInfo), CaptureError> {
-        let (proxy, session, stream, fd) = pollster::block_on(open_portal(window, cursor))?;
+        let (proxy, session, stream, fd, mode) = pollster::block_on(open_portal(window, cursor))?;
         let node = stream.pipe_wire_node_id();
+        let feed = (mode == CastCursor::Metadata).then(CursorFeed::default);
+        let pw_feed = feed.clone();
 
         let (format_tx, format_rx) = mpsc::channel();
         let (frame_tx, frame_rx) = mpsc::sync_channel::<Vec<u8>>(2);
@@ -73,9 +94,9 @@ impl Cast {
         let pw_thread = std::thread::Builder::new()
             .name("pipewire-cast".into())
             .spawn(move || {
-                if let Err(e) =
-                    run_pipewire(fd, node, fps, format_tx, frame_tx, recycle_rx, quit_rx)
-                {
+                if let Err(e) = run_pipewire(
+                    fd, node, fps, format_tx, frame_tx, recycle_rx, quit_rx, pw_feed,
+                ) {
                     log::error!("PipeWire stream failed: {e}");
                 }
             })
@@ -89,6 +110,7 @@ impl Cast {
             pw_thread: Some(pw_thread),
             writer_stop: Arc::clone(&writer_stop),
             writer: None,
+            feed,
         };
         let (width, height, format) = match format_rx.recv_timeout(Duration::from_secs(10)) {
             Ok(f) => f,
@@ -117,6 +139,7 @@ impl Cast {
             pix_fmt,
             position: stream.position(),
             logical_size: stream.size(),
+            cursor: mode,
         };
         Ok((cast, info))
     }
@@ -143,18 +166,32 @@ impl Drop for Cast {
     }
 }
 
-async fn open_portal(
-    window: bool,
-    cursor: bool,
-) -> Result<
-    (
-        Screencast,
-        Session<Screencast>,
-        ashpd::desktop::screencast::Stream,
-        OwnedFd,
-    ),
-    CaptureError,
-> {
+/// The portal cursor mode for a recording mode, given the modes the compositor offers.
+fn pick_cursor_mode(want: RecordCursor, available: CursorMode) -> Option<(CursorMode, CastCursor)> {
+    let order: &[(CursorMode, CastCursor)] = match want {
+        RecordCursor::Editable => &[
+            (CursorMode::METADATA, CastCursor::Metadata),
+            (CursorMode::EMBEDDED, CastCursor::Embedded),
+        ],
+        RecordCursor::Baked => &[(CursorMode::EMBEDDED, CastCursor::Embedded)],
+        // Metadata keeps the cursor out of the frames and still fills the track.
+        RecordCursor::Hidden => &[
+            (CursorMode::METADATA, CastCursor::Metadata),
+            (CursorMode::HIDDEN, CastCursor::Hidden),
+        ],
+    };
+    order.iter().copied().find(|(m, _)| available.contains(*m))
+}
+
+type Portal = (
+    Screencast,
+    Session<Screencast>,
+    ashpd::desktop::screencast::Stream,
+    OwnedFd,
+    CastCursor,
+);
+
+async fn open_portal(window: bool, cursor: RecordCursor) -> Result<Portal, CaptureError> {
     crate::wayland::wait_for_registration();
     let proxy = Screencast::new().await.map_err(portal_err)?;
     let session = proxy
@@ -170,15 +207,13 @@ async fn open_portal(
     let mut opts = SelectSourcesOptions::default()
         .set_sources(kind)
         .set_multiple(false);
-    if let Ok(modes) = proxy.available_cursor_modes().await {
-        let want = if cursor {
-            CursorMode::EMBEDDED
-        } else {
-            CursorMode::HIDDEN
-        };
-        if modes.contains(want) {
-            opts = opts.set_cursor_mode(want);
-        }
+    // The portal's default is a hidden cursor.
+    let mut mode = CastCursor::Hidden;
+    if let Ok(modes) = proxy.available_cursor_modes().await
+        && let Some((m, c)) = pick_cursor_mode(cursor, modes)
+    {
+        opts = opts.set_cursor_mode(m);
+        mode = c;
     }
     if proxy.version() >= 4 {
         opts = opts
@@ -209,7 +244,7 @@ async fn open_portal(
         .open_pipe_wire_remote(&session, Default::default())
         .await
         .map_err(portal_err)?;
-    Ok((proxy, session, stream, fd))
+    Ok((proxy, session, stream, fd, mode))
 }
 
 struct StreamState {
@@ -218,6 +253,7 @@ struct StreamState {
     format_tx: Option<mpsc::Sender<(u32, u32, VideoFormat)>>,
     frames: SyncSender<Vec<u8>>,
     recycle: Receiver<Vec<u8>>,
+    cursor: Option<CursorFeed>,
 }
 
 fn pw_err(e: impl std::fmt::Display) -> CaptureError {
@@ -233,6 +269,7 @@ fn run_pipewire(
     frames: SyncSender<Vec<u8>>,
     recycle: Receiver<Vec<u8>>,
     quit_rx: pipewire::channel::Receiver<()>,
+    cursor: Option<CursorFeed>,
 ) -> Result<(), CaptureError> {
     use pipewire::context::ContextRc;
     use pipewire::keys::{MEDIA_CATEGORY, MEDIA_ROLE, MEDIA_TYPE};
@@ -261,10 +298,11 @@ fn run_pipewire(
         format_tx: Some(format_tx),
         frames,
         recycle,
+        cursor,
     };
     let _listener = stream
         .add_local_listener_with_user_data(state)
-        .param_changed(|_, st, id, param| {
+        .param_changed(|stream, st, id, param| {
             let Some(param) = param else { return };
             if id != ParamType::Format.as_raw() {
                 return;
@@ -276,6 +314,18 @@ fn run_pipewire(
             if st.info.parse(param).is_err() {
                 return;
             }
+            if st.cursor.is_some() {
+                match cursor_meta_param() {
+                    Ok(bytes) => {
+                        if let Some(pod) = Pod::from_bytes(&bytes)
+                            && let Err(e) = stream.update_params(&mut [pod])
+                        {
+                            log::warn!("PipeWire: cursor metadata not requested: {e}");
+                        }
+                    }
+                    Err(e) => log::warn!("PipeWire: {e}"),
+                }
+            }
             let size = st.info.size();
             if st.target.is_none() && size.width > 0 && size.height > 0 {
                 st.target = Some((size.width, size.height));
@@ -285,29 +335,51 @@ fn run_pipewire(
             }
         })
         .process(|stream, st| {
-            let Some((tw, th)) = st.target else { return };
-            let Some(mut buffer) = stream.dequeue_buffer() else {
-                return;
-            };
-            let datas = buffer.datas_mut();
-            let Some(d) = datas.first_mut() else { return };
-            let chunk = d.chunk();
-            if chunk.size() == 0
-                || chunk
-                    .flags()
-                    .contains(pipewire::spa::buffer::ChunkFlags::CORRUPTED)
-            {
+            // SAFETY: the buffer is dequeued from this stream, read while dequeued and
+            // queued back by the guard before the callback returns.
+            let raw = unsafe { stream.dequeue_raw_buffer() };
+            if raw.is_null() {
                 return;
             }
+            let _requeue = Requeue(stream, raw);
+            let buffer = unsafe { (*raw).buffer };
+            if buffer.is_null() {
+                return;
+            }
+            let buffer = unsafe { &*buffer };
+            if let Some(feed) = &st.cursor {
+                for meta in raw_slice(buffer.metas, buffer.n_metas) {
+                    if meta.type_ != spa_sys::SPA_META_Cursor {
+                        continue;
+                    }
+                    let bytes = raw_slice(meta.data as *const u8, meta.size);
+                    if let Some(update) = parse_cursor_meta(bytes) {
+                        let mut f = feed.lock().unwrap_or_else(|e| e.into_inner());
+                        update.apply(&mut f);
+                    }
+                }
+            }
+            let Some((tw, th)) = st.target else { return };
+            // Some producers send cursor-only buffers without pixels.
+            let Some(d) = raw_slice(buffer.datas, buffer.n_datas).first() else {
+                return;
+            };
+            if d.chunk.is_null() || d.data.is_null() {
+                return;
+            }
+            let chunk = unsafe { &*d.chunk };
+            if chunk.size == 0 || chunk.flags & spa_sys::SPA_CHUNK_FLAG_CORRUPTED as i32 != 0 {
+                return;
+            }
+            let data = raw_slice(d.data as *const u8, d.maxsize);
             let size = st.info.size();
             let (sw, sh) = (size.width as usize, size.height as usize);
-            let offset = chunk.offset() as usize;
-            let stride = if chunk.stride() > 0 {
-                chunk.stride() as usize
+            let offset = chunk.offset as usize;
+            let stride = if chunk.stride > 0 {
+                chunk.stride as usize
             } else {
                 sw * 4
             };
-            let Some(data) = d.data() else { return };
             let (tw, th) = (tw as usize, th as usize);
             let mut buf = st.recycle.try_recv().unwrap_or_default();
             buf.resize(tw * th * 4, 0);
@@ -393,6 +465,165 @@ fn run_pipewire(
     Ok(())
 }
 
+/// Queues a raw buffer back to its stream when dropped.
+struct Requeue<'a>(&'a pipewire::stream::Stream, *mut pipewire::sys::pw_buffer);
+
+impl Drop for Requeue<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the buffer was dequeued from this stream and is queued back exactly once.
+        unsafe { self.0.queue_raw_buffer(self.1) };
+    }
+}
+
+/// A slice over `len` elements at `ptr` (empty for null).
+fn raw_slice<'a, T, N: TryInto<usize>>(ptr: *const T, len: N) -> &'a [T] {
+    let len = len.try_into().unwrap_or(0);
+    if ptr.is_null() || len == 0 {
+        &[]
+    } else {
+        // SAFETY: callers pass PipeWire buffer arrays that stay valid while dequeued.
+        unsafe { std::slice::from_raw_parts(ptr, len) }
+    }
+}
+
+/// Byte size of a cursor metadata block holding a `w`×`h` RGBA bitmap.
+const fn cursor_meta_size(w: i32, h: i32) -> i32 {
+    (CURSOR_HEADER + BITMAP_HEADER) as i32 + w * h * 4
+}
+
+/// The `SPA_PARAM_Meta` pod asking the producer for cursor metadata.
+fn cursor_meta_param() -> Result<Vec<u8>, CaptureError> {
+    use pipewire::spa::pod::{ChoiceValue, Property, PropertyFlags, Value};
+    use pipewire::spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Id};
+    let obj = pod::Object {
+        type_: SpaTypes::ObjectParamMeta.as_raw(),
+        id: ParamType::Meta.as_raw(),
+        properties: vec![
+            Property {
+                key: spa_sys::SPA_PARAM_META_type,
+                flags: PropertyFlags::empty(),
+                value: Value::Id(Id(spa_sys::SPA_META_Cursor)),
+            },
+            Property {
+                key: spa_sys::SPA_PARAM_META_size,
+                flags: PropertyFlags::empty(),
+                value: Value::Choice(ChoiceValue::Int(Choice(
+                    ChoiceFlags::empty(),
+                    ChoiceEnum::Range {
+                        default: cursor_meta_size(64, 64),
+                        min: cursor_meta_size(1, 1),
+                        max: cursor_meta_size(1024, 1024),
+                    },
+                ))),
+            },
+        ],
+    };
+    Ok(
+        PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &pod::Value::Object(obj))
+            .map_err(pw_err)?
+            .0
+            .into_inner(),
+    )
+}
+
+/// `sizeof(struct spa_meta_cursor)`: id, flags, position, hotspot, bitmap_offset.
+const CURSOR_HEADER: usize = 28;
+/// `sizeof(struct spa_meta_bitmap)`: format, size, stride, offset.
+const BITMAP_HEADER: usize = 20;
+
+/// One `SPA_META_Cursor` block, validated.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CursorUpdate {
+    pub x: i32,
+    pub y: i32,
+    /// New shape from a new bitmap; `None` keeps the previous one.
+    pub shape: Option<u8>,
+    /// The new bitmap is empty or fully transparent (cursor hidden by the compositor).
+    pub hidden: bool,
+}
+
+impl CursorUpdate {
+    fn apply(&self, f: &mut FeedState) {
+        f.x = self.x as f64;
+        f.y = self.y as f64;
+        f.valid = true;
+        if let Some(s) = self.shape {
+            f.shape = s;
+        }
+    }
+}
+
+fn read_u32(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_ne_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn read_i32(b: &[u8], at: usize) -> Option<i32> {
+    read_u32(b, at).map(|v| v as i32)
+}
+
+/// Parses a `spa_meta_cursor` block (and its optional `spa_meta_bitmap`), checking every
+/// offset against the block size. `None` when the block carries no update (id 0) or is
+/// malformed.
+pub(crate) fn parse_cursor_meta(b: &[u8]) -> Option<CursorUpdate> {
+    let id = read_u32(b, 0)?;
+    if id == 0 || b.len() < CURSOR_HEADER {
+        return None;
+    }
+    let (x, y) = (read_i32(b, 8)?, read_i32(b, 12)?);
+    let (hx, hy) = (read_i32(b, 16)?, read_i32(b, 20)?);
+    let bitmap_offset = read_u32(b, 24)? as usize;
+    let mut update = CursorUpdate {
+        x,
+        y,
+        shape: None,
+        hidden: false,
+    };
+    if bitmap_offset < CURSOR_HEADER {
+        return Some(update);
+    }
+    let bm = b.get(bitmap_offset..)?;
+    if bm.len() < BITMAP_HEADER {
+        return Some(update);
+    }
+    let format = read_u32(bm, 0)?;
+    let (w, h) = (read_u32(bm, 4)?, read_u32(bm, 8)?);
+    let stride = read_i32(bm, 12)?;
+    let pixels_at = read_u32(bm, 16)? as usize;
+    if format == 0 {
+        return Some(update);
+    }
+    if w == 0 || h == 0 {
+        update.hidden = true;
+        return Some(update);
+    }
+    let alpha_byte = match format {
+        spa_sys::SPA_VIDEO_FORMAT_RGBA | spa_sys::SPA_VIDEO_FORMAT_BGRA => Some(3),
+        spa_sys::SPA_VIDEO_FORMAT_ARGB | spa_sys::SPA_VIDEO_FORMAT_ABGR => Some(0),
+        _ => None,
+    };
+    let stride = if stride > 0 {
+        stride as usize
+    } else {
+        w as usize * 4
+    };
+    if stride < w as usize * 4 || w > 4096 || h > 4096 {
+        return Some(update);
+    }
+    let len = stride.checked_mul(h as usize - 1)? + w as usize * 4;
+    let Some(px) = bm.get(pixels_at..).and_then(|p| p.get(..len)) else {
+        return Some(update);
+    };
+    let classified = shape_from_bitmap(w, h, hx, hy, |x, y| match alpha_byte {
+        Some(a) => px[y as usize * stride + x as usize * 4 + a],
+        None => 255,
+    });
+    match classified {
+        Some(s) => update.shape = Some(s),
+        None => update.hidden = true,
+    }
+    Some(update)
+}
+
 /// Writes the newest frame into the current ffmpeg segment `fps` times per second
 /// (repeating the last frame when the compositor sends none, e.g. a static screen).
 fn write_frames(
@@ -438,5 +669,138 @@ fn write_frames(
         {
             log::debug!("dropping frame: ffmpeg stdin closed ({e})");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record::cursor::shape;
+
+    /// Builds a `spa_meta_cursor` block like a compositor writes it, with an optional
+    /// RGBA/ARGB bitmap drawn from `rows` (`#` opaque).
+    fn meta(id: u32, pos: (i32, i32), hot: (i32, i32), bitmap: Option<(u32, &[&str])>) -> Vec<u8> {
+        let mut b = Vec::new();
+        let push = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_ne_bytes());
+        push(&mut b, id);
+        push(&mut b, 0);
+        push(&mut b, pos.0 as u32);
+        push(&mut b, pos.1 as u32);
+        push(&mut b, hot.0 as u32);
+        push(&mut b, hot.1 as u32);
+        let Some((format, rows)) = bitmap else {
+            push(&mut b, 0);
+            return b;
+        };
+        push(&mut b, CURSOR_HEADER as u32);
+        let (w, h) = (rows[0].len() as u32, rows.len() as u32);
+        let stride = w * 4 + 8; // padded rows
+        push(&mut b, format);
+        push(&mut b, w);
+        push(&mut b, h);
+        push(&mut b, stride);
+        push(&mut b, BITMAP_HEADER as u32);
+        let alpha_at = if format == spa_sys::SPA_VIDEO_FORMAT_ARGB {
+            0
+        } else {
+            3
+        };
+        for row in rows {
+            let mut line = vec![0u8; stride as usize];
+            for (x, c) in row.bytes().enumerate() {
+                if c == b'#' {
+                    line[x * 4..x * 4 + 4].copy_from_slice(&[200, 200, 200, 200]);
+                    line[x * 4 + alpha_at] = 255;
+                }
+            }
+            b.extend_from_slice(&line);
+        }
+        b
+    }
+
+    const ARROW: [&str; 6] = ["#.....", "##....", "###...", "####..", "##....", "#....."];
+    const IBEAM: [&str; 8] = ["###", ".#.", ".#.", ".#.", ".#.", ".#.", ".#.", "###"];
+
+    #[test]
+    fn position_only_update_keeps_the_shape() {
+        let u = parse_cursor_meta(&meta(7, (120, -4), (0, 0), None)).unwrap();
+        assert_eq!((u.x, u.y, u.shape, u.hidden), (120, -4, None, false));
+        let mut f = FeedState {
+            shape: shape::TEXT,
+            ..FeedState::default()
+        };
+        u.apply(&mut f);
+        assert_eq!(
+            (f.x, f.y, f.shape, f.valid),
+            (120.0, -4.0, shape::TEXT, true)
+        );
+    }
+
+    #[test]
+    fn bitmaps_give_shapes() {
+        let rgba = spa_sys::SPA_VIDEO_FORMAT_RGBA;
+        let u = parse_cursor_meta(&meta(1, (5, 6), (0, 0), Some((rgba, &ARROW)))).unwrap();
+        assert_eq!(u.shape, Some(shape::ARROW));
+        let argb = spa_sys::SPA_VIDEO_FORMAT_ARGB;
+        let u = parse_cursor_meta(&meta(1, (5, 6), (1, 4), Some((argb, &IBEAM)))).unwrap();
+        assert_eq!(u.shape, Some(shape::TEXT));
+        let blank = ["....", "...."];
+        let u = parse_cursor_meta(&meta(1, (5, 6), (0, 0), Some((rgba, &blank)))).unwrap();
+        assert!(u.hidden);
+        assert_eq!(u.shape, None);
+    }
+
+    #[test]
+    fn invalid_blocks_are_rejected_or_trimmed() {
+        // id 0: no new cursor data.
+        assert_eq!(parse_cursor_meta(&meta(0, (1, 1), (0, 0), None)), None);
+        // Too short for the header.
+        assert_eq!(parse_cursor_meta(&[1, 0, 0, 0, 0, 0]), None);
+        let full = meta(
+            3,
+            (9, 9),
+            (0, 0),
+            Some((spa_sys::SPA_VIDEO_FORMAT_BGRA, &ARROW)),
+        );
+        // A truncated bitmap keeps the position but no shape.
+        let cut = parse_cursor_meta(&full[..full.len() - 10]).unwrap();
+        assert_eq!((cut.x, cut.shape), (9, None));
+        // Bitmap offset pointing past the block.
+        let mut bad = meta(3, (9, 9), (0, 0), None);
+        bad[24..28].copy_from_slice(&1000u32.to_ne_bytes());
+        assert_eq!(parse_cursor_meta(&bad), None);
+        // Format 0 means "no new bitmap".
+        let mut nofmt = full.clone();
+        nofmt[CURSOR_HEADER..CURSOR_HEADER + 4].copy_from_slice(&0u32.to_ne_bytes());
+        assert_eq!(parse_cursor_meta(&nofmt).unwrap().shape, None);
+    }
+
+    #[test]
+    fn cursor_mode_choice_and_fallback() {
+        let all = CursorMode::HIDDEN | CursorMode::EMBEDDED | CursorMode::METADATA;
+        let no_meta = CursorMode::HIDDEN | CursorMode::EMBEDDED;
+        let pick = |w, a| pick_cursor_mode(w, a).map(|(_, c)| c);
+        assert_eq!(
+            pick(RecordCursor::Editable, all),
+            Some(CastCursor::Metadata)
+        );
+        assert_eq!(
+            pick(RecordCursor::Editable, no_meta),
+            Some(CastCursor::Embedded)
+        );
+        assert_eq!(pick(RecordCursor::Baked, all), Some(CastCursor::Embedded));
+        assert_eq!(pick(RecordCursor::Hidden, all), Some(CastCursor::Metadata));
+        assert_eq!(
+            pick(RecordCursor::Hidden, no_meta),
+            Some(CastCursor::Hidden)
+        );
+        assert_eq!(pick(RecordCursor::Baked, CursorMode::HIDDEN), None);
+    }
+
+    #[test]
+    fn meta_param_serializes() {
+        let bytes = cursor_meta_param().unwrap();
+        assert!(Pod::from_bytes(&bytes).is_some());
+        assert_eq!(cursor_meta_size(1, 1), 52);
     }
 }

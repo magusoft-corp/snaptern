@@ -514,8 +514,13 @@ pub fn apply_style(
     }
     project.zooms = zooms;
 
-    if let Some(cursor) = &style.cursor {
-        apply_cursor(project, cursor, track, warnings)?;
+    match &style.cursor {
+        Some(cursor) => apply_cursor(project, cursor, track, warnings)?,
+        // A recording without the pointer in its frames gets the styled one.
+        None if track.is_some_and(|t| !t.cursor_in_video && !t.samples.is_empty()) => {
+            project.cursor.mode = CursorMode::Styled;
+        }
+        None => {}
     }
     Ok(())
 }

@@ -5,7 +5,7 @@ use crate::RecordingHud;
 use crate::app::App;
 use crate::window_flags::{Flags, with_flags};
 use slint::ComponentHandle;
-use snaptern_capture::{DisplayInfo, RecordConfig, RecordCursor, RecordTarget, Recorder};
+use snaptern_capture::{DisplayInfo, RecordConfig, RecordTarget, Recorder};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -53,9 +53,7 @@ pub fn start(app: &Rc<App>, target: RecordTarget) {
         fps: settings.record_fps.clamp(1, 120),
         microphone: settings.record_microphone,
         system_audio: settings.record_system_audio,
-        // Until the recorder honours `cursor`, `show_cursor` keeps the pointer in the frames for
-        // Editable too (no recording without a cursor before the editor can draw one).
-        show_cursor: settings.record_cursor != RecordCursor::Hidden,
+        show_cursor: true,
         cursor: Some(settings.record_cursor),
         output,
     };
@@ -66,6 +64,10 @@ pub fn start(app: &Rc<App>, target: RecordTarget) {
             return;
         }
     };
+    // E.g. a Wayland compositor without cursor metadata (the cursor goes into the video).
+    if let Some(w) = recorder.warnings().first() {
+        crate::toast::show(&format!("Recording: {w}"));
+    }
     app.settings.borrow_mut().counter = settings.counter + 1;
     app.save_settings();
 

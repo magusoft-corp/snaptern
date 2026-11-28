@@ -436,6 +436,63 @@ mod tests {
     }
 
     #[test]
+    fn every_grabber_can_leave_the_cursor_out() {
+        let cases = [
+            (
+                VideoInput::X11Grab {
+                    display: ":1".into(),
+                    x: 0,
+                    y: 0,
+                    width: 640,
+                    height: 480,
+                    cursor: false,
+                },
+                "-f x11grab -framerate 30 -draw_mouse 0 ",
+            ),
+            (
+                VideoInput::AvFoundation {
+                    screen: 1,
+                    audio: None,
+                    cursor: false,
+                    width: 640,
+                    height: 480,
+                    crop: None,
+                },
+                "-capture_cursor 0 -capture_mouse_clicks 0 -i 1:none",
+            ),
+            (
+                VideoInput::DdaGrab {
+                    output_idx: 0,
+                    x: 0,
+                    y: 0,
+                    width: 640,
+                    height: 480,
+                    cursor: false,
+                },
+                "ddagrab=output_idx=0:framerate=30:draw_mouse=0:",
+            ),
+            (
+                VideoInput::GdiGrab {
+                    x: 0,
+                    y: 0,
+                    width: 640,
+                    height: 480,
+                    cursor: false,
+                },
+                "-f gdigrab -framerate 30 -draw_mouse 0 ",
+            ),
+        ];
+        for (input, expected) in cases {
+            let j = joined(&segment_args(&input, &[], &x264(), 30, Path::new("o.mp4")));
+            assert!(j.contains(expected), "{j}");
+            assert!(
+                !j.contains("draw_mouse=1") && !j.contains("-draw_mouse 1"),
+                "{j}"
+            );
+        }
+    }
+
+    #[test]
     fn rawpipe_wayland() {
         let v = VideoInput::RawPipe {
             width: 2560,

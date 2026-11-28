@@ -13,11 +13,11 @@ mod encoder;
 #[cfg(target_os = "linux")]
 mod wayland_cast;
 
-use crate::{CaptureError, RecordConfig, RecordTarget};
+use crate::{CaptureError, RecordConfig, RecordCursor, RecordTarget};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use args::Crop;
 use args::{AudioInput, VideoInput};
-use cursor::{CursorMapping, Tracker};
+use cursor::{CursorFeed, CursorMapping, Tracker};
 use snaptern_media::MediaError;
 use snaptern_media::process::FfmpegProcess;
 use std::path::{Path, PathBuf};
@@ -110,6 +110,13 @@ impl Clock {
     }
 }
 
+/// The cursor mode of `config` (`show_cursor` decides for configs without `cursor`).
+pub(crate) fn record_cursor(config: &RecordConfig) -> RecordCursor {
+    config
+        .cursor
+        .unwrap_or_else(|| RecordCursor::from_show_cursor(config.show_cursor))
+}
+
 fn media_err(e: MediaError) -> CaptureError {
     match e {
         MediaError::FfmpegMissing => {
@@ -125,6 +132,10 @@ struct Plan {
     fallback: Option<VideoInput>,
     audio: Vec<AudioInput>,
     cursor: Option<CursorMapping>,
+    /// Wayland: cursor positions come from the stream metadata instead of the system.
+    cursor_feed: Option<CursorFeed>,
+    /// The system cursor is drawn into the frames.
+    cursor_in_video: bool,
     warnings: Vec<String>,
     #[cfg(target_os = "linux")]
     cast: Option<wayland_cast::Cast>,
@@ -137,6 +148,8 @@ impl Plan {
             fallback: None,
             audio: Vec::new(),
             cursor: None,
+            cursor_feed: None,
+            cursor_in_video: false,
             warnings: Vec::new(),
             #[cfg(target_os = "linux")]
             cast: None,
@@ -238,7 +251,12 @@ impl Recorder {
                 .push("desktop duplication failed; using GDI capture".into());
         }
         if let Some(mapping) = plan.cursor {
-            rec.cursor = Tracker::start(mapping, Arc::clone(&rec.clock));
+            rec.cursor = Tracker::start(
+                mapping,
+                Arc::clone(&rec.clock),
+                plan.cursor_feed,
+                plan.cursor_in_video,
+            );
         }
         Ok(rec)
     }
@@ -578,14 +596,16 @@ fn resolve_x11_with(
     };
     let (cx, cy, cw, ch) = clip_to(rx, ry, rw, rh, sw, sh).ok_or_else(outside)?;
     let (w, h) = (even(cw), even(ch));
+    let baked = record_cursor(config) == RecordCursor::Baked;
     let mut plan = Plan::new(VideoInput::X11Grab {
         display,
         x: cx as i32,
         y: cy as i32,
         width: w,
         height: h,
-        cursor: config.show_cursor,
+        cursor: baked,
     });
+    plan.cursor_in_video = baked;
     plan.audio = audio_inputs(config, &mut plan.warnings);
     plan.cursor = Some(CursorMapping {
         origin_x: cx as f64,
@@ -600,8 +620,8 @@ fn resolve_x11_with(
 #[cfg(target_os = "linux")]
 fn resolve_wayland(config: &RecordConfig, process: &SharedProcess) -> Result<Plan, CaptureError> {
     let window = matches!(config.target, RecordTarget::Window(_));
-    let (cast, info) =
-        wayland_cast::Cast::start(window, config.show_cursor, config.fps, Arc::clone(process))?;
+    let mode = record_cursor(config);
+    let (cast, info) = wayland_cast::Cast::start(window, mode, config.fps, Arc::clone(process))?;
     let mut crop = None;
     if let RecordTarget::Region {
         display,
@@ -646,6 +666,26 @@ fn resolve_wayland(config: &RecordConfig, process: &SharedProcess) -> Result<Pla
         pix_fmt: info.pix_fmt,
         crop,
     });
+    plan.cursor_in_video = info.cursor == wayland_cast::CastCursor::Embedded;
+    if mode == RecordCursor::Editable && info.cursor != wayland_cast::CastCursor::Metadata {
+        plan.warnings.push(
+            "this compositor doesn't report the cursor separately; it is recorded into the video"
+                .into(),
+        );
+    }
+    if let Some(feed) = &cast.feed {
+        let (x, y, w, h) = crop.map_or((0, 0, info.width, info.height), |c| {
+            (c.x, c.y, c.width, c.height)
+        });
+        plan.cursor = Some(CursorMapping {
+            origin_x: x as f64,
+            origin_y: y as f64,
+            scale: 1.0,
+            width: even(w),
+            height: even(h),
+        });
+        plan.cursor_feed = Some(Arc::clone(feed));
+    }
     plan.cast = Some(cast);
     plan.audio = audio_inputs(config, &mut plan.warnings);
     Ok(plan)
@@ -727,15 +767,17 @@ fn resolve_macos(config: &RecordConfig) -> Result<Plan, CaptureError> {
             (Some(crop), origin, (cw, ch))
         }
     };
+    let baked = record_cursor(config) == RecordCursor::Baked;
     let mut plan = Plan::new(VideoInput::AvFoundation {
         screen,
         audio,
-        cursor: config.show_cursor,
+        cursor: baked,
         width: pw,
         height: ph,
         crop,
     });
     plan.warnings = plan_warnings;
+    plan.cursor_in_video = baked;
     plan.audio = audio_inputs(config, &mut plan.warnings);
     plan.cursor = Some(CursorMapping {
         origin_x: origin.0,
@@ -807,20 +849,22 @@ fn resolve_windows(config: &RecordConfig) -> Result<Plan, CaptureError> {
     let (mx, my, mw, mh, _) = phys(index)?;
     let (cx, cy, cw, ch) = clip_to(rel.0, rel.1, rel.2, rel.3, mw, mh).ok_or_else(outside)?;
     let (w, h) = (even(cw), even(ch));
+    let baked = record_cursor(config) == RecordCursor::Baked;
     let mut plan = Plan::new(VideoInput::DdaGrab {
         output_idx: index,
         x: cx as i32,
         y: cy as i32,
         width: w,
         height: h,
-        cursor: config.show_cursor,
+        cursor: baked,
     });
+    plan.cursor_in_video = baked;
     plan.fallback = Some(VideoInput::GdiGrab {
         x: mx + cx as i32,
         y: my + cy as i32,
         width: w,
         height: h,
-        cursor: config.show_cursor,
+        cursor: baked,
     });
     plan.audio = audio_inputs(config, &mut plan.warnings);
     plan.cursor = Some(CursorMapping {

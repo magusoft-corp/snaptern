@@ -904,6 +904,10 @@ impl Editor {
                 sty.saved = Some(st.project.clone());
             }
             None => {
+                // A recording without the pointer in its frames shows the styled one.
+                if can_style_cursor(track.as_ref()) {
+                    st.project.cursor.mode = CursorMode::Styled;
+                }
                 sty.saved = Some(st.project.clone());
                 if let Some(track) = &track {
                     let generated = generate_zooms(&st.project, track);

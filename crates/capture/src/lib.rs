@@ -31,7 +31,7 @@ pub use record::{
     warm_up, wayland_restore_token,
 };
 pub use shadow::{ShadowPadding, add_window_shadow, shadow_padding};
-pub use snaptern_core::cursor::RecordCursor;
+pub use snaptern_core::cursor::{CURSOR_TRACK_VERSION, RecordCursor, shape};
 #[cfg(target_os = "linux")]
 pub use wayland::{
     reset_denied_screenshot_permission, screenshot_permission, start_portal_registration,

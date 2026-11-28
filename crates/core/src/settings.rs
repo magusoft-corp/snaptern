@@ -156,6 +156,8 @@ pub struct Settings {
     pub record_system_audio: bool,
     pub record_show_clicks: bool,
     /// Cursor handling for screen recordings (`show_cursor` stays for screenshots).
+    /// Files written before the field existed load as `Editable`: recordings never
+    /// followed `show_cursor` (they always showed the pointer), so it carries no choice.
     pub record_cursor: crate::cursor::RecordCursor,
     /// "Show mouse pointer" switch of development builds; folded into `record_cursor` on load.
     #[serde(rename = "record_show_cursor", skip_serializing)]
@@ -424,6 +426,29 @@ mod tests {
         assert_eq!(
             Settings::load_from(&path).record_cursor,
             RecordCursor::Editable
+        );
+    }
+
+    #[test]
+    fn record_cursor_defaults_to_editable_and_round_trips() {
+        use crate::cursor::RecordCursor;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.json");
+        std::fs::write(&path, r#"{"version": 2, "show_cursor": false}"#).unwrap();
+        assert_eq!(
+            Settings::load_from(&path).record_cursor,
+            RecordCursor::Editable
+        );
+        let s = Settings {
+            record_cursor: RecordCursor::Baked,
+            ..Settings::default()
+        };
+        s.save_to(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""record_cursor": "baked""#), "{text}");
+        assert_eq!(
+            Settings::load_from(&path).record_cursor,
+            RecordCursor::Baked
         );
     }
 

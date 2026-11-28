@@ -414,11 +414,7 @@ fn populate(app: &Rc<App>, ui: &SettingsUi, live: bool) {
     w.set_system_audio_note(system_audio.err().unwrap_or_default().into());
     w.set_record_system_audio(s.record_system_audio && system_audio.is_ok());
     w.set_record_show_clicks(s.record_show_clicks);
-    w.set_record_cursor_index(match s.record_cursor {
-        RecordCursor::Editable => 0,
-        RecordCursor::Baked => 1,
-        RecordCursor::Hidden => 2,
-    });
+    w.set_record_cursor_index(record_cursor_index(s.record_cursor));
     w.set_clicks_supported(snaptern_capture::cursor_tracking_supported());
 
     ui.languages.set_vec(language_rows(&s.ocr_languages));
@@ -516,13 +512,7 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
                     "delay-index" => s.delay_seconds = DELAYS[value.clamp(0, 3) as usize],
                     "pixel-mode" => s.use_physical_pixels = value == 1,
                     "record-fps-index" => s.record_fps = if value == 1 { 60 } else { 30 },
-                    "record-cursor-index" => {
-                        s.record_cursor = match value {
-                            1 => RecordCursor::Baked,
-                            2 => RecordCursor::Hidden,
-                            _ => RecordCursor::Editable,
-                        }
-                    }
+                    "record-cursor-index" => s.record_cursor = record_cursor_from_index(value),
                     other => log::warn!("unknown setting {other}"),
                 }
             }
@@ -1510,6 +1500,22 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     shot("settings-general-dark", w.window(), 760, 560);
 }
 
+fn record_cursor_index(c: RecordCursor) -> i32 {
+    match c {
+        RecordCursor::Editable => 0,
+        RecordCursor::Baked => 1,
+        RecordCursor::Hidden => 2,
+    }
+}
+
+fn record_cursor_from_index(i: i32) -> RecordCursor {
+    match i {
+        1 => RecordCursor::Baked,
+        2 => RecordCursor::Hidden,
+        _ => RecordCursor::Editable,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1545,6 +1551,17 @@ mod tests {
             toggled_languages(&v(&["en"]), "ru", true, |_| false),
             v(&["en", "ru"])
         );
+    }
+
+    #[test]
+    fn record_cursor_index_round_trips() {
+        for c in [
+            RecordCursor::Editable,
+            RecordCursor::Baked,
+            RecordCursor::Hidden,
+        ] {
+            assert_eq!(record_cursor_from_index(record_cursor_index(c)), c);
+        }
     }
 
     const CTRL_SHIFT: Mods = Mods {

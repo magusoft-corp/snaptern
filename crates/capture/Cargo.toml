@@ -19,7 +19,7 @@ serde_json.workspace = true
 xcap = { version = "0.9.10", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-xcb = { version = "1.7", features = ["randr", "shm"] }
+xcb = { version = "1.7", features = ["randr", "shm", "xfixes", "xinput"] }
 libc = "0.2"
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "pipewire", "screencast", "screenshot"] }
 pipewire = "0.10"
@@ -28,6 +28,8 @@ pollster = "1"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGWindow", "CGEvent", "CGEventSource", "CGEventTypes"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSCursor", "NSImage"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
