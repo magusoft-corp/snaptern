@@ -1,5 +1,20 @@
 [
   {
+    "version": "0.6.0",
+    "tag": "v0.6.0",
+    "date": "2026-11-29T15:37:03+01:00",
+    "changes": [
+      {
+        "kind": "New",
+        "text": "Install updates from inside the app"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Save AVIF on FFmpeg builds without libaom"
+      }
+    ]
+  },
+  {
     "version": "0.5.0",
     "tag": "v0.5.0",
     "date": "2026-11-29T13:03:29+01:00",
