@@ -327,6 +327,20 @@ pub(crate) fn sanitize_name(name: &str) -> String {
         }
         out = format!("{}{ext}", &out[..end]);
     }
+    // Windows reserves these device names, with any extension ("NUL.txt").
+    let stem = out
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        out.insert(0, '_');
+    }
     out
 }
 
@@ -372,6 +386,14 @@ fn file_kind(mime: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_device_names_are_renamed() {
+        assert_eq!(sanitize_name("NUL.txt"), "_NUL.txt");
+        assert_eq!(sanitize_name("com1"), "_com1");
+        assert_eq!(sanitize_name("Console.png"), "Console.png");
+        assert_eq!(sanitize_name("COMET.jpg"), "COMET.jpg");
+    }
 
     #[test]
     fn names_lose_folders_and_reserved_characters() {

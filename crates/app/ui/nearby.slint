@@ -683,9 +683,11 @@ export component ReceiveQrWindow inherits Window {
     in property <string> url;
     in property <string> status;
     in property <bool> received-any;
+    in property <bool> received-media;
     in property <string> reveal-label: "Show in Folder";
     callback copy-url();
     callback reveal();
+    callback open-received();
     callback dismiss();
 
     forward-focus: keys;
@@ -755,6 +757,11 @@ export component ReceiveQrWindow inherits Window {
                 icon: @image-url("icons/folder-open.svg");
                 text: root.reveal-label;
                 clicked => { root.reveal(); }
+            }
+            if root.received-media: PillButton {
+                icon: @image-url("icons/image.svg");
+                text: "Open";
+                clicked => { root.open-received(); }
             }
             Rectangle { horizontal-stretch: 1; }
             PillButton {

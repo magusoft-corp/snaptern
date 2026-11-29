@@ -41,10 +41,20 @@ fn app() -> Option<Rc<App>> {
 struct ReceiveQr {
     window: ReceiveQrWindow,
     _web: share::WebShare,
+    /// Tags this page's events, so a late one never reaches a newer window.
+    session: u64,
     received: Vec<PathBuf>,
-    /// Received media wait here briefly, so a batch of photos opens together.
-    to_open: Vec<PathBuf>,
-    open_timer: slint::Timer,
+}
+
+thread_local! {
+    static QR_SESSION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn next_qr_session() -> u64 {
+    QR_SESSION.with(|g| {
+        g.set(g.get() + 1);
+        g.get()
+    })
 }
 
 /// Opens the "Receive with QR Code" window (or brings it to the front).
@@ -56,8 +66,9 @@ pub fn open_receive_qr(app: &Rc<App>) {
         return;
     }
     let dir = app.settings.borrow().sharing.receive_dir();
-    let web = match share::receive_files(dir, |event| {
-        let _ = slint::invoke_from_event_loop(move || on_receive_qr_event(event));
+    let session = next_qr_session();
+    let web = match share::receive_files(dir, move |event| {
+        let _ = slint::invoke_from_event_loop(move || on_receive_qr_event(session, event));
     }) {
         Ok(w) => w,
         Err(e) => {
@@ -66,7 +77,7 @@ pub fn open_receive_qr(app: &Rc<App>) {
             return;
         }
     };
-    log::info!("nearby: upload page at {}", web.url());
+    log::info!("nearby: upload page on {}", web.host());
     let Ok(w) = ReceiveQrWindow::new() else {
         return;
     };
@@ -88,6 +99,18 @@ pub fn open_receive_qr(app: &Rc<App>) {
             crate::settings_window::reveal_in_folder(&p);
         }
     });
+    w.on_open_received(|| {
+        let Some(app) = self::app() else { return };
+        let media: Vec<PathBuf> = RECEIVE_QR.with(|r| {
+            r.borrow()
+                .as_ref()
+                .map(|r| r.received.iter().filter(|p| is_media(p)).cloned().collect())
+                .unwrap_or_default()
+        });
+        if !media.is_empty() {
+            open_received(&app, &media, false);
+        }
+    });
     w.on_dismiss(close_receive_qr);
     w.window().on_close_requested(|| {
         close_receive_qr();
@@ -98,30 +121,28 @@ pub fn open_receive_qr(app: &Rc<App>) {
         *r.borrow_mut() = Some(ReceiveQr {
             window: w,
             _web: web,
+            session,
             received: Vec::new(),
-            to_open: Vec::new(),
-            open_timer: slint::Timer::default(),
         })
     });
 }
 
 fn close_receive_qr() {
+    // Dropping the page cuts uploads still running; their partial files are removed.
     if let Some(r) = RECEIVE_QR.with(|r| r.borrow_mut().take()) {
         let _ = r.window.hide();
-        if !r.to_open.is_empty()
-            && let Some(app) = app()
-        {
-            open_received(&app, &r.to_open, false);
-        }
     }
 }
 
-fn on_receive_qr_event(event: share::WebEvent) {
+/// Files arriving from the page are only listed: anyone who sees the QR code can send,
+/// so nothing opens by itself.
+fn on_receive_qr_event(session: u64, event: share::WebEvent) {
     let Some(app) = app() else { return };
-    let auto_open = app.settings.borrow().sharing.open_received;
     RECEIVE_QR.with(|r| {
         let mut r = r.borrow_mut();
-        let Some(r) = r.as_mut() else { return };
+        let Some(r) = r.as_mut().filter(|r| r.session == session) else {
+            return;
+        };
         match event {
             share::WebEvent::Opened { .. } => {
                 if r.received.is_empty() {
@@ -130,15 +151,9 @@ fn on_receive_qr_event(event: share::WebEvent) {
                 }
             }
             share::WebEvent::Received { path, .. } => {
-                if auto_open && is_media(&path) {
-                    r.to_open.push(path.clone());
-                    r.open_timer.start(
-                        slint::TimerMode::SingleShot,
-                        Duration::from_millis(1500),
-                        open_queued_qr_files,
-                    );
-                } else {
+                if is_media(&path) {
                     app.add_recent(path.clone());
+                    r.window.set_received_media(true);
                 }
                 r.received.push(path);
                 let n = r.received.len();
@@ -161,19 +176,6 @@ fn on_receive_qr_event(event: share::WebEvent) {
             share::WebEvent::Downloaded { .. } => {}
         }
     });
-}
-
-fn open_queued_qr_files() {
-    let Some(app) = app() else { return };
-    let paths = RECEIVE_QR.with(|r| {
-        r.borrow_mut()
-            .as_mut()
-            .map(|r| std::mem::take(&mut r.to_open))
-            .unwrap_or_default()
-    });
-    if !paths.is_empty() {
-        open_received(&app, &paths, false);
-    }
 }
 
 // ----- receiving ----------------------------------------------------------------------------
@@ -824,8 +826,9 @@ struct Sheet {
     discovery: RefCell<Option<share::Discovery>>,
     /// Bluetooth signal that makes nearby Android devices visible, while the sheet is open.
     wake: RefCell<Option<share::Wake>>,
-    /// Download page for devices without Quick Share, started on "QR Code".
-    web: RefCell<Option<share::WebShare>>,
+    /// Download page for devices without Quick Share, started on "QR Code", and the
+    /// session its events are tagged with.
+    web: RefCell<Option<(share::WebShare, u64)>>,
     /// Quick Share devices nearby that are hidden from this computer.
     hidden: RefCell<std::collections::HashSet<String>>,
     #[cfg(unix)]
@@ -961,6 +964,12 @@ fn close_sheet() {
     // the outcome with a toast.
     if let Some(sheet) = SHEET.with(|s| s.borrow_mut().take()) {
         let _ = sheet.window.hide();
+        // Withdrawing the Bluetooth signal talks to BlueZ: never on the UI thread.
+        if let Some(wake) = sheet.wake.borrow_mut().take() {
+            let _ = std::thread::Builder::new()
+                .name("nearby-wake-stop".into())
+                .spawn(move || drop(wake));
+        }
     }
 }
 
@@ -992,10 +1001,12 @@ fn set_files(sheet: &Sheet, files: Vec<PathBuf>) {
     if !video && is_media(first) {
         load_preview(first.clone());
     }
-    if let Some(web) = sheet.web.borrow().as_ref() {
-        web.set_files(files.clone());
-    }
+    let changed = *sheet.files.borrow() != files;
     *sheet.files.borrow_mut() = files;
+    // A link given out for the old files must not serve the new ones: start a new page.
+    if changed && sheet.web.borrow_mut().take().is_some() && sheet.window.get_qr_open() {
+        show_qr();
+    }
 }
 
 /// Shows the QR code of the download page, starting the page the first time.
@@ -1005,16 +1016,17 @@ fn show_qr() {
     };
     if sheet.web.borrow().is_none() {
         let files = sheet.files.borrow().clone();
-        let started = share::serve_files(files, |event| {
-            let _ = slint::invoke_from_event_loop(move || on_web_event(event));
+        let session = next_qr_session();
+        let started = share::serve_files(files, move |event| {
+            let _ = slint::invoke_from_event_loop(move || on_web_event(session, event));
         });
         match started {
             Ok(web) => {
-                log::info!("nearby: download page at {}", web.url());
+                log::info!("nearby: download page on {}", web.host());
                 sheet.window.set_qr_url(web.url().into());
                 sheet.window.set_qr_image(qr_image(web.url()));
                 sheet.window.set_qr_status(SharedString::new());
-                *sheet.web.borrow_mut() = Some(web);
+                *sheet.web.borrow_mut() = Some((web, session));
             }
             Err(e) => {
                 log::warn!("nearby: no download page: {e}");
@@ -1026,10 +1038,13 @@ fn show_qr() {
     sheet.window.set_qr_open(true);
 }
 
-fn on_web_event(event: share::WebEvent) {
+fn on_web_event(session: u64, event: share::WebEvent) {
     let Some(sheet) = SHEET.with(|s| s.borrow().clone()) else {
         return;
     };
+    if sheet.web.borrow().as_ref().map(|w| w.1) != Some(session) {
+        return;
+    }
     let status = match event {
         share::WebEvent::Opened { .. } => "Opened on a device. Waiting for the download…".into(),
         share::WebEvent::Downloaded { name, .. } => format!("Downloaded “{name}”"),
@@ -1517,6 +1532,7 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     shot("nearby-receive-qr", q.window(), 400, 470);
     q.set_status("Received 3 files, saved to ~/Downloads".into());
     q.set_received_any(true);
+    q.set_received_media(true);
     shot("nearby-receive-qr-received", q.window(), 400, 470);
 
     let r = IncomingWindow::new().expect("incoming window");

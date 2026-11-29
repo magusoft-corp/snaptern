@@ -80,7 +80,7 @@ If a phone nearby answers but is set to *Contacts* or *Your devices*, the window
 **Any phone, iPhone or Mac (QR code).** Click **QR Code** in the Share Nearby window and scan the code with the other device's camera.
 It opens a page on this computer where the file can be saved; it works in any browser on the same Wi-Fi and stops when the window closes.
 To receive from an iPhone or any phone, choose **Receive with QR Code…** in the tray menu or in Settings › Sharing, scan the code and pick photos, videos or files on the page.
-They are saved like Quick Share files and open in Snaptern if **Open received images and videos** is on.
+They are saved in the same folder as Quick Share files; **Open** in that window opens the photos and videos in Snaptern.
 The address contains a random code, so only someone who sees the QR code can use it.
 
 **Receive.** Turn on **Receive from Nearby Devices** in the tray menu, or choose **10 Minutes** or **Always** in Settings › Sharing.

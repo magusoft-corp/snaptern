@@ -476,15 +476,38 @@ fn port_taken_on_ipv6_is_not_shared_on_ipv4() {
     assert_ne!(receiver.port(), port);
 }
 
-fn http_get(port: u16, path: &str, extra: &str) -> (String, Vec<u8>) {
+/// Splits a page address into (host, path) for raw requests.
+fn split_url(url: &str) -> (String, String) {
+    let rest = url.strip_prefix("http://").unwrap();
+    let (host, path) = rest.split_once('/').unwrap();
+    (host.to_string(), format!("/{path}"))
+}
+
+/// Sends `head` (request line and headers, without the blank line) and `body`; returns the
+/// response head and body.
+fn http(host: &str, head: &str, body: &[u8]) -> (String, Vec<u8>) {
     use std::io::{Read, Write};
-    let mut s = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-    write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\n{extra}\r\n").unwrap();
+    let mut s = std::net::TcpStream::connect(host).unwrap();
+    let _ = s.write_all(format!("{head}\r\n\r\n").as_bytes());
+    let _ = s.write_all(body);
+    // Done sending, like a browser that was closed mid-upload.
+    let _ = s.shutdown(std::net::Shutdown::Write);
     let mut out = Vec::new();
-    s.read_to_end(&mut out).unwrap();
-    let split = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let _ = s.read_to_end(&mut out);
+    let split = out
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(out.len());
     let head = String::from_utf8_lossy(&out[..split]).into_owned();
-    (head, out[split + 4..].to_vec())
+    (head, out.get(split + 4..).unwrap_or_default().to_vec())
+}
+
+fn http_get(host: &str, path: &str, extra: &str) -> (String, Vec<u8>) {
+    http(
+        host,
+        &format!("GET {path} HTTP/1.1\r\nHost: {host}{extra}"),
+        b"",
+    )
 }
 
 #[test]
@@ -501,44 +524,62 @@ fn browsers_can_download_shared_files() {
         let _ = tx.send(e);
     })
     .unwrap();
-    let url = web.url().to_string();
-    let rest = url.strip_prefix("http://").unwrap();
-    let (host, path) = rest.split_once('/').unwrap();
-    let port: u16 = host.rsplit_once(':').unwrap().1.parse().unwrap();
-    let base = format!("/{path}");
+    let (host, base) = split_url(web.url());
+    assert!(!web.host().contains(&base[1..]), "logs never see the token");
 
-    let (head, page) = http_get(port, &base, "");
+    let (head, page) = http_get(&host, &base, "");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(head.contains("Referrer-Policy: no-referrer"));
     let page = String::from_utf8(page).unwrap();
     assert!(page.contains("Screenshot 1.png"));
     assert!(page.contains("f/0/Screenshot%201.png"));
 
-    let (head, body) = http_get(port, &format!("{base}f/0/x"), "");
+    // A partial download isn't reported as downloaded.
+    let (head, body) = http_get(&host, &format!("{base}f/0/x"), "\r\nRange: bytes=-10");
+    assert!(head.starts_with("HTTP/1.1 206"), "{head}");
+    assert_eq!(body, &data[data.len() - 10..]);
+    let (head, body) = http_get(&host, &format!("{base}f/0/x"), "\r\nRange: bytes=10-19");
+    assert!(head.contains("Content-Range: bytes 10-19/200000"), "{head}");
+    assert_eq!(body, &data[10..20]);
+    // Unknown units are ignored.
+    let (head, body) = http_get(&host, &format!("{base}f/0/x"), "\r\nRange: items=1-2");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-    assert!(head.contains("Content-Type: image/png"));
-    assert_eq!(body, data);
-    let by = wait_for(&events, |e| match e {
-        snaptern_share::WebEvent::Downloaded { name, by } => Some((name, by)),
+    assert_eq!(body.len(), data.len());
+    let name = wait_for(&events, |e| match e {
+        snaptern_share::WebEvent::Downloaded { name, .. } => Some(name),
         _ => None,
     });
-    assert_eq!(by.0, "Screenshot 1.png");
+    assert_eq!(name, "Screenshot 1.png");
+    assert!(
+        events
+            .try_iter()
+            .all(|e| !matches!(e, snaptern_share::WebEvent::Downloaded { .. })),
+        "only the full download counts"
+    );
 
-    // Videos are streamed in parts.
-    let (head, body) = http_get(port, &format!("{base}f/0/x"), "Range: bytes=10-19\r\n");
-    assert!(head.starts_with("HTTP/1.1 206"), "{head}");
-    assert!(head.contains("Content-Range: bytes 10-19/200000"));
-    assert_eq!(body, &data[10..20]);
+    // Nothing without the token, or for another host name (DNS rebinding).
+    let (head, _) = http_get(&host, "/f/0/x", "");
+    assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+    let (head, _) = http_get(&host, &format!("{base}f/7/x"), "");
+    assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+    let (head, _) = http(
+        &host,
+        &format!("GET {base} HTTP/1.1\r\nHost: evil.example:47824"),
+        b"",
+    );
+    assert!(head.starts_with("HTTP/1.1 400"), "{head}");
 
-    // Without the secret part of the address there is nothing.
-    let (head, _) = http_get(port, "/f/0/x", "");
-    assert!(head.starts_with("HTTP/1.1 404"), "{head}");
-    let (head, _) = http_get(port, &format!("{base}f/7/x"), "");
-    assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+    // Endless headers are cut off.
+    let junk = format!(
+        "GET {base} HTTP/1.1\r\nHost: {host}\r\nX: {}",
+        "a".repeat(40_000)
+    );
+    let (head, _) = http(&host, &junk, b"");
+    assert!(!head.starts_with("HTTP/1.1 200"), "{head}");
 }
 
 #[test]
 fn browsers_can_upload_files() {
-    use std::io::{Read, Write};
     if snaptern_share::lan_address().is_none() {
         return;
     }
@@ -549,27 +590,28 @@ fn browsers_can_upload_files() {
         let _ = tx.send(e);
     })
     .unwrap();
-    let url = web.url().to_string();
-    let rest = url.strip_prefix("http://").unwrap();
-    let (host, path) = rest.split_once('/').unwrap();
-    let port: u16 = host.rsplit_once(':').unwrap().1.parse().unwrap();
+    let (host, base) = split_url(web.url());
 
-    let (head, page) = http_get(port, &format!("/{path}"), "");
+    let (head, page) = http_get(&host, &base, "");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert!(String::from_utf8_lossy(&page).contains("Choose Files"));
 
     let data = pseudo_random(300_000, 4);
-    let mut s = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-    write!(
-        s,
-        "POST /{path}up?name=..%2F..%2FIMG%200001.HEIC HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n",
-        data.len()
-    )
-    .unwrap();
-    s.write_all(&data).unwrap();
-    let mut reply = String::new();
-    s.read_to_string(&mut reply).unwrap();
-    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    let up = |extra: &str, body: &[u8]| {
+        http(
+            &host,
+            &format!(
+                "POST {base}up?name=..%2F..%2FIMG%200001.HEIC HTTP/1.1\r\nHost: {host}{extra}"
+            ),
+            body,
+        )
+        .0
+    };
+    let len = format!("\r\nContent-Length: {}", data.len());
+    // A form on another website can't add the page's header.
+    assert!(up(&len, &data).starts_with("HTTP/1.1 403"));
+    let ok = up(&format!("{len}\r\nX-Snaptern-Upload: 1"), &data);
+    assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
     let saved = wait_for(&events, |e| match e {
         snaptern_share::WebEvent::Received { path, .. } => Some(path),
         _ => None,
@@ -578,34 +620,39 @@ fn browsers_can_upload_files() {
     assert_eq!(saved, dst.path().join("IMG 0001 (2).HEIC"));
     assert_eq!(std::fs::read(&saved).unwrap(), data);
 
+    // Ambiguous or unsupported bodies are refused before anything is written.
+    let two = up(
+        "\r\nX-Snaptern-Upload: 1\r\nContent-Length: 1\r\nContent-Length: 2",
+        b"xx",
+    );
+    assert!(two.starts_with("HTTP/1.1 411"), "{two}");
+    let chunked = up(
+        "\r\nX-Snaptern-Upload: 1\r\nTransfer-Encoding: chunked",
+        b"0\r\n\r\n",
+    );
+    assert!(chunked.starts_with("HTTP/1.1 501"), "{chunked}");
+    // An upload cut short leaves nothing behind.
+    let short = up(
+        "\r\nX-Snaptern-Upload: 1\r\nContent-Length: 1000",
+        b"only a bit",
+    );
+    assert!(!short.starts_with("HTTP/1.1 200"), "{short}");
+    let mut names: Vec<_> = std::fs::read_dir(dst.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["IMG 0001 (2).HEIC", "IMG 0001.HEIC"]);
+
     // A download page doesn't take uploads.
     let web2 = snaptern_share::serve_files(Vec::new(), |_| {}).unwrap();
-    let url2 = web2.url().to_string();
-    let path2 = url2
-        .strip_prefix("http://")
-        .unwrap()
-        .split_once('/')
-        .unwrap()
-        .1
-        .to_string();
-    let port2: u16 = url2
-        .strip_prefix("http://")
-        .unwrap()
-        .split_once('/')
-        .unwrap()
-        .0
-        .rsplit_once(':')
-        .unwrap()
-        .1
-        .parse()
-        .unwrap();
-    let mut s = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port2)).unwrap();
-    write!(
-        s,
-        "POST /{path2}up?name=a HTTP/1.1\r\nContent-Length: 1\r\n\r\nx"
-    )
-    .unwrap();
-    let mut reply = String::new();
-    s.read_to_string(&mut reply).unwrap();
-    assert!(reply.starts_with("HTTP/1.1 404"), "{reply}");
+    let (host2, base2) = split_url(web2.url());
+    let (head, _) = http(
+        &host2,
+        &format!(
+            "POST {base2}up?name=a HTTP/1.1\r\nHost: {host2}\r\nX-Snaptern-Upload: 1\r\nContent-Length: 1"
+        ),
+        b"x",
+    );
+    assert!(head.starts_with("HTTP/1.1 404"), "{head}");
 }

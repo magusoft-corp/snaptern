@@ -64,11 +64,25 @@ fn wifi_monitor_mode() -> Option<bool> {
         if !cfg!(target_os = "linux") {
             return None;
         }
-        let out = std::process::Command::new("iw").arg("list").output().ok()?;
-        if !out.status.success() || out.stdout.is_empty() {
-            return None;
-        }
-        Some(supports_monitor(&String::from_utf8_lossy(&out.stdout)))
+        let mut child = std::process::Command::new("iw")
+            .arg("list")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut stdout = child.stdout.take()?;
+        // Read on a helper thread so a hung `iw` costs at most two seconds.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut stdout, &mut text);
+            let _ = tx.send(text);
+        });
+        let text = rx.recv_timeout(std::time::Duration::from_secs(2)).ok();
+        let _ = child.kill();
+        let _ = child.wait();
+        let text = text.filter(|t| !t.is_empty())?;
+        Some(supports_monitor(&text))
     })
 }
 

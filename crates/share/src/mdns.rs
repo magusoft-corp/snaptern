@@ -142,14 +142,12 @@ fn peer_from(
     })
 }
 
-/// The endpoint ID of a Quick Share service whose device info says it is hidden.
+/// The endpoint ID of a Quick Share service whose device info is well formed and says it
+/// is hidden (missing or broken records are ignored, not treated as hidden).
 fn hidden_id(fullname: &str, txt_n: Option<&str>) -> Option<String> {
     let id = endpoint::endpoint_id_of(fullname.split('.').next()?)?;
-    let visible = txt_n
-        .and_then(endpoint::base64url_decode)
-        .and_then(|info| endpoint::decode_info(&info))
-        .is_some();
-    (!visible).then_some(id)
+    let info = endpoint::base64url_decode(txt_n?)?;
+    (info.len() >= 17 && info[0] & 0x10 != 0).then_some(id)
 }
 
 /// IPv4 address and netmask of each non-virtual interface of this computer.
@@ -368,6 +366,8 @@ mod tests {
         assert_eq!(hidden_id(&fullname, Some(&hidden)).as_deref(), Some("Zx91"));
         assert_eq!(hidden_id(&fullname, Some(&n)), None);
         assert_eq!(hidden_id("printer._ipp._tcp.local.", None), None);
+        assert_eq!(hidden_id(&fullname, None), None);
+        assert_eq!(hidden_id(&fullname, Some("AA")), None);
         assert!(peer_from(&fullname, Some(&n), std::iter::empty(), 1, &lan).is_none());
     }
 

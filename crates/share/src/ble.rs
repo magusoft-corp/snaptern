@@ -101,7 +101,12 @@ mod linux {
 
     impl Advertisement {
         pub fn start(data: Vec<u8>) -> Result<Self, Error> {
-            let conn = Connection::system().map_err(err)?;
+            // A stuck BlueZ must not hang whoever starts or stops the signal.
+            let conn = zbus::blocking::connection::Builder::system()
+                .map_err(err)?
+                .method_timeout(std::time::Duration::from_secs(3))
+                .build()
+                .map_err(err)?;
             let adapter = powered_adapter(&conn)?;
             conn.object_server()
                 .at(PATH, Object { data })
