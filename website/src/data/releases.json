@@ -1,5 +1,28 @@
 [
   {
+    "version": "0.6.1",
+    "tag": "v0.6.1",
+    "date": "2026-11-29T16:42:10+01:00",
+    "changes": [
+      {
+        "kind": "Fixed",
+        "text": "Android phones find this computer again after the first Quick Share transfer"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Quick Share uses a fixed port (47823) so firewall rules keep working"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Turning off receiving hides this computer right away"
+      },
+      {
+        "kind": "New",
+        "text": "“10 Minutes” visibility restarts with each incoming transfer"
+      }
+    ]
+  },
+  {
     "version": "0.6.0",
     "tag": "v0.6.0",
     "date": "2026-11-29T15:37:03+01:00",
