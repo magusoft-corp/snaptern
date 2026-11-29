@@ -275,19 +275,23 @@ mod tests {
         let input: Vec<String> = ["-re", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=30"]
             .map(String::from)
             .to_vec();
+        let started = std::time::Instant::now();
         let mut cam = CameraRecorder::start_with_input(input, &screen).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(1200));
         cam.pause();
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        let paused = std::time::Duration::from_millis(2000);
+        std::thread::sleep(paused);
         cam.resume();
         std::thread::sleep(std::time::Duration::from_millis(1200));
         let out = cam.stop().unwrap();
+        let wall = started.elapsed().as_secs_f64();
         assert_eq!(out, snaptern_core::video::camera_path(&screen));
         let info = snaptern_media::probe(&out).unwrap();
+        // Each segment also keeps what ffmpeg wrote while quitting (slow on CI runners), so
+        // the bound is the wall-clock time minus the pause rather than a fixed length.
         assert!(
-            // 2.4 s recorded; each segment also keeps what ffmpeg wrote while quitting.
-            info.duration > 1.5 && info.duration < 4.0,
-            "{}",
+            info.duration > 1.5 && info.duration < wall - paused.as_secs_f64() + 0.5,
+            "{} of {wall}",
             info.duration
         );
         let left: Vec<_> = std::fs::read_dir(dir.path())
