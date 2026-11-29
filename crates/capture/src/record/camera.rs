@@ -287,10 +287,11 @@ mod tests {
         let wall = started.elapsed().as_secs_f64();
         assert_eq!(out, snaptern_core::video::camera_path(&screen));
         let info = snaptern_media::probe(&out).unwrap();
-        // Each segment also keeps what ffmpeg wrote while quitting (slow on CI runners), so
-        // the bound is the wall-clock time minus the pause rather than a fixed length.
+        // Each segment also keeps what ffmpeg wrote while quitting (slow on CI runners), and
+        // newer ffmpeg reads the first 0.5 s of a `-re` input at once, so the bound is the
+        // wall-clock time minus the pause plus that burst per segment, not a fixed length.
         assert!(
-            info.duration > 1.5 && info.duration < wall - paused.as_secs_f64() + 0.5,
+            info.duration > 1.5 && info.duration < wall - paused.as_secs_f64() + 1.5,
             "{} of {wall}",
             info.duration
         );
