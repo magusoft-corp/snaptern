@@ -87,8 +87,30 @@ On a Mac, **AirDrop…** in the Share Nearby window opens the system's AirDrop w
 On Linux, AirDrop needs [OpenDrop](https://github.com/seemoo-lab/opendrop) and the OWL driver on a Wi-Fi card that supports monitor mode and frame injection; when both are running, Apple devices appear in the Share Nearby list.
 On Windows AirDrop isn't possible.
 
+## Updating
+
+Snaptern checks GitHub for a new version once a day (Settings › General › **Check for updates automatically**).
+When one is out, Home and Settings show “Snaptern 0.6.0 is available — you have 0.5.0” with the first lines of what's new.
+**Update Now** downloads it, **Later** hides the banner until the next check, and **Skip This Version** waits for the one after.
+With **Download updates automatically** (on by default) the download happens in the background and you are told when it is ready.
+The download is checked against the release's published SHA-256 checksums before anything is changed.
+**Restart to Update** then quits Snaptern (asking about unsaved work), replaces it and opens the new version; **Install on Quit** does it the next time you quit instead.
+Snaptern never restarts on its own.
+
+The new version replaces the old one in the same place, so shortcuts, desktop entries and AI agents set up with Snaptern keep working:
+
+- **AppImage** — the `.AppImage` file is replaced at the same path, even if you renamed it.
+- **tar.gz / portable zip folder** — the whole folder is replaced, including `snaptern-cli`, `snaptern-mcp`, FFmpeg, ONNX Runtime and the bundled models; files you added to the folder yourself are not kept on Linux, so keep them elsewhere.
+- **macOS** — `Snaptern.app` is replaced in its folder; macOS may ask again for screen recording permission after an update.
+- **Windows installer (MSI)** — Snaptern quits, Windows asks for permission, installs the new version and Snaptern opens again.
+
+Some copies can't replace themselves, and Snaptern says why and offers the download page instead: a Flatpak (use your software center or `flatpak update`), a copy in a folder your account can't change (for example `/Applications` owned by an administrator, or running from the disk image), and a copy built from source.
+If an update fails, the old version keeps working and the next start shows what went wrong, with **Try Again** and **Download Page**.
+
+From a terminal, `snaptern update` does the same (download, verify, install); `--check` only reports whether there is a new version and `--open` opens Snaptern afterwards.
+
 ## Settings
 
-Settings (Home window or tray) set folders, file names, image format, what happens after a capture, delay, cursor, shadow, shortcuts, recording, OCR languages, nearby sharing and the daily check for a new version (never installed automatically).
+Settings (Home window or tray) set folders, file names, image format, what happens after a capture, delay, cursor, shadow, shortcuts, recording, OCR languages, nearby sharing and updates.
 Extra recognition models go into the `models` folder shown there.
 Snaptern is free software under the GNU GPL v3.

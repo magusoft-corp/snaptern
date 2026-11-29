@@ -349,33 +349,41 @@ fn show_in_corner(w: &CaptureNotice, timer: &slint::Timer, visible_for: Duration
     });
 }
 
-/// Announces a new release: a desktop notification on Linux, the corner card elsewhere.
-/// Clicking it opens the release page; "Skip this version" hides the Home banner.
-pub fn update_available(version: &str) {
-    let heading = crate::update::available_text(version);
+/// Announces a new release (`ready`: downloaded and ready to install): a desktop
+/// notification on Linux, the corner card elsewhere. Clicking it shows the offer on Home;
+/// the button updates (or restarts into the ready update).
+pub fn update_available(heading: &str, ready: bool) {
+    let heading = heading.to_string();
     std::thread::spawn(move || {
         #[cfg(target_os = "linux")]
-        let shown = linux::notify_update(&heading);
+        let shown = linux::notify_update(&heading, ready);
         #[cfg(not(target_os = "linux"))]
         let shown = false;
         if !shown {
-            let _ = slint::invoke_from_event_loop(move || show_update_card(&heading));
+            let _ = slint::invoke_from_event_loop(move || show_update_card(&heading, ready));
         }
     });
 }
 
-fn update_card(heading: &str) -> Option<CaptureNotice> {
+fn update_card(heading: &str, ready: bool) -> Option<CaptureNotice> {
     let w = with_flags(Flags::TOAST, CaptureNotice::new)
         .map_err(|e| log::warn!("update notice: {e}"))
         .ok()?;
     w.set_heading(heading.into());
-    w.set_detail("Click to open the download page".into());
+    w.set_detail(
+        if ready {
+            "Restart Snaptern to start using it"
+        } else {
+            "Click to see what's new"
+        }
+        .into(),
+    );
     w.set_thumbnail(app_icon());
     w.set_badge(false);
     w.set_update_mode(true);
-    w.set_action_text("Skip".into());
+    w.set_action_text(if ready { "Restart" } else { "Update" }.into());
     w.set_action_icon(slint::Image::default());
-    w.set_open_label("Open the Snaptern download page".into());
+    w.set_open_label("Show the update in Snaptern".into());
     Some(w)
 }
 
@@ -385,11 +393,11 @@ fn app_icon() -> slint::Image {
         .unwrap_or_default()
 }
 
-fn show_update_card(heading: &str) {
+fn show_update_card(heading: &str, ready: bool) {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         if s.update_card.is_none() {
-            s.update_card = update_card(heading).map(|w| (w, slint::Timer::default()));
+            s.update_card = update_card(heading, ready).map(|w| (w, slint::Timer::default()));
         }
         let Some((w, timer)) = s.update_card.as_ref() else {
             return;
@@ -397,11 +405,11 @@ fn show_update_card(heading: &str) {
         w.set_heading(heading.into());
         w.on_open(|| {
             hide_update_card();
-            crate::update::download();
+            crate::update::action("show");
         });
         w.on_save(|| {
             hide_update_card();
-            crate::update::skip();
+            crate::update::primary_action();
         });
         w.on_dismiss(hide_update_card);
         show_in_corner(w, timer, UPDATE_CARD_VISIBLE_FOR, hide_update_card);
@@ -503,13 +511,26 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
         w.set_thumbnail(crate::imaging::to_slint(&thumbnail(&demo, 360)));
         shot("capture-notice", w.window(), 440, 130);
     }
-    if let Some(w) = update_card(&crate::update::available_text("0.4.0")) {
-        w.set_stage_width(440.0);
-        w.set_stage_height(130.0);
-        w.set_backdrop(crate::imaging::to_slint(&crate::shots::demo_image(
-            880, 260,
-        )));
-        shot("update-notice", w.window(), 440, 130);
+    for (name, heading, ready) in [
+        (
+            "update-notice",
+            crate::update::available_text("0.6.0"),
+            false,
+        ),
+        (
+            "update-notice-ready",
+            "Snaptern 0.6.0 is ready".to_string(),
+            true,
+        ),
+    ] {
+        if let Some(w) = update_card(&heading, ready) {
+            w.set_stage_width(440.0);
+            w.set_stage_height(130.0);
+            w.set_backdrop(crate::imaging::to_slint(&crate::shots::demo_image(
+                880, 260,
+            )));
+            shot(name, w.window(), 440, 130);
+        }
     }
 }
 
@@ -584,13 +605,13 @@ mod linux {
                 Some(Target::Capture(id)) => {
                     slint::invoke_from_event_loop(move || super::activate(id, &action))
                 }
-                Some(Target::Update) => slint::invoke_from_event_loop(move || {
-                    if action == "skip" {
-                        crate::update::skip();
-                    } else {
-                        crate::update::download();
-                    }
-                }),
+                Some(Target::Update) => {
+                    slint::invoke_from_event_loop(move || match action.as_str() {
+                        "skip" => crate::update::skip(),
+                        "update" => crate::update::primary_action(),
+                        _ => crate::update::action("show"),
+                    })
+                }
                 None => Ok(()),
             };
         }
@@ -623,30 +644,33 @@ mod linux {
         send(bus, summary, body, actions, hints, Target::Capture(id))
     }
 
-    /// "Snaptern X is available" with Download / Skip this version.
-    pub fn notify_update(summary: &str) -> bool {
+    /// "Snaptern X is available" with Update Now / Skip This Version, or "… is ready to
+    /// install" with Restart to Update.
+    pub fn notify_update(summary: &str, ready: bool) -> bool {
         let Some(bus) = bus() else {
             return false;
         };
-        let actions = vec![
-            "default",
-            "Download",
-            "download",
-            "Download",
-            "skip",
-            "Skip This Version",
-        ];
+        let actions = if ready {
+            vec!["default", "Show", "update", "Restart to Update"]
+        } else {
+            vec![
+                "default",
+                "Show",
+                "update",
+                "Update Now",
+                "skip",
+                "Skip This Version",
+            ]
+        };
         let mut hints: HashMap<&str, Value> = HashMap::new();
         hints.insert("desktop-entry", Value::from("com.magusoft.snaptern"));
         hints.insert("urgency", Value::U8(1));
-        send(
-            bus,
-            summary,
-            "A new version of Snaptern is ready to download.",
-            actions,
-            hints,
-            Target::Update,
-        )
+        let body = if ready {
+            "The new version is downloaded. Restart Snaptern to start using it."
+        } else {
+            "A new version of Snaptern is available."
+        };
+        send(bus, summary, body, actions, hints, Target::Update)
     }
 
     fn send(

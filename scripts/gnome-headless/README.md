@@ -29,6 +29,7 @@ Scenarios (each prints `PASS`/`FAIL` lines; run with `2>/dev/null` to hide sessi
 | `scenario-shortcuts-conflict.sh` | GNOME's screenshot shortcut takes Alt+Shift+4: warning in log and Settings, Free Shortcut rebinds without restart or dialog |
 | `scenario-shortcuts-conflict-freed.sh` | the colliding GNOME binding is reset while Snaptern runs: it binds again, Alt+Shift+4 fires |
 | `scenario-update.sh` | a local fake release feed with a newer version: the check finds it and a desktop notification is sent |
+| `scenario-update-install.sh` | (`OTA_TARBALL=<release tar.gz>`) an installed tar.gz folder downloads 9.9.9 in the background, Restart to Update swaps the folder and opens the new version |
 
 Notes: the shell starts in the Activities overview (closed by `run.sh`); a window only
 has keyboard focus while a virtual keyboard exists (hence the persistent `rd.py`);

@@ -1,0 +1,265 @@
+// In-app updates: the state shown on Home and in Settings › General (see update.rs).
+import { Theme, PillButton } from "theme.slint";
+
+export struct UpdateState {
+    // 0 nothing, 1 available, 2 downloading or preparing, 3 ready to install, 4 failed.
+    phase: int,
+    version: string,
+    title: string,
+    // Progress, the reason the app can't update itself, or the error.
+    detail: string,
+    // The first lines of the release notes.
+    notes: string,
+    // 0…1, or -1 while the length is unknown.
+    progress: float,
+    // false: offer the download page instead (Flatpak, read-only folder, source build).
+    can-install: bool,
+    // The main button while available: "Update Now", "Download" or "Release Notes".
+    primary-label: string,
+    install-on-quit: bool,
+}
+
+component TextLink inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    width: label.preferred-width;
+    height: 20px;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { self.clicked(); }
+    label := Text {
+        text: root.text;
+        font-size: 12px;
+        font-weight: 500;
+        vertical-alignment: center;
+        color: touch.has-hover ? Theme.accent-hover : Theme.accent;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Thin macOS-style progress bar; an unknown length shows a moving segment.
+component ProgressBar inherits Rectangle {
+    in property <float> value;
+    height: 4px;
+    border-radius: 2px;
+    background: Theme.dark ? #ffffff1f : #0000001a;
+    clip: true;
+    Rectangle {
+        x: root.value >= 0 ? 0px : (root.width * 0.7) * (animation-tick() / 1.2s - floor(animation-tick() / 1.2s));
+        width: root.value >= 0 ? root.width * root.value : root.width * 0.3;
+        height: 100%;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+}
+
+component UpdateIcon inherits Image {
+    in property <int> phase;
+    source: phase == 4 ? @image-url("icons/triangle-alert.svg")
+        : phase == 2 ? @image-url("icons/download.svg")
+        : phase == 3 ? @image-url("icons/circle-check.svg")
+        : @image-url("icons/sparkles.svg");
+    width: 16px;
+    height: 16px;
+    colorize: phase == 4 ? Theme.orange : phase == 3 ? Theme.green : Theme.accent;
+}
+
+// The buttons for each phase: links for the secondary choices, one pill for the main one.
+component UpdateButtons inherits HorizontalLayout {
+    in property <UpdateState> state;
+    // The Home banner also offers "Later".
+    in property <bool> later;
+    callback action(string);
+    spacing: 12px;
+    alignment: end;
+    if state.phase == 1: VerticalLayout {
+        alignment: center;
+        TextLink {
+            text: "Skip This Version";
+            clicked => { root.action("skip"); }
+        }
+    }
+    if state.phase == 1 && root.later: VerticalLayout {
+        alignment: center;
+        TextLink {
+            text: "Later";
+            clicked => { root.action("later"); }
+        }
+    }
+    if state.phase == 3 && !state.install-on-quit: VerticalLayout {
+        alignment: center;
+        TextLink {
+            text: "Install on Quit";
+            clicked => { root.action("on-quit"); }
+        }
+    }
+    if state.phase == 4: VerticalLayout {
+        alignment: center;
+        TextLink {
+            text: "Download Page";
+            clicked => { root.action("page"); }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        if state.phase == 1: PillButton {
+            primary: true;
+            icon: state.can-install ? @image-url("icons/download.svg") : @image-url("icons/external-link.svg");
+            text: state.primary-label;
+            clicked => { root.action(state.can-install ? "now" : "page"); }
+        }
+        if state.phase == 2: PillButton {
+            text: "Cancel";
+            clicked => { root.action("cancel"); }
+        }
+        if state.phase == 3: PillButton {
+            primary: true;
+            icon: @image-url("icons/rotate-cw.svg");
+            text: "Restart to Update";
+            clicked => { root.action("restart"); }
+        }
+        if state.phase == 4: PillButton {
+            text: "Try Again";
+            clicked => { root.action("retry"); }
+        }
+    }
+}
+
+// The update offer, progress and result. `compact` is the one-line Home banner; otherwise
+// the Settings panel with the release notes and the buttons below them.
+export component UpdatePanel inherits VerticalLayout {
+    in property <UpdateState> state;
+    in property <bool> compact;
+    // "now", "later", "skip", "cancel", "restart", "on-quit", "page", "retry".
+    callback action(string);
+
+    if compact: HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 6px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            UpdateIcon {
+                phase: state.phase;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 1px;
+            Text {
+                text: state.title;
+                font-size: Theme.font-body;
+                font-weight: 500;
+                color: Theme.text;
+                overflow: elide;
+            }
+
+            if state.detail != "": Text {
+                text: state.detail;
+                font-size: Theme.font-small;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+
+            if state.phase == 2: VerticalLayout {
+                padding-top: 3px;
+                padding-bottom: 2px;
+                ProgressBar {
+                    value: state.progress;
+                }
+            }
+        }
+
+        UpdateButtons {
+            state: root.state;
+            later: true;
+            action(id) => { root.action(id); }
+        }
+    }
+
+    if !compact: HorizontalLayout {
+        padding: 10px;
+        padding-right: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 1px;
+            UpdateIcon {
+                phase: state.phase;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            Text {
+                text: state.title;
+                font-size: Theme.font-body;
+                font-weight: 600;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+
+            if state.detail != "": Text {
+                text: state.detail;
+                font-size: Theme.font-small;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+
+            if state.phase == 2: VerticalLayout {
+                padding-top: 4px;
+                padding-bottom: 2px;
+                ProgressBar {
+                    value: state.progress;
+                }
+            }
+
+            if state.notes != "" && (state.phase == 1 || state.phase == 3): VerticalLayout {
+                padding-top: 4px;
+                spacing: 3px;
+                Text {
+                    text: "What's New";
+                    font-size: Theme.font-small;
+                    font-weight: 600;
+                    color: Theme.text-secondary;
+                }
+
+                Text {
+                    text: state.notes;
+                    font-size: Theme.font-small;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+            }
+
+            HorizontalLayout {
+                padding-top: 6px;
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    TextLink {
+                        text: "Release Notes";
+                        clicked => { root.action("page"); }
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+
+                UpdateButtons {
+                    state: root.state;
+                    later: false;
+                    action(id) => { root.action(id); }
+                }
+            }
+        }
+    }
+}

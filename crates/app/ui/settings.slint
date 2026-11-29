@@ -1,5 +1,6 @@
 import { Theme, PillButton, Segmented, GroupBox, FormRow, Sheet, Toggle } from "theme.slint";
 import { ScrollView, Slider, CheckBox, ComboBox } from "std-widgets.slint";
+import { UpdatePanel, UpdateState } from "update.slint";
 
 export struct ShortcutRow {
     id: string,
@@ -431,9 +432,11 @@ export component SettingsWindow inherits Window {
     in-out property <bool> launch-at-login;
     in-out property <bool> check-updates;
     in property <string> update-status;
-    in property <bool> update-available;
     callback check-updates-now();
-    callback download-update();
+    in-out property <bool> download-updates;
+    // A newer release, its download or install (phase 0 = only the status line).
+    in property <UpdateState> update;
+    callback update-action(string);
     in-out property <int> after-capture;
     in-out property <bool> auto-copy;
     in-out property <bool> auto-save;
@@ -672,22 +675,22 @@ export component SettingsWindow inherits Window {
 
                         RowSeparator { }
 
+                        SwitchRow {
+                            label: "Download updates automatically";
+                            detail: "Ready to install with one click. Snaptern never restarts on its own.";
+                            checked <=> root.download-updates;
+                            toggled(on) => { root.set-bool("download-updates", on); }
+                        }
+
+                        RowSeparator { }
+
                         FormRow {
                             min-height: self.detail != "" ? 46px : 36px;
                             label: "Snaptern " + root.version;
-                            detail: root.update-status;
+                            detail: root.update.phase == 0 ? root.update-status : "";
                             HorizontalLayout {
                                 spacing: 8px;
-                                if root.update-available: VerticalLayout {
-                                    alignment: center;
-                                    PillButton {
-                                        primary: true;
-                                        icon: @image-url("icons/download.svg");
-                                        text: "Download";
-                                        clicked => { root.download-update(); }
-                                    }
-                                }
-                                VerticalLayout {
+                                if root.update.phase != 2: VerticalLayout {
                                     alignment: center;
                                     PillButton {
                                         text: "Check Now";
@@ -695,6 +698,13 @@ export component SettingsWindow inherits Window {
                                     }
                                 }
                             }
+                        }
+
+                        if root.update.phase != 0: RowSeparator { }
+
+                        if root.update.phase != 0: UpdatePanel {
+                            state: root.update;
+                            action(id) => { root.update-action(id); }
                         }
                     }
 
