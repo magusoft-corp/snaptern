@@ -447,6 +447,8 @@ pub(crate) struct HeifInfo {
     pub crop: Option<(u32, u32, u32, u32)>,
     /// The primary item is turned by `irot` (a quarter turn or more) or mirrored by `imir`.
     pub transformed: bool,
+    /// Number of coded pictures in the file (FFmpeg streams), tiles included.
+    pub coded: usize,
 }
 
 /// Iterates the boxes in `data` as `(type, payload)`.
@@ -580,6 +582,7 @@ pub(crate) fn inspect(file: &[u8]) -> Option<HeifInfo> {
         .filter(|(_, t)| t == b"av01" || t == b"hvc1")
         .map(|(id, _)| *id)
         .collect();
+    info.coded = coded.len();
     let is_alpha = |item: u32| {
         assoc
             .iter()

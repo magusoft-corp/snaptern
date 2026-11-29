@@ -170,6 +170,17 @@ fn decode_file(
             .or_else(|_| ffmpeg_decode(path, None, own_crop.is_some()))?,
         None => ffmpeg_decode(path, None, own_crop.is_some())?,
     };
+    // FFmpeg before 8.1 (e.g. distribution builds) returns the first tile of a grid: put
+    // the tiles together here, in item order, row by row.
+    if let Some((w, h)) = info.size.filter(|_| info.grid && !info.transformed)
+        && (img.width() + 1 < w || img.height() + 1 < h)
+    {
+        let (tw, th) = (img.width().max(1), img.height().max(1));
+        let (cols, rows) = (w.div_ceil(tw), h.div_ceil(th));
+        if (cols * rows) as usize == info.coded {
+            img = ffmpeg_decode_tiles(path, cols, rows, tw, th)?;
+        }
+    }
     if let Some((x, y, w, h)) = own_crop
         && x + w <= img.width()
         && y + h <= img.height()
@@ -245,6 +256,59 @@ fn ffmpeg_decode(
             .unwrap_or_else(|| img_err("FFmpeg decoded no picture"))),
         Err(e) => Err(waited.err().unwrap_or(e)),
     }
+}
+
+/// Decodes the `cols`×`rows` tiles of a grid file (streams in row order) as one picture.
+fn ffmpeg_decode_tiles(
+    path: &Path,
+    cols: u32,
+    rows: u32,
+    tw: u32,
+    th: u32,
+) -> Result<RgbaImage, MediaError> {
+    let tmp = std::env::temp_dir().join(format!(
+        "snaptern-tiles-{}-{}.png",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let mut canvas = RgbaImage::new(cols * tw, rows * th);
+    let result = (|| {
+        for i in 0..cols * rows {
+            let args: Vec<String> = [
+                "-v",
+                "error",
+                "-i",
+                &path.to_string_lossy(),
+                "-map",
+                &format!("0:v:{i}"),
+                "-frames:v",
+                "1",
+                "-pix_fmt",
+                "rgba",
+                "-c:v",
+                "png",
+                "-update",
+                "1",
+                "-y",
+                &tmp.to_string_lossy(),
+            ]
+            .map(String::from)
+            .to_vec();
+            FfmpegProcess::spawn_with(&args, SpawnOptions::default())?.wait()?;
+            let tile = image::open(&tmp).map_err(img_err)?.into_rgba8();
+            image::imageops::replace(
+                &mut canvas,
+                &tile,
+                i64::from(i % cols * tw),
+                i64::from(i / cols * th),
+            );
+        }
+        Ok(canvas)
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    result
 }
 
 /// Crops `img` to `w`×`h`, repeating the last row/column where it is smaller.
