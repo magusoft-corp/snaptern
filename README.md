@@ -29,7 +29,7 @@ Everything runs offline on your device; the only network request is an optional 
 - **Nearby sharing**: send to and receive from Android phones, Chromebooks and Windows PCs with Quick Share over your Wi-Fi; AirDrop on macOS.
 - **AI agents**: one click in Settings › AI Agents lets Claude Code, Claude Desktop, Codex, Gemini CLI, Grok CLI, Cursor, VS Code and more use Snaptern through its MCP server.
 - **Projects** (`.snaptern`) keep every annotation editable.
-- **Update notice** when a new release is out (Download / Skip this version; can be turned off), never an automatic install.
+- **In-app updates**: a daily check, then Update Now → verified download → Restart to Update (AppImage, tar.gz/zip folders, macOS app, Windows MSI; Flatpak and read-only installs get the download page). Never restarts on its own; can be turned off.
 - Global shortcuts (Alt+Shift+4 area, +3 screen, +5 record), a menu-bar/tray icon and a command line (`snaptern area`, `snaptern record`).
 
 ## Screens
