@@ -22,6 +22,9 @@ if-addrs = "0.15"
 # Dual-stack (IPv6 + IPv4) listening socket; already in the tree through mdns-sd.
 socket2 = "0.6"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

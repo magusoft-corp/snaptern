@@ -299,9 +299,34 @@ fn dual_stack(port: u16) -> std::io::Result<TcpListener> {
     socket.set_only_v6(false)?;
     #[cfg(not(windows))]
     socket.set_reuse_address(true)?;
+    // Windows lets a second program bind the same port unless it is claimed exclusively.
+    #[cfg(windows)]
+    exclusive(&socket)?;
     socket.bind(&SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port).into())?;
     socket.listen(16)?;
     Ok(socket.into())
+}
+
+#[cfg(windows)]
+fn exclusive(socket: &socket2::Socket) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{SO_EXCLUSIVEADDRUSE, SOL_SOCKET, setsockopt};
+    let on: i32 = 1;
+    // SAFETY: a valid socket handle and a pointer to an `i32` of the given length.
+    let r = unsafe {
+        setsockopt(
+            socket.as_raw_socket() as usize,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            (&on as *const i32).cast(),
+            std::mem::size_of::<i32>() as i32,
+        )
+    };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
