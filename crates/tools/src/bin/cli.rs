@@ -261,6 +261,35 @@ enum Cmd {
     Schema { name: Option<String> },
     /// Run the MCP server on stdio (same as snaptern-mcp).
     Mcp,
+    /// Set up Snaptern in AI agents (Claude Code, Codex, Cursor, VS Code…).
+    Agents {
+        #[command(subcommand)]
+        action: AgentsCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum AgentsCmd {
+    /// Show the supported agents: installed, registered and the command they start.
+    List,
+    /// Register the Snaptern MCP server (snaptern-mcp next to this program).
+    Register {
+        /// Agent ids from `agents list`, e.g. claude-code codex.
+        #[arg(required_unless_present = "all")]
+        agents: Vec<String>,
+        /// Every installed agent.
+        #[arg(long, conflicts_with = "agents")]
+        all: bool,
+    },
+    /// Remove Snaptern from agents; their other settings stay.
+    Unregister {
+        /// Agent ids from `agents list`.
+        #[arg(required_unless_present = "all")]
+        agents: Vec<String>,
+        /// Every agent Snaptern is registered with.
+        #[arg(long, conflicts_with = "agents")]
+        all: bool,
+    },
 }
 
 #[derive(Args)]
@@ -784,7 +813,166 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Cmd::Schema { name } => schema(name.as_deref()),
         Cmd::Mcp => snaptern_tools::mcp::serve_stdio(),
+        Cmd::Agents { action } => agents(json, action),
     }
+}
+
+fn agents(json: bool, action: AgentsCmd) -> anyhow::Result<()> {
+    use snaptern_agents::{CLIENTS, Change, Registration, ServerCommand};
+    let Some(env) = snaptern_agents::Env::current() else {
+        bail!("no home folder (set HOME)");
+    };
+    let current = ServerCommand::detect();
+    let pick = |ids: &[String], all: bool, keep: fn(&snaptern_agents::Status) -> bool| {
+        if all {
+            return Ok(CLIENTS
+                .iter()
+                .map(|c| snaptern_agents::status(c, &env))
+                .filter(keep)
+                .map(|s| s.client)
+                .collect::<Vec<_>>());
+        }
+        ids.iter()
+            .map(|id| {
+                snaptern_agents::client(id).with_context(|| {
+                    format!("unknown agent {id:?}; run `snaptern-cli agents list` for the ids")
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()
+    };
+    let (clients, register) = match &action {
+        AgentsCmd::List => {
+            let statuses: Vec<_> = CLIENTS
+                .iter()
+                .map(|c| snaptern_agents::status(c, &env))
+                .collect();
+            let rows: Vec<Value> = statuses
+                .iter()
+                .map(|s| {
+                    let cmd = s.registered();
+                    serde_json::json!({
+                        "id": s.client.id,
+                        "name": s.client.name,
+                        "installed": s.installed,
+                        "registered": cmd.is_some(),
+                        "command": cmd.map(|c| &c.command),
+                        "args": cmd.map(|c| &c.args),
+                        "current": cmd.is_some() && cmd == current.as_ref(),
+                        "stale": cmd.is_some_and(ServerCommand::is_stale),
+                        "config": s.config,
+                        "error": match &s.registration {
+                            Registration::Unreadable(e) => Some(e),
+                            _ => None,
+                        },
+                    })
+                })
+                .collect();
+            return emit(json, &rows, |_| {
+                let mut out = format!(
+                    "{:<20} {:<16} {:<10} {:<11} {}\n",
+                    "AGENT", "ID", "INSTALLED", "REGISTERED", "COMMAND"
+                );
+                for s in &statuses {
+                    let (registered, command) = match &s.registration {
+                        Registration::NotRegistered => ("no", String::new()),
+                        Registration::Unreadable(e) => ("?", format!("can't read config: {e}")),
+                        Registration::Registered(cmd) if cmd.is_stale() => {
+                            ("yes", format!("{} (missing)", cmd.display()))
+                        }
+                        Registration::Registered(cmd) => ("yes", cmd.display()),
+                    };
+                    out += &format!(
+                        "{:<20} {:<16} {:<10} {:<11} {}\n",
+                        s.client.name,
+                        s.client.id,
+                        if s.installed { "yes" } else { "no" },
+                        registered,
+                        command
+                    );
+                }
+                match &current {
+                    Some(cmd) => {
+                        out += &format!("\nThis installation: {}", cmd.display());
+                        out += "\nRegister with: snaptern-cli agents register --all";
+                    }
+                    None => out += "\nsnaptern-mcp was not found next to snaptern-cli.",
+                }
+                out
+            });
+        }
+        AgentsCmd::Register { agents, all } => (pick(agents, *all, |s| s.installed)?, true),
+        AgentsCmd::Unregister { agents, all } => {
+            (pick(agents, *all, |s| s.registered().is_some())?, false)
+        }
+    };
+    let command = match (register, &current) {
+        (true, None) => bail!(
+            "snaptern-mcp was not found next to snaptern-cli; keep both programs in the same folder"
+        ),
+        _ => current
+            .clone()
+            .unwrap_or_else(|| ServerCommand::new("", &[])),
+    };
+    if clients.is_empty() {
+        let what = if register {
+            "No installed agents found"
+        } else {
+            "Snaptern is not registered with any agent"
+        };
+        return emit(json, &Vec::<Value>::new(), |_| what.to_string());
+    }
+    let mut failed = false;
+    let mut changed = false;
+    let mut rows = Vec::new();
+    for client in clients {
+        let result = if register {
+            snaptern_agents::register(client, &env, &command)
+        } else {
+            snaptern_agents::unregister(client, &env)
+        };
+        let config = client.config_path(&env);
+        let (change, error, line) = match &result {
+            Ok(change) => {
+                changed |= *change != Change::Unchanged;
+                let text = match change {
+                    Change::Added => format!("Registered with {}", client.name),
+                    Change::Updated => format!("Updated {}", client.name),
+                    Change::Removed => format!("Removed from {}", client.name),
+                    Change::Unchanged if register => {
+                        format!("{}: already registered", client.name)
+                    }
+                    Change::Unchanged => format!("{}: not registered", client.name),
+                };
+                let change = format!("{change:?}").to_lowercase();
+                (Some(change), None, format!("{text} ({})", config.display()))
+            }
+            Err(e) => {
+                failed = true;
+                (
+                    None,
+                    Some(e.message.clone()),
+                    format!("{}: {e} (file left unchanged)", client.name),
+                )
+            }
+        };
+        rows.push(serde_json::json!({
+            "id": client.id, "name": client.name, "config": config,
+            "change": change, "error": error, "line": line,
+        }));
+    }
+    emit(json, &rows, |rows| {
+        rows.iter()
+            .filter_map(|r| r["line"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    if register && changed && !failed {
+        eprintln!("Restart the agents to load Snaptern.");
+    }
+    if failed {
+        std::process::exit(1);
+    }
+    Ok(())
 }
 
 /// CLI command names → MCP tool names, for `schema`.

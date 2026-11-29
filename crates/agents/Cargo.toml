@@ -1,0 +1,19 @@
+[package]
+name = "snaptern-agents"
+description = "Registers the Snaptern MCP server with local AI agents (Claude, Codex, Gemini, Cursor, VS Code…)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# Codex keeps its settings in TOML; toml_edit keeps the user's comments and layout.
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+
+[dev-dependencies]
+tempfile = "3"
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
