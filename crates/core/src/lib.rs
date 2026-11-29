@@ -23,6 +23,7 @@ pub mod keys;
 pub mod motion;
 pub mod project;
 pub mod settings;
+pub mod sharing;
 pub mod template;
 pub mod video;
 

@@ -180,6 +180,8 @@ pub struct Settings {
     pub capture_backdrop: Option<crate::Backdrop>,
     /// Look new recordings open with ("Use for New Recordings"); `None` = plain.
     pub video_style: Option<VideoStylePreset>,
+    /// Nearby sharing (Quick Share, AirDrop).
+    pub sharing: crate::sharing::SharingSettings,
 }
 
 /// The reusable look of a recording: backdrop, cursor and motion settings.
@@ -230,6 +232,7 @@ impl Default for Settings {
             background_hint_shown: false,
             capture_backdrop: None,
             video_style: None,
+            sharing: crate::sharing::SharingSettings::default(),
         }
     }
 }
