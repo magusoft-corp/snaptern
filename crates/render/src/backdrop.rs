@@ -28,30 +28,88 @@ pub(crate) fn apply(image: RgbaImage, backdrop: &Backdrop, images: &Images) -> R
     } else {
         backdrop
     };
+    let (x, y) = (layout.content.x as i32, layout.content.y as i32);
+    let mask = Mask::new(backdrop, layout.frame, layout.content);
+    let canvas = Bounds {
+        x: 0,
+        y: 0,
+        right: layout.canvas.width as i32,
+        bottom: layout.canvas.height as i32,
+    };
+    let placed = Bounds {
+        x,
+        y,
+        right: x + w as i32,
+        bottom: y + h as i32,
+    };
+    let visible = Bounds::of(layout.content)
+        .intersect(canvas)
+        .and_then(|visible| visible.intersect(placed));
+    let hidden = visible.and_then(|visible| hidden(&mask, &image, (x, y), visible));
     let mut target = layer_premultiplied(
         backdrop,
         layout.canvas.width,
         layout.canvas.height,
         layout.frame,
         images,
+        hidden,
     );
-    let (x, y) = (layout.content.x as i32, layout.content.y as i32);
-    let mask = Mask::new(backdrop, layout.frame, layout.content);
-    let Some(visible) = Bounds::of(layout.content).intersect(Bounds::image(&target)) else {
-        return target;
-    };
-    for py in visible.y..visible.bottom {
-        for px in visible.x..visible.right {
-            let coverage = mask.coverage(px, py);
-            let src = image.get_pixel((px - x) as u32, (py - y) as u32).0;
-            over(
-                &mut target.get_pixel_mut(px as u32, py as u32).0,
-                src,
-                alpha(coverage),
-            );
-        }
+    if let Some(visible) = visible {
+        composite(&mut target, &image, (x, y), &mask, visible, hidden);
     }
     target
+}
+
+/// The block of `visible` where the mask is solid and the image at `origin` is opaque. The
+/// image replaces the layer there, so the layer does not have to be drawn under it.
+fn hidden(mask: &Mask, image: &RgbaImage, origin: (i32, i32), visible: Bounds) -> Option<Bounds> {
+    let block = mask.solid(visible)?;
+    let stride = image.width() as usize * 4;
+    let columns = (block.x - origin.0) as usize * 4..(block.right - origin.0) as usize * 4;
+    let rows = (block.y - origin.1) as usize * stride..(block.bottom - origin.1) as usize * stride;
+    image.as_raw()[rows]
+        .chunks_exact(stride)
+        .all(|row| pixels::opaque(row[columns.clone()].as_chunks().0))
+        .then_some(block)
+}
+
+/// Draws the premultiplied `image` at `origin` over `target` through `mask`. Rows of `hidden`
+/// are copied, which is what blending an opaque pixel at full coverage produces.
+fn composite(
+    target: &mut RgbaImage,
+    image: &RgbaImage,
+    origin: (i32, i32),
+    mask: &Mask,
+    visible: Bounds,
+    hidden: Option<Bounds>,
+) {
+    let stride = target.width() as usize * 4;
+    let source = image.width() as usize * 4;
+    let rows = &mut target.as_mut()[visible.y as usize * stride..visible.bottom as usize * stride];
+    let threads = pixels::threads_for(visible.width() as usize * visible.height() as usize);
+    pixels::par_bands(rows, stride, threads, |first, band| {
+        for (i, row) in band.chunks_exact_mut(stride).enumerate() {
+            let py = visible.y + (first + i) as i32;
+            let row = row.as_chunks_mut::<4>().0;
+            let from = image.as_raw()[(py - origin.1) as usize * source..][..source]
+                .as_chunks::<4>()
+                .0;
+            let copied = match hidden {
+                Some(block) if (block.y..block.bottom).contains(&py) => block.x..block.right,
+                _ => visible.x..visible.x,
+            };
+            for px in (visible.x..copied.start).chain(copied.end..visible.right) {
+                over(
+                    &mut row[px as usize],
+                    from[(px - origin.0) as usize],
+                    alpha(mask.coverage(px, py)),
+                );
+            }
+            row[copied.start as usize..copied.end as usize].copy_from_slice(
+                &from[(copied.start - origin.0) as usize..(copied.end - origin.0) as usize],
+            );
+        }
+    });
 }
 
 /// Average colour of the outermost pixel ring of a straight-alpha `image`, opaque; the
@@ -192,6 +250,43 @@ impl Mask {
             _ => c,
         }
     }
+
+    /// A block inside `within` where the coverage is exactly one: the rows between the corner
+    /// bands, from the first to the last pixel that lies whole inside the mask.
+    fn solid(&self, within: Bounds) -> Option<Bounds> {
+        let cards = std::iter::once((self.content, self.content_radius)).chain(self.inner);
+        let plain = |y: i32| {
+            cards
+                .clone()
+                .all(|(rect, radius)| plain_row(rect, radius, self.style, y))
+        };
+        let y = (within.y..within.bottom).find(|&y| plain(y))?;
+        let bottom = (y..within.bottom).rev().find(|&y| plain(y))? + 1;
+        let x = cards.clone().map(|(rect, _)| rect.x.ceil() as i32).max()?;
+        let right = cards.map(|(rect, _)| rect.right().floor() as i32).min()?;
+        Bounds {
+            x,
+            y,
+            right,
+            bottom,
+        }
+        .intersect(within)
+    }
+}
+
+/// Whether `card_coverage` is one for every pixel of row `y` that lies whole inside `rect`: the
+/// row is outside the corner bands, where the coverage is that of the plain rect.
+fn plain_row(rect: Rect, radius: f32, style: CornerStyle, y: i32) -> bool {
+    if rect.width <= 0.0 || rect.height <= 0.0 {
+        return false;
+    }
+    let extent = match style {
+        CornerStyle::Round => radius,
+        CornerStyle::Continuous => (radius * 1.28).min(rect.width.min(rect.height) * 0.5),
+    };
+    let dy = (y as f32 + 0.5 - rect.center().y).abs() - rect.height * 0.5;
+    let y = y as f32;
+    (extent <= 0.0 || dy <= -extent) && y >= rect.y && y + 1.0 <= rect.bottom()
 }
 
 fn frame_radius(backdrop: &Backdrop, frame: Rect) -> f32 {
@@ -273,7 +368,7 @@ pub(crate) fn layer(
     frame: Rect,
     images: &Images,
 ) -> RgbaImage {
-    let mut image = layer_premultiplied(backdrop, width, height, frame, images);
+    let mut image = layer_premultiplied(backdrop, width, height, frame, images, None);
     pixels::straighten(&mut image);
     image
 }
@@ -284,6 +379,7 @@ fn layer_premultiplied(
     height: u32,
     frame: Rect,
     images: &Images,
+    hidden: Option<Bounds>,
 ) -> RgbaImage {
     let vector = matches!(
         backdrop.background,
@@ -311,7 +407,7 @@ fn layer_premultiplied(
         .border
         .filter(|b| b.width > 0.0 && b.width.is_finite() && b.color.a > 0);
 
-    crate::render_tiles(width, height, |tile| {
+    let draw = |tile: Bounds| {
         let mut target = match &background {
             Some(bg) => image::imageops::crop_imm(
                 bg,
@@ -364,7 +460,40 @@ fn layer_premultiplied(
             }
         }
         target
-    })
+    };
+    let Some(hole) = hidden.and_then(whole_tiles) else {
+        return crate::render_tiles(width, height, draw);
+    };
+    let mut output = RgbaImage::new(width, height);
+    let (right, bottom) = (width as i32, height as i32);
+    for (x, y, right, bottom) in [
+        (0, 0, right, hole.y),
+        (0, hole.bottom, right, bottom),
+        (0, hole.y, hole.x, hole.bottom),
+        (hole.right, hole.y, right, hole.bottom),
+    ] {
+        let strip = Bounds {
+            x,
+            y,
+            right,
+            bottom,
+        };
+        crate::render_region(&mut output, strip, draw);
+    }
+    output
+}
+
+/// Shrinks `bounds` to whole rasterizer tiles (256 px wide, 4 px high), so the strips drawn
+/// around it start on the tile grid of the full layer and get the same pixels.
+fn whole_tiles(bounds: Bounds) -> Option<Bounds> {
+    let down = |value: i32, step: i32| value - value.rem_euclid(step);
+    let hole = Bounds {
+        x: down(bounds.x + 255, 256),
+        y: down(bounds.y + 3, 4),
+        right: down(bounds.right, 256),
+        bottom: down(bounds.bottom, 4),
+    };
+    (hole.x < hole.right && hole.y < hole.bottom).then_some(hole)
 }
 
 fn premultiplied(color: Color) -> [u8; 4] {
@@ -413,6 +542,130 @@ fn shadow(backdrop: &Backdrop, frame: Rect, content: Rect) -> Option<(Rect, f32,
                 sigma,
                 Color::rgba(0, 0, 0, alpha(shadow * 0.68)),
             ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use image::Rgba;
+    use snaptern_core::{Border, ShadowStyle};
+
+    use super::*;
+
+    /// `apply` without its shortcuts: the whole layer is drawn and every pixel is blended.
+    fn blended(image: &RgbaImage, backdrop: &Backdrop) -> RgbaImage {
+        let (w, h) = image.dimensions();
+        let layout = layout(backdrop, w, h);
+        let mut target = layer_premultiplied(
+            backdrop,
+            layout.canvas.width,
+            layout.canvas.height,
+            layout.frame,
+            &Images::new(),
+            None,
+        );
+        let (x, y) = (layout.content.x as i32, layout.content.y as i32);
+        let mask = Mask::new(backdrop, layout.frame, layout.content);
+        for py in y..y + h as i32 {
+            for px in x..x + w as i32 {
+                let src = image.get_pixel((px - x) as u32, (py - y) as u32).0;
+                over(
+                    &mut target.get_pixel_mut(px as u32, py as u32).0,
+                    src,
+                    alpha(mask.coverage(px, py)),
+                );
+            }
+        }
+        target
+    }
+
+    fn noise(width: u32, height: u32, translucent: bool) -> RgbaImage {
+        RgbaImage::from_fn(width, height, |x, y| {
+            let v = (x * 7919 + y * 104_729).wrapping_mul(2_654_435_761);
+            let a = if translucent { (v >> 24) as u8 } else { 255 };
+            Rgba([v as u8, (v >> 8) as u8, (v >> 16) as u8, a].map(|c| c.min(a)))
+        })
+    }
+
+    fn backdrops() -> Vec<Backdrop> {
+        let base = Backdrop {
+            enabled: true,
+            ..Backdrop::default()
+        };
+        vec![
+            base.clone(),
+            Backdrop {
+                padding: 0.0,
+                corner_radius: 0.0,
+                shadow: 0.0,
+                background: Background::Solid {
+                    color: Color::rgba(20, 40, 60, 255),
+                },
+                ..base.clone()
+            },
+            Backdrop {
+                padding: 37.0,
+                corner_radius: 41.0,
+                aspect: Some(16.0 / 10.0),
+                inset: 9.0,
+                inset_color: Some(Color::rgba(250, 250, 250, 255)),
+                shadow_style: Some(ShadowStyle::default()),
+                border: Some(Border {
+                    width: 3.0,
+                    color: Color::rgba(255, 255, 255, 120),
+                }),
+                corner_style: CornerStyle::Continuous,
+                ..base.clone()
+            },
+            Backdrop {
+                padding: 301.0,
+                corner_radius: 22.0,
+                shadow: 1.0,
+                border: Some(Border {
+                    width: 2.0,
+                    color: Color::rgba(0, 0, 0, 255),
+                }),
+                background: Background::Wallpaper {
+                    name: String::new(),
+                },
+                ..base
+            },
+        ]
+    }
+
+    #[test]
+    fn the_layer_is_not_drawn_under_an_opaque_image() {
+        let opaque = noise(900, 420, false);
+        for backdrop in backdrops() {
+            let layout = layout(&backdrop, 900, 420);
+            let mask = Mask::new(&backdrop, layout.frame, layout.content);
+            let origin = (layout.content.x as i32, layout.content.y as i32);
+            let block = hidden(&mask, &opaque, origin, Bounds::of(layout.content))
+                .and_then(whole_tiles)
+                .expect("an opaque image hides a block of the layer");
+            assert!(block.width() >= 512 && block.height() >= 300, "{block:?}");
+            assert_eq!(
+                apply(opaque.clone(), &backdrop, &Images::new()),
+                blended(&opaque, &backdrop),
+                "{backdrop:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_translucent_image_is_blended_everywhere() {
+        let translucent = noise(900, 420, true);
+        let mut pinhole = noise(900, 420, false);
+        pinhole.put_pixel(450, 210, Rgba([0, 0, 0, 0]));
+        for backdrop in backdrops() {
+            for image in [&translucent, &pinhole] {
+                assert_eq!(
+                    apply(image.clone(), &backdrop, &Images::new()),
+                    blended(image, &backdrop),
+                    "{backdrop:?}"
+                );
+            }
         }
     }
 }

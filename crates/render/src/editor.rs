@@ -165,12 +165,15 @@ impl EditorCache {
             .zip(current[prefix..].iter().rev())
             .take_while(|(a, b)| *a == **b)
             .count();
-        let changed = previous[prefix..previous.len() - suffix]
-            .iter()
-            .chain(current[prefix..current.len() - suffix].iter().copied());
-        let mut damage = changed
-            .map(|a| vector::affected_bounds(a, scene.canvas))
-            .reduce(|a, b| a.union(&b));
+        let removed = &previous[prefix..previous.len() - suffix];
+        let added = &current[prefix..current.len() - suffix];
+        let mut damage = moved_spotlight(removed, added).or_else(|| {
+            removed
+                .iter()
+                .chain(added.iter().copied())
+                .map(|a| vector::affected_bounds(a, scene.canvas))
+                .reduce(|a, b| a.union(&b))
+        });
         // Effects above the change that read damaged pixels must be recomputed
         // over their whole output. Later effects see the grown region.
         if let Some(dirty) = &mut damage {
@@ -219,6 +222,25 @@ impl EditorCache {
             pixels::blit(&mut self.composite, &patch, area, damage);
         }
     }
+}
+
+/// Canvas area that changes when the only difference is one spotlight's cutout: around
+/// the old and the new cutout the dimming stays as it was.
+fn moved_spotlight(removed: &[Annotation], added: &[&Annotation]) -> Option<Rect> {
+    let ([old], [new]) = (removed, added) else {
+        return None;
+    };
+    let (Shape::Spotlight { rect: from, .. }, Shape::Spotlight { rect: to, .. }) =
+        (&old.shape, &new.shape)
+    else {
+        return None;
+    };
+    let sized = |rect: &Rect| rect.width >= 0.0 && rect.height >= 0.0;
+    let mut moved = old.clone();
+    if let Shape::Spotlight { rect, .. } = &mut moved.shape {
+        *rect = *to;
+    }
+    (sized(from) && sized(to) && moved == **new).then(|| from.union(to))
 }
 
 fn image_refs(doc: &Document) -> BTreeMap<ImageId, Weak<RgbaImage>> {
