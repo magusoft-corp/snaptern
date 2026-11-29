@@ -1,0 +1,83 @@
+---
+import Base from '../layouts/Base.astro';
+import { site } from '../data/site';
+import { breadcrumbs } from '../lib/seo';
+---
+
+<Base
+  title="Privacy: Snaptern works fully offline"
+  description="Snaptern captures, edits, recognizes text and exports on your device. No account, no telemetry, no uploads; only an optional daily update check."
+  jsonLd={[breadcrumbs([{ name: 'Home', path: '/' }, { name: 'Privacy', path: '/privacy/' }], Astro.site)]}
+>
+  <article class="container page">
+    <span class="eyebrow">Privacy</span>
+    <h1>Your screenshots never leave your computer.</h1>
+    <p class="lead">
+      Snaptern is built to work fully offline. There is no account, no cloud storage, no analytics and no telemetry.
+    </p>
+
+    <div class="prose">
+      <h2>What stays on your device</h2>
+      <ul>
+        <li>Screenshots, screen recordings, webcam and microphone audio.</li>
+        <li>Annotations, backdrops, projects and video edits.</li>
+        <li>
+          Text recognition (PaddleOCR), QR decoding, sensitive-text detection, background removal and captions (Whisper):
+          the models run locally through ONNX Runtime, with its telemetry turned off.
+        </li>
+        <li>Video export, done by the bundled FFmpeg on your computer.</li>
+        <li>Your settings, saved in your user folder.</li>
+      </ul>
+
+      <h2>The one network request</h2>
+      <p>
+        About 30 seconds after it starts, and then once a day, Snaptern asks GitHub for the latest release
+        (<code>api.github.com/repos/magusoft-corp/snaptern/releases/latest</code>). The request carries no data about
+        you or your files beyond what any web request reveals to GitHub, such as your IP address. If a newer version is
+        out, Snaptern shows a notice with <strong>Download</strong> and <strong>Skip this version</strong>. Nothing is
+        downloaded or installed automatically.
+      </p>
+      <p>Turn it off with <strong>Settings › General › Check for updates automatically</strong>.</p>
+
+      <h2>Things you start yourself</h2>
+      <ul>
+        <li>Opening a link from a QR code, the release page or GitHub opens your browser.</li>
+        <li>
+          <code>snaptern-cli webpage</code> and the MCP tool <code>capture_webpage</code> load the address you give them
+          in your local Chrome, Chromium or Edge.
+        </li>
+        <li>Sharing a file is up to you: Snaptern copies to the clipboard or saves to a folder you choose.</li>
+      </ul>
+
+      <h2>Permissions</h2>
+      <p>
+        Snaptern asks for screen capture access (Screen Recording on macOS, the screenshot portal on Wayland) so it can
+        take screenshots. The microphone and camera are used only when you turn them on for a recording. Keyboard
+        shortcut overlays keep only key combinations and keys like Return, never what you type.
+      </p>
+
+      <h2>This website</h2>
+      <p>
+        This site has no cookies, no analytics and no third-party scripts. Your light or dark appearance choice is
+        stored in your browser's local storage.
+      </p>
+
+      <h2>Verify it yourself</h2>
+      <p>
+        Snaptern is open source under the GNU GPL v3. Read the update check and everything else in the
+        <a href={site.repo} rel="noopener">source code</a>, or build it yourself.
+      </p>
+    </div>
+  </article>
+</Base>
+
+<style>
+  .page {
+    max-width: 780px;
+    padding-top: 64px;
+  }
+
+  .page h1 {
+    font-size: clamp(34px, 5vw, 52px);
+  }
+</style>

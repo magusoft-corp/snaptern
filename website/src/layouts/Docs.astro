@@ -1,0 +1,328 @@
+---
+import type { MarkdownHeading } from 'astro';
+import Base from './Base.astro';
+import Icon from '../components/Icon.astro';
+import { sidebar, sortedDocs, docPath, docLabel, type Doc } from '../lib/docs';
+import { breadcrumbs, absolute } from '../lib/seo';
+import { site } from '../data/site';
+
+interface Props {
+  doc: Doc;
+  headings: MarkdownHeading[];
+}
+
+const { doc, headings } = Astro.props;
+const groups = await sidebar();
+const all = await sortedDocs();
+const index = all.findIndex((d) => d.id === doc.id);
+const prev = all[index - 1];
+const next = all[index + 1];
+const path = docPath(doc);
+const toc = headings.filter((h) => h.depth === 2 || h.depth === 3);
+
+const crumbs = [
+  { name: 'Home', path: '/' },
+  { name: 'Docs', path: '/docs/' },
+  ...(doc.id === 'index' ? [] : [{ name: docLabel(doc), path }]),
+];
+const articleLd = {
+  '@context': 'https://schema.org',
+  '@type': 'TechArticle',
+  headline: doc.data.title,
+  description: doc.data.description,
+  url: absolute(path, Astro.site),
+  image: absolute(`/og${path.replace(/\/$/, '')}.png`, Astro.site),
+  inLanguage: 'en',
+  isPartOf: { '@type': 'WebSite', name: site.name, url: absolute('/', Astro.site) },
+  about: { '@type': 'SoftwareApplication', name: site.name, applicationCategory: 'MultimediaApplication', operatingSystem: 'macOS, Windows, Linux' },
+  publisher: { '@type': 'Organization', name: site.author },
+};
+const editUrl = `${site.repo}/edit/master/website/src/content/docs/${doc.id}.md`;
+---
+
+<Base title={doc.data.title} description={doc.data.description} type="article" jsonLd={[breadcrumbs(crumbs, Astro.site), articleLd]}>
+  <div class="docs container">
+    <aside class="sidebar" aria-label="Documentation">
+      <details class="sidebar-toggle" open>
+        <summary>Documentation menu</summary>
+        <nav>
+          {
+            groups.map((g) => (
+              <div class="group">
+                <h2>{g.section}</h2>
+                <ul>
+                  {g.items.map((d) => (
+                    <li>
+                      <a href={docPath(d)} aria-current={d.id === doc.id ? 'page' : undefined}>
+                        {docLabel(d)}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))
+          }
+        </nav>
+      </details>
+    </aside>
+
+    <article class="content">
+      <nav class="crumbs" aria-label="Breadcrumb">
+        <ol>
+          {
+            crumbs.map((c, i) => (
+              <li>{i < crumbs.length - 1 ? <a href={c.path}>{c.name}</a> : <span aria-current="page">{c.name}</span>}</li>
+            ))
+          }
+        </ol>
+      </nav>
+      <div data-pagefind-body>
+        <h1>{doc.data.title}</h1>
+        <p class="description">{doc.data.description}</p>
+        <div class="prose">
+          <slot />
+        </div>
+      </div>
+
+      <nav class="pager" aria-label="Previous and next page">
+        {
+          prev ? (
+            <a class="prev" href={docPath(prev)} rel="prev">
+              <span>Previous</span>
+              <strong>
+                <Icon name="chevron-left" size={16} />
+                {docLabel(prev)}
+              </strong>
+            </a>
+          ) : (
+            <span />
+          )
+        }
+        {
+          next && (
+            <a class="next" href={docPath(next)} rel="next">
+              <span>Next</span>
+              <strong>
+                {docLabel(next)}
+                <Icon name="chevron-right" size={16} />
+              </strong>
+            </a>
+          )
+        }
+      </nav>
+      <p class="edit"><a href={editUrl} rel="noopener">Edit this page on GitHub</a></p>
+    </article>
+
+    {
+      toc.length > 1 && (
+        <aside class="toc" aria-labelledby="toc-title">
+          <h2 id="toc-title">On this page</h2>
+          <ul>
+            {toc.map((h) => (
+              <li class={`d${h.depth}`}>
+                <a href={`#${h.slug}`}>{h.text}</a>
+              </li>
+            ))}
+          </ul>
+        </aside>
+      )
+    }
+  </div>
+</Base>
+
+<script is:inline>
+  if (matchMedia('(max-width: 900px)').matches) document.querySelector('.sidebar-toggle')?.removeAttribute('open');
+</script>
+
+<style>
+  .docs {
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr) 200px;
+    gap: 48px;
+    max-width: 1320px;
+    padding-top: 32px;
+  }
+
+  .sidebar,
+  .toc {
+    position: sticky;
+    top: calc(var(--header-h) + 24px);
+    align-self: start;
+    max-height: calc(100vh - var(--header-h) - 48px);
+    overflow-y: auto;
+    font-size: 14.5px;
+  }
+
+  .sidebar-toggle summary {
+    display: none;
+  }
+
+  .group + .group {
+    margin-top: 22px;
+  }
+
+  .group h2,
+  .toc h2 {
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin: 0 0 8px;
+  }
+
+  .sidebar ul,
+  .toc ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .sidebar a {
+    display: block;
+    padding: 5px 10px;
+    margin-left: -10px;
+    border-radius: 8px;
+    color: var(--text);
+  }
+
+  .sidebar a:hover {
+    background: var(--surface-2);
+    text-decoration: none;
+  }
+
+  .sidebar a[aria-current='page'] {
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+    font-weight: 600;
+  }
+
+  .content {
+    min-width: 0;
+    max-width: 780px;
+  }
+
+  .content h1 {
+    font-size: clamp(32px, 4vw, 42px);
+    margin-bottom: 12px;
+  }
+
+  .description {
+    font-size: 19px;
+    color: var(--muted);
+    margin: 0 0 32px;
+  }
+
+  .crumbs ol {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    list-style: none;
+    margin: 0 0 16px;
+    padding: 0;
+    font-size: 14px;
+    color: var(--muted);
+  }
+
+  .crumbs li + li::before {
+    content: '›';
+    margin-right: 6px;
+  }
+
+  .toc li a {
+    display: block;
+    padding: 4px 0;
+    color: var(--muted);
+    line-height: 1.35;
+  }
+
+  .toc li a:hover {
+    color: var(--text);
+    text-decoration: none;
+  }
+
+  .toc li.d3 a {
+    padding-left: 12px;
+    font-size: 13.5px;
+  }
+
+  .pager {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    margin-top: 56px;
+  }
+
+  .pager a {
+    display: grid;
+    gap: 2px;
+    padding: 14px 18px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .pager a:hover {
+    border-color: var(--accent);
+    text-decoration: none;
+  }
+
+  .pager span {
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  .pager strong {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .pager .next {
+    text-align: right;
+    justify-items: end;
+  }
+
+  .edit {
+    margin-top: 24px;
+    font-size: 14px;
+  }
+
+  @media (max-width: 1180px) {
+    .docs {
+      grid-template-columns: 210px minmax(0, 1fr);
+    }
+    .toc {
+      display: none;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .docs {
+      grid-template-columns: 1fr;
+      gap: 16px;
+      padding-top: 16px;
+    }
+    .sidebar {
+      position: static;
+      max-height: none;
+    }
+    .sidebar-toggle {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--surface);
+    }
+    .sidebar-toggle summary {
+      display: block;
+      padding: 12px 16px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .sidebar-toggle nav {
+      padding: 0 16px 16px;
+    }
+    .pager {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

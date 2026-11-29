@@ -1,0 +1,47 @@
+---
+import Icon from './Icon.astro';
+---
+
+<button class="icon-btn theme-toggle" type="button" aria-label="Switch between light and dark appearance" data-theme-toggle>
+  <Icon name="moon" size={18} class="moon" />
+  <Icon name="sun" size={18} class="sun" />
+</button>
+
+<script is:inline>
+  document.querySelector('[data-theme-toggle]')?.addEventListener('click', () => {
+    const root = document.documentElement;
+    const current = root.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    const next = current === 'dark' ? 'light' : 'dark';
+    const system = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    if (next === system) {
+      delete root.dataset.theme;
+      try { localStorage.removeItem('theme'); } catch {}
+    } else {
+      root.dataset.theme = next;
+      try { localStorage.setItem('theme', next); } catch {}
+    }
+  });
+</script>
+
+<style>
+  .theme-toggle :global(.sun) {
+    display: none;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :global(:root:not([data-theme='light'])) .theme-toggle :global(.sun) {
+      display: block;
+    }
+    :global(:root:not([data-theme='light'])) .theme-toggle :global(.moon) {
+      display: none;
+    }
+  }
+
+  :global(:root[data-theme='dark']) .theme-toggle :global(.sun) {
+    display: block;
+  }
+
+  :global(:root[data-theme='dark']) .theme-toggle :global(.moon) {
+    display: none;
+  }
+</style>

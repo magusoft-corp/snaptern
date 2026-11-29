@@ -1,0 +1,18 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base title="Page not found" description="This page doesn't exist. Try the documentation or the home page." noindex>
+  <section class="container nf">
+    <h1>Page not found</h1>
+    <p class="lead">The page you're looking for isn't here.</p>
+    <p><a class="btn btn-primary" href="/">Go home</a> <a class="btn btn-secondary" href="/docs/">Read the docs</a></p>
+  </section>
+</Base>
+
+<style>
+  .nf {
+    text-align: center;
+    padding-top: 96px;
+  }
+</style>

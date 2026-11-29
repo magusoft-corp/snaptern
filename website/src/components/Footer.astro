@@ -1,0 +1,106 @@
+---
+import { site } from '../data/site';
+const year = new Date().getFullYear();
+---
+
+<footer class="site-footer">
+  <div class="container grid">
+    <div class="about">
+      <a class="brand" href="/">
+        <img src="/favicon.svg" alt="" width="24" height="24" loading="lazy" />
+        <span>Snaptern</span>
+      </a>
+      <p>Free and open-source screenshots and screen recordings for macOS, Windows and Linux. Everything stays on your device.</p>
+    </div>
+    <nav aria-label="Product">
+      <h2>Product</h2>
+      <a href="/download/">Download</a>
+      <a href="/releases/">Releases</a>
+      <a href="/privacy/">Privacy</a>
+      <a href="/releases/rss.xml">RSS feed</a>
+    </nav>
+    <nav aria-label="Documentation">
+      <h2>Docs</h2>
+      <a href="/docs/">Introduction</a>
+      <a href="/docs/capture/">Capture</a>
+      <a href="/docs/keyboard-shortcuts/">Keyboard shortcuts</a>
+      <a href="/docs/mcp-server/">MCP server</a>
+    </nav>
+    <nav aria-label="Project">
+      <h2>Project</h2>
+      <a href={site.repo} rel="noopener">Source code</a>
+      <a href={site.issuesUrl} rel="noopener">Report an issue</a>
+      <a href={site.licenseUrl} rel="noopener">GPL v3 license</a>
+      <a href="/llms.txt">llms.txt</a>
+    </nav>
+  </div>
+  <div class="container legal">
+    <p>© {year} {site.author}. Snaptern is free software under the GNU General Public License v3 or later.</p>
+  </div>
+</footer>
+
+<style>
+  .site-footer {
+    margin-top: 96px;
+    padding: 48px 0 32px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-alt);
+    font-size: 14px;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: 2fr 1fr 1fr 1fr;
+    gap: 32px;
+  }
+
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text);
+    font-weight: 700;
+    font-size: 16px;
+  }
+
+  .about p {
+    color: var(--muted);
+    max-width: 34ch;
+  }
+
+  nav {
+    display: grid;
+    align-content: start;
+    gap: 8px;
+  }
+
+  nav h2 {
+    font-size: 13px;
+    letter-spacing: 0;
+    margin: 0 0 4px;
+    color: var(--text);
+  }
+
+  nav a {
+    color: var(--muted);
+  }
+
+  nav a:hover {
+    color: var(--text);
+  }
+
+  .legal {
+    margin-top: 32px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+
+  @media (max-width: 760px) {
+    .grid {
+      grid-template-columns: 1fr 1fr;
+    }
+    .about {
+      grid-column: 1 / -1;
+    }
+  }
+</style>

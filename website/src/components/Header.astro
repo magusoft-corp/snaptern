@@ -1,0 +1,174 @@
+---
+import Icon from './Icon.astro';
+import Search from './Search.astro';
+import ThemeToggle from './ThemeToggle.astro';
+import { site } from '../data/site';
+
+const path = Astro.url.pathname;
+const nav = [
+  { href: '/#features', label: 'Features' },
+  { href: '/docs/', label: 'Docs' },
+  { href: '/releases/', label: 'Releases' },
+  { href: '/privacy/', label: 'Privacy' },
+];
+const current = (href: string) => (href !== '/#features' && path.startsWith(href) ? 'page' : undefined);
+---
+
+<header class="site-header">
+  <div class="container bar">
+    <a class="brand" href="/" aria-label="Snaptern home">
+      <img src="/favicon.svg" alt="" width="28" height="28" />
+      <span>Snaptern</span>
+    </a>
+    <nav class="nav" aria-label="Main">
+      {nav.map((item) => <a href={item.href} aria-current={current(item.href)}>{item.label}</a>)}
+    </nav>
+    <div class="actions">
+      <Search />
+      <ThemeToggle />
+      <a class="icon-btn" href={site.repo} aria-label="Snaptern on GitHub" rel="noopener">
+        <Icon name="github" size={18} />
+      </a>
+      <a class="btn btn-primary btn-sm" href="/download/">Download</a>
+      <details class="menu">
+        <summary class="icon-btn" aria-label="Menu"><Icon name="menu" size={20} /></summary>
+        <nav class="menu-panel" aria-label="Mobile">
+          {nav.map((item) => <a href={item.href} aria-current={current(item.href)}>{item.label}</a>)}
+          <a href="/download/">Download</a>
+          <a href={site.repo} rel="noopener">GitHub</a>
+        </nav>
+      </details>
+    </div>
+  </div>
+</header>
+
+<style>
+  .site-header {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    height: var(--header-h);
+    background: var(--glass);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    backdrop-filter: saturate(180%) blur(20px);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    height: 100%;
+    max-width: 1320px;
+  }
+
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--text);
+    font-weight: 700;
+    font-size: 18px;
+    letter-spacing: -0.01em;
+  }
+
+  .brand:hover {
+    text-decoration: none;
+  }
+
+  .nav {
+    display: flex;
+    gap: 22px;
+    font-size: 15px;
+  }
+
+  .nav a {
+    color: var(--muted);
+  }
+
+  .nav a:hover,
+  .nav a[aria-current='page'] {
+    color: var(--text);
+    text-decoration: none;
+  }
+
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+  }
+
+  .btn-sm {
+    min-height: 34px;
+    padding: 6px 16px;
+    font-size: 14px;
+  }
+
+  :global(.icon-btn) {
+    display: inline-grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+  }
+
+  :global(.icon-btn:hover) {
+    background: var(--surface-2);
+  }
+
+  .menu {
+    display: none;
+    position: relative;
+  }
+
+  .menu summary {
+    list-style: none;
+  }
+
+  .menu summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .menu-panel {
+    position: absolute;
+    right: 0;
+    top: 48px;
+    display: grid;
+    min-width: 200px;
+    padding: 8px;
+    border-radius: 14px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow);
+  }
+
+  .menu-panel a {
+    padding: 10px 12px;
+    border-radius: 8px;
+    color: var(--text);
+  }
+
+  .menu-panel a:hover {
+    background: var(--surface-2);
+    text-decoration: none;
+  }
+
+  @media (max-width: 860px) {
+    .nav,
+    .btn-sm,
+    .actions > a.icon-btn {
+      display: none;
+    }
+    .menu {
+      display: block;
+    }
+    .actions {
+      gap: 2px;
+    }
+  }
+</style>

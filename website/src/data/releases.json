@@ -1,0 +1,404 @@
+[
+  {
+    "version": "0.4.0",
+    "tag": "v0.4.0",
+    "date": "2026-11-29T07:40:43+01:00",
+    "changes": [
+      {
+        "kind": "New",
+        "text": "Captions from speech with a local Whisper model"
+      },
+      {
+        "kind": "New",
+        "text": "Keystroke overlay for recordings"
+      },
+      {
+        "kind": "New",
+        "text": "Record the webcam next to screen recordings"
+      },
+      {
+        "kind": "New",
+        "text": "Webcam bubble over recordings"
+      },
+      {
+        "kind": "New",
+        "text": "Default look for new screenshots and recordings"
+      },
+      {
+        "kind": "New",
+        "text": "Speed sections lane"
+      },
+      {
+        "kind": "New",
+        "text": "Wire styled video to the real engines"
+      },
+      {
+        "kind": "New",
+        "text": "Cursor mode setting for recordings"
+      },
+      {
+        "kind": "New",
+        "text": "Editable cursor recording and cursor track v2"
+      },
+      {
+        "kind": "New",
+        "text": "Backdrop panel with wallpapers, pictures and exact preview"
+      },
+      {
+        "kind": "New",
+        "text": "Video compositor and vector cursors"
+      },
+      {
+        "kind": "New",
+        "text": "Video styling inspector, zoom lane and project sidecar"
+      },
+      {
+        "kind": "New",
+        "text": "Backdrop v2, styled video edit, CLI flags and MCP schemas"
+      },
+      {
+        "kind": "New",
+        "text": "Procedural wallpapers, mesh, picture backgrounds and backdrop v2"
+      },
+      {
+        "kind": "New",
+        "text": "Unsaved captures in Recent, a way to quit, tray fixes"
+      },
+      {
+        "kind": "New",
+        "text": "Pointer in screenshots, remembered area pre-selected, quick-markup undo"
+      },
+      {
+        "kind": "New",
+        "text": "Composed export for styled projects"
+      },
+      {
+        "kind": "New",
+        "text": "Keep the HUD out of recordings, confirm delete, audio and click options"
+      },
+      {
+        "kind": "New",
+        "text": "Preview audio, click ripples, playback speed and editor UX fixes"
+      },
+      {
+        "kind": "New",
+        "text": "Burn click ripples into exports; sped-up audio reader"
+      },
+      {
+        "kind": "New",
+        "text": "Document the cursor_track sidecar and keep clicks in video projects"
+      },
+      {
+        "kind": "New",
+        "text": "Backdrop layout and motion maths for styled video"
+      },
+      {
+        "kind": "New",
+        "text": "Ask to save unsaved changes when closing an editor or quitting"
+      },
+      {
+        "kind": "New",
+        "text": "Phase 0 contract for backdrops v2, styled video and editable cursor"
+      },
+      {
+        "kind": "New",
+        "text": "Notify when a newer release is published on GitHub"
+      },
+      {
+        "kind": "New",
+        "text": "Warn about shortcut collisions and rebind when they are freed"
+      },
+      {
+        "kind": "Faster",
+        "text": "Cache keystroke and caption pills"
+      },
+      {
+        "kind": "Faster",
+        "text": "Cap software encoder threads at 8 to bound ffmpeg memory"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Last polish items from the reviews"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Editor status bar keeps the size and hint apart on narrow windows"
+      },
+      {
+        "kind": "Fixed",
+        "text": "More review polish"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Polish from the reviews"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Review findings for the video editor"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Don't Save restores the project; styled exports get sane sizes"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Pin menu in its own window, never clipped by a small pin"
+      },
+      {
+        "kind": "Fixed",
+        "text": "One Snaptern instance per graphical session, not per user"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Review findings for Home, capture, editor and Settings"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Engine review findings"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Video editor calls numbered markers Step, like the image editor"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Backdrop panel fits the 264 px inspector"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Backdrop hint says recording in the video editor"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Welcome and Settings tell the truth"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Address the image editor UX review"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Draw video editor tooltips above the canvas and timeline"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Failures look like failures; report silent capture failures"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Delay Off really captures at once; record honours --delay and the Home timer"
+      }
+    ]
+  },
+  {
+    "version": "0.3.0",
+    "tag": "v0.3.0",
+    "date": "2026-11-28T15:06:12+01:00",
+    "changes": [
+      {
+        "kind": "New",
+        "text": "Image operations for automation"
+      },
+      {
+        "kind": "New",
+        "text": "Video operations: record, info, edit with timed overlays, frames"
+      },
+      {
+        "kind": "New",
+        "text": "Snaptern-cli and snaptern-mcp front ends"
+      },
+      {
+        "kind": "New",
+        "text": "Contract for snaptern-cli and snaptern-mcp (agents automation)"
+      },
+      {
+        "kind": "Faster",
+        "text": "Read the clipboard only when it changed"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Sign macOS helper binaries before the main executable"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Finish web capture once the screenshot is written; report browser errors"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Headless browser never waits for the macOS keychain"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Windows paths in test JSON, macOS false path, faster full-page web capture"
+      },
+      {
+        "kind": "Fixed",
+        "text": "GNOME's dialog no longer reopens after a cancel; clearer Wayland status note"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Allow Screenshots asks GNOME again after an earlier Deny"
+      },
+      {
+        "kind": "Fixed",
+        "text": "One portal identity, permission prompts from a focused window, native clipboard"
+      }
+    ]
+  },
+  {
+    "version": "0.2.2",
+    "tag": "v0.2.2",
+    "date": "2026-11-28T12:09:51+01:00",
+    "changes": [
+      {
+        "kind": "Fixed",
+        "text": "Live Text reading order could crash the app"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Global shortcuts on GNOME Wayland, paste a clipboard image to edit it"
+      }
+    ]
+  },
+  {
+    "version": "0.2.1",
+    "tag": "v0.2.1",
+    "date": "2026-11-28T09:39:33+01:00",
+    "changes": [
+      {
+        "kind": "New",
+        "text": "Open images from Finder on macOS, Windows image associations"
+      }
+    ]
+  },
+  {
+    "version": "0.2.0",
+    "tag": "v0.2.0",
+    "date": "2026-11-28T08:45:32+01:00",
+    "changes": [
+      {
+        "kind": "New",
+        "text": "Notify after capture, Alt+Shift shortcuts, OS save folders, first-run welcome"
+      },
+      {
+        "kind": "New",
+        "text": "Live Text, rich toolbar tooltips with previews, image viewer mode"
+      }
+    ]
+  },
+  {
+    "version": "0.1.0",
+    "tag": "v0.1.0",
+    "date": "2026-11-27T23:59:12+01:00",
+    "changes": [
+      {
+        "kind": "New",
+        "text": "Integrate windows — appearance tracking, recents API, background launch, warm-ups"
+      },
+      {
+        "kind": "New",
+        "text": "Drop image files to combine, trackpad pinch zoom"
+      },
+      {
+        "kind": "New",
+        "text": "Canvas context menu, user models folder, clippy fixes"
+      },
+      {
+        "kind": "New",
+        "text": "Video editor with trim, cuts, timed markups and export"
+      },
+      {
+        "kind": "New",
+        "text": "Shared X connection, single-grab multi-display capture, prompt segment stop"
+      },
+      {
+        "kind": "New",
+        "text": "Region overlay, quick markup, recording HUD, pins, hotkeys, tray and single instance"
+      },
+      {
+        "kind": "New",
+        "text": "Image editor window with tools, inspector, OCR sheet and crop"
+      },
+      {
+        "kind": "New",
+        "text": "Settings window with live appearance, shortcut recorder and model status"
+      },
+      {
+        "kind": "New",
+        "text": "X11/xcap/portal screenshots, window shadow, scroll stitching, ffmpeg recorder"
+      },
+      {
+        "kind": "New",
+        "text": "Incremental editor composition and reference tests"
+      },
+      {
+        "kind": "New",
+        "text": "Frame-exact WebM copies, GIF palette progress, faster thumbnails"
+      },
+      {
+        "kind": "New",
+        "text": "Home launcher with capture tiles, recents and thumbnail cache"
+      },
+      {
+        "kind": "New",
+        "text": "Preserve text blocks and verify multilingual model bundles"
+      },
+      {
+        "kind": "New",
+        "text": "Implement CPU annotation rendering"
+      },
+      {
+        "kind": "New",
+        "text": "Probe, frame extraction, thumbnails, streaming readers and export"
+      },
+      {
+        "kind": "New",
+        "text": "Implement local inference, QR decoding and sensitive text matching"
+      },
+      {
+        "kind": "New",
+        "text": "--startup-probe for CI startup/memory budgets"
+      },
+      {
+        "kind": "New",
+        "text": "Ffmpeg subprocess wrapper and binary discovery"
+      },
+      {
+        "kind": "New",
+        "text": "Pin and verify offline model bundles"
+      },
+      {
+        "kind": "New",
+        "text": "Clipboard and save-flow contracts for UI agents"
+      },
+      {
+        "kind": "New",
+        "text": "Headless screenshot harness, bundled Inter font"
+      },
+      {
+        "kind": "New",
+        "text": "Workspace skeleton, core document model, app shell and design system"
+      },
+      {
+        "kind": "Faster",
+        "text": "Damage-tracked editor frames and offscreen shadows"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Windows ffmpeg quit, WebM AV1 fallback, anon-memory budget, private crates, smaller packages"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Release hidden launcher, quieter video error state, roomier settings rows"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Skip override-redirect windows, single-display fallback on Wayland"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Clean macOS and Windows builds of capture and recording"
+      }
+    ]
+  }
+]

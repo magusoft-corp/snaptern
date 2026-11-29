@@ -1,0 +1,131 @@
+---
+import Base from '../layouts/Base.astro';
+import releases from '../data/releases.json';
+import { upcoming } from '../data/upcoming';
+import { site } from '../data/site';
+import { breadcrumbs } from '../lib/seo';
+
+const fmt = new Intl.DateTimeFormat('en', { dateStyle: 'long', timeZone: 'UTC' });
+const kinds = ['New', 'Faster', 'Fixed'] as const;
+---
+
+<Base
+  title="Snaptern releases and changelog"
+  description="What changed in every Snaptern release: new features, speed-ups and fixes, newest first. Subscribe with the RSS feed."
+  jsonLd={[breadcrumbs([{ name: 'Home', path: '/' }, { name: 'Releases', path: '/releases/' }], Astro.site)]}
+>
+  <div class="container page">
+    <h1>Releases</h1>
+    <p class="lead">
+      Every Snaptern release, newest first. Download packages from <a href={site.releasesUrl} rel="noopener">GitHub
+      Releases</a> or follow the <a href="/releases/rss.xml">RSS feed</a>.
+    </p>
+
+    {
+      upcoming.items.length > 0 && !upcoming.released && (
+        <section class="release upcoming" aria-labelledby="upcoming">
+          <h2 id="upcoming">{upcoming.version} <span class="tag">In development</span></h2>
+          <ul>
+            {upcoming.items.map((i) => (
+              <li>
+                <strong>{i.title}.</strong> {i.text}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )
+    }
+
+    {
+      releases.map((r) => (
+        <section class="release" aria-labelledby={`v${r.version}`}>
+          <h2 id={`v${r.version}`}>
+            <a href={`${site.releasesUrl}/tag/${r.tag}`} rel="noopener">
+              {r.version}
+            </a>
+          </h2>
+          <p class="date">
+            <time datetime={r.date}>{fmt.format(new Date(r.date))}</time>
+          </p>
+          {kinds.map((k) => {
+            const items = r.changes.filter((c) => c.kind === k);
+            return (
+              items.length > 0 && (
+                <>
+                  <h3>{k}</h3>
+                  <ul>
+                    {items.map((c) => (
+                      <li>{c.text}</li>
+                    ))}
+                  </ul>
+                </>
+              )
+            );
+          })}
+        </section>
+      ))
+    }
+  </div>
+</Base>
+
+<style>
+  .page {
+    max-width: 820px;
+    padding-top: 64px;
+  }
+
+  h1 {
+    font-size: clamp(36px, 5vw, 52px);
+  }
+
+  .release {
+    margin-top: 48px;
+    padding-top: 32px;
+    border-top: 1px solid var(--border);
+  }
+
+  .release h2 {
+    font-size: 28px;
+    margin-bottom: 4px;
+    scroll-margin-top: calc(var(--header-h) + 16px);
+  }
+
+  .release h2 a {
+    color: var(--text);
+  }
+
+  .date {
+    color: var(--muted);
+    margin: 0 0 16px;
+  }
+
+  .release h3 {
+    font-size: 15px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    margin: 20px 0 8px;
+  }
+
+  .release ul {
+    padding-left: 20px;
+    margin: 0;
+  }
+
+  .release li + li {
+    margin-top: 4px;
+  }
+
+  .tag {
+    display: inline-block;
+    vertical-align: middle;
+    margin-left: 8px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0;
+  }
+</style>

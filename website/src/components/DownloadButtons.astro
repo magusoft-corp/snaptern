@@ -1,0 +1,71 @@
+---
+import Icon from './Icon.astro';
+import { platforms, site } from '../data/site';
+
+interface Props {
+  align?: 'start' | 'center';
+}
+const { align = 'start' } = Astro.props;
+---
+
+<div class:list={['downloads', align]}>
+  {
+    platforms.map((p) => (
+      <a class="btn btn-primary" href={site.latestUrl} rel="noopener" data-os={p.id}>
+        <Icon name="download" size={18} />
+        <span>
+          Download for {p.name}
+        </span>
+      </a>
+    ))
+  }
+</div>
+<p class:list={['dl-note', align]}>
+  Version {site.version} · Free, GPLv3 · <a href="/download/">All packages and requirements</a>
+</p>
+
+<script is:inline>
+  (() => {
+    const ua = navigator.userAgent;
+    if (/Android|iPhone|iPad/.test(ua)) return;
+    const os = /Mac/.test(ua) ? 'macos' : /Win/.test(ua) ? 'windows' : /Linux|X11|CrOS/.test(ua) ? 'linux' : null;
+    if (!os) return;
+    document.querySelectorAll('.downloads').forEach((group) => {
+      const own = group.querySelector(`[data-os="${os}"]`);
+      if (!own) return;
+      group.prepend(own);
+      group.querySelectorAll('[data-os]').forEach((a) => {
+        if (a !== own) a.classList.replace('btn-primary', 'btn-secondary');
+      });
+    });
+  })();
+</script>
+
+<style>
+  .downloads {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .downloads.center,
+  .dl-note.center {
+    justify-content: center;
+    text-align: center;
+  }
+
+  .dl-note {
+    margin: 14px 0 0;
+    font-size: 14px;
+    color: var(--muted);
+  }
+
+  @media (max-width: 560px) {
+    .downloads {
+      flex-direction: column;
+    }
+    .downloads .btn {
+      width: 100%;
+    }
+  }
+</style>
