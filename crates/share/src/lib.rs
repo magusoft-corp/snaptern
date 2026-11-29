@@ -1,0 +1,105 @@
+//! Snaptern nearby sharing: send screenshots and recordings to Android, ChromeOS and
+//! Windows devices with Google's Quick Share protocol, receive files from them, and hand
+//! files to AirDrop where the system offers it. Everything stays on the local network.
+//!
+//! The Quick Share implementation is written from the protocol notes and sources of
+//! NearDrop (Unlicense, <https://github.com/grishka/NearDrop>) and rquickshare (GPL-3.0,
+//! <https://github.com/Martichou/rquickshare>); see `docs/research/nearby-share.md`.
+//!
+//! Nothing runs until it is asked for: no thread, socket or mDNS daemon exists while
+//! sharing is off. Discovery, a receiver and each transfer own their threads and stop
+//! them when dropped.
+//!
+//! CONTRACT (the app codes against these; add, don't rename):
+//!
+//! * [`DeviceInfo`] / [`DeviceKind`]: name and class of this or another device.
+//! * [`discover`] → [`Discovery`] (drop to stop) emitting [`DiscoveryEvent::Found`] /
+//!   [`DiscoveryEvent::Lost`] with [`Peer`]s.
+//! * [`send_files`] → [`Transfer`] (`cancel()`), reporting [`SendEvent`]s.
+//! * [`Receiver::start`] with [`ReceiverConfig`] → [`Receiver`] (drop to stop):
+//!   [`ReceiveEvent::Request`] carries an [`IncomingRequest`] to answer with
+//!   [`Receiver::respond`]; files land in `ReceiverConfig::save_dir`.
+//! * [`airdrop`]: [`airdrop::availability`] and [`airdrop::send`].
+
+pub mod airdrop;
+mod conn;
+mod crypto;
+mod endpoint;
+mod mdns;
+mod proto;
+mod receive;
+mod send;
+
+pub use endpoint::{DeviceInfo, DeviceKind};
+pub use mdns::{Discovery, DiscoveryEvent, Peer, discover};
+pub use receive::{IncomingFile, IncomingRequest, ReceiveEvent, Receiver, ReceiverConfig};
+pub use send::{SendEvent, Transfer, send_files};
+
+/// Why a transfer or the receiver failed.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("unexpected data from the other device ({0})")]
+    Protocol(&'static str),
+    #[error("the other device closed the connection")]
+    Closed,
+    #[error("the other device declined")]
+    Declined,
+    #[error("cancelled")]
+    Cancelled,
+    #[error("network discovery failed: {0}")]
+    Mdns(String),
+}
+
+/// The name other devices see for this computer when none is set: the host name, cleaned
+/// up ("michals-thinkpad.local" → "michals-thinkpad").
+pub fn default_device_name() -> String {
+    let host = host_name();
+    let host = host.trim().trim_end_matches(".local").trim();
+    if host.is_empty() {
+        "Snaptern".into()
+    } else {
+        host.to_string()
+    }
+}
+
+fn host_name() -> String {
+    for var in ["COMPUTERNAME", "HOSTNAME"] {
+        if let Ok(v) = std::env::var(var)
+            && !v.is_empty()
+        {
+            return v;
+        }
+    }
+    for file in ["/etc/hostname", "/proc/sys/kernel/hostname"] {
+        if let Ok(v) = std::fs::read_to_string(file)
+            && !v.trim().is_empty()
+        {
+            return v;
+        }
+    }
+    std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+/// The device class this computer announces itself as.
+pub fn own_kind() -> DeviceKind {
+    DeviceKind::Laptop
+}
+
+/// The device this computer presents itself as, named `name` or after the host.
+pub fn this_device(name: &str) -> DeviceInfo {
+    let name = name.trim();
+    DeviceInfo {
+        name: if name.is_empty() {
+            default_device_name()
+        } else {
+            name.to_string()
+        },
+        kind: own_kind(),
+    }
+}

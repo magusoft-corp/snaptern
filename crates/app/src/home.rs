@@ -407,6 +407,10 @@ fn create(app: &Rc<App>) -> Rc<Home> {
 
     window.on_copy_recent(|path| copy_recent(PathBuf::from(path.as_str())));
     window.on_reveal_recent(|path| reveal_in_folder(Path::new(path.as_str())));
+    window.on_share_recent({
+        let app = app.clone();
+        move |path| crate::nearby::share_files(&app, vec![PathBuf::from(path.as_str())])
+    });
     window.on_save_recent({
         let app = app.clone();
         move |path| match crate::notice::save_cached(&app, Path::new(path.as_str())) {

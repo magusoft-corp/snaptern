@@ -282,6 +282,8 @@ pub struct Settings {
     pub video_style: Option<VideoStylePreset>,
     /// AI agents Snaptern was registered with from the app, and agents already suggested.
     pub agents: AgentPrefs,
+    /// Nearby sharing (Quick Share, AirDrop).
+    pub sharing: crate::sharing::SharingSettings,
 }
 
 /// Settings › AI Agents bookkeeping (agent ids as in `snaptern-agents`).
@@ -346,6 +348,7 @@ impl Default for Settings {
             capture_backdrop: None,
             video_style: None,
             agents: AgentPrefs::default(),
+            sharing: crate::sharing::SharingSettings::default(),
         }
     }
 }

@@ -223,6 +223,7 @@ export component VideoWindow inherits Window {
     callback export-cancel();
     callback export-reveal();
     callback export-copy-path();
+    callback export-share();
     callback export-retry();
     callback export-copy-file();
     callback export-copy-error();
@@ -954,7 +955,7 @@ export component VideoWindow inherits Window {
 
     Sheet {
         open: root.export-open;
-        sheet-width: 460px;
+        sheet-width: root.export-state == 2 ? 560px : 460px;
         top: Theme.toolbar-height;
         VerticalLayout {
             padding: 20px;
@@ -1194,6 +1195,12 @@ export component VideoWindow inherits Window {
                     if root.export-state == 2: PillButton {
                         text: "Copy Path";
                         clicked => { root.export-copy-path(); }
+                    }
+
+                    if root.export-state == 2: PillButton {
+                        icon: @image-url("icons/share-2.svg");
+                        text: "Share…";
+                        clicked => { root.export-share(); }
                     }
 
                     if root.export-state == 3: PillButton {

@@ -10,13 +10,17 @@ use snaptern_core::settings::Hotkeys;
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::str::FromStr;
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, accelerator::Accelerator};
+use tray_icon::menu::{
+    CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, accelerator::Accelerator,
+};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 struct Tray {
     app: Weak<App>,
     _icon: TrayIcon,
     record_item: MenuItem,
+    /// "Receive from Nearby Devices" (nearby.rs).
+    nearby_item: CheckMenuItem,
     /// Items with a global shortcut, and the shortcuts their hints show.
     accelerated: Vec<(MenuItem, KeysOf)>,
     shown: Hotkeys,
@@ -98,6 +102,13 @@ fn build(app: &Rc<App>) -> anyhow::Result<()> {
         &accelerated[i].0
     };
     let record_item = find("record").clone();
+    let nearby_item = CheckMenuItem::with_id(
+        "nearby-receive",
+        "Receive from Nearby Devices",
+        true,
+        crate::nearby::is_receiving(),
+        None,
+    );
     menu.append_items(&[
         find("area"),
         find("screen"),
@@ -110,6 +121,7 @@ fn build(app: &Rc<App>) -> anyhow::Result<()> {
         &PredefinedMenuItem::separator(),
         &item("paste", "Edit Clipboard Image", None),
         &item("open", "Open…", None),
+        &nearby_item,
         &item("home", "Show Home", None),
         &item("settings", "Settings…", None),
         &PredefinedMenuItem::separator(),
@@ -135,6 +147,7 @@ fn build(app: &Rc<App>) -> anyhow::Result<()> {
             app: Rc::downgrade(app),
             _icon: tray,
             record_item,
+            nearby_item,
             accelerated,
             shown: hk,
         })
@@ -182,6 +195,10 @@ fn handle(id: &str) {
         "ocr" => Command::Capture(CaptureMode::Ocr, None),
         "color" => Command::Capture(CaptureMode::ColorPicker, None),
         "open" => return crate::home::pick_file(&app),
+        "nearby-receive" => {
+            crate::nearby::set_receiving(&app, !crate::nearby::is_receiving());
+            return;
+        }
         "home" => Command::Home,
         "settings" => Command::Settings,
         "quit" => return app.quit(),
@@ -199,6 +216,15 @@ pub fn set_recording(recording: bool) {
             } else {
                 "Record Screen"
             });
+        }
+    });
+}
+
+/// Shows whether Snaptern is visible to nearby devices (the check mark of the item).
+pub fn set_nearby_receiving(on: bool) {
+    TRAY.with(|t| {
+        if let Some(t) = t.borrow().as_ref() {
+            t.nearby_item.set_checked(on);
         }
     });
 }

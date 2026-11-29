@@ -1,0 +1,32 @@
+[package]
+name = "snaptern-share"
+description = "Nearby sharing for Snaptern: Quick Share on the local network and AirDrop hand-off"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+log.workspace = true
+# P-256 ECDH, HKDF, HMAC and SHA-2: already linked by the update check (rustls).
+ring = "0.17"
+# AES-256 block cipher for the AES-CBC SecureMessage layer (small, pure Rust).
+aes = "0.8"
+# Multicast DNS responder and browser on its own thread; started only while sharing is used.
+mdns-sd = { version = "0.22", default-features = false, features = ["logging"] }
+# Interface list (already pulled in by mdns-sd): skip virtual networks, prefer the LAN.
+if-addrs = "0.15"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSSharingService"] }
+
+[dev-dependencies]
+tempfile = "3"

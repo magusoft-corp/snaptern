@@ -111,6 +111,7 @@ pub fn render_all(dir: &Path) -> anyhow::Result<()> {
     crate::recording::shots(&app, &mut shot);
     crate::settings_window::shots(&app, &mut shot);
     crate::pin::shots(&app, &mut shot);
+    crate::nearby::shots(&app, &mut shot);
     eprintln!("{count} screenshots written to {}", dir.display());
     let _ = std::fs::remove_dir_all(tmp);
     Ok(())

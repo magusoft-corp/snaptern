@@ -167,6 +167,8 @@ component ShortcutField inherits Rectangle {
 component TextField inherits Rectangle {
     in-out property <string> text <=> input.text;
     out property <int> cursor: input.cursor-position-byte-offset;
+    in property <string> placeholder;
+    in property <string> accessible-name: "File name template";
     callback edited(text: string);
     public function set-cursor(offset: int) {
         input.set-selection-offsets(offset, offset);
@@ -194,8 +196,16 @@ component TextField inherits Rectangle {
         selection-background-color: Theme.accent.with-alpha(0.35);
         selection-foreground-color: Theme.text;
         accessible-role: text-input;
-        accessible-label: "File name template";
+        accessible-label: root.accessible-name;
         edited => { root.edited(self.text); }
+    }
+
+    if input.text == "" && root.placeholder != "": Text {
+        x: 8px;
+        text: root.placeholder;
+        font-size: Theme.font-body;
+        color: Theme.text-tertiary;
+        vertical-alignment: center;
     }
 }
 
@@ -497,6 +507,20 @@ export component SettingsWindow inherits Window {
     in property <bool> background-model-installed;
     in property <string> background-model-name;
 
+    // Sharing (nearby.rs)
+    // 0 off, 1 everyone for 10 minutes, 2 always while Snaptern runs.
+    in-out property <int> receive-mode;
+    in-out property <string> share-device-name;
+    in property <string> share-device-placeholder;
+    in property <string> receive-dir;
+    in-out property <bool> open-received;
+    in property <string> receive-status;
+    in property <bool> airdrop-ok;
+    in property <string> airdrop-status;
+    callback choose-receive-dir();
+    callback reveal-receive-dir();
+    callback sharing-learn-more();
+
     // About
     in property <string> version;
     in property <[LicenseRow]> licenses;
@@ -542,6 +566,7 @@ export component SettingsWindow inherits Window {
         { title: "Recording", icon: @image-url("icons/video.svg"), tint: Theme.red },
         { title: "Text Recognition & AI", icon: @image-url("icons/scan-text.svg"), tint: Theme.purple },
         { title: "AI Agents", icon: @image-url("icons/bot.svg"), tint: #30b0c7 },
+        { title: "Sharing", icon: @image-url("icons/share-2.svg"), tint: Theme.accent },
         { title: "About", icon: @image-url("icons/info.svg"), tint: Theme.green },
     ];
 
@@ -1381,7 +1406,101 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.section == 6: Rectangle {
+                if root.section == 6: Page {
+                    Note {
+                        icon: @image-url("icons/shield-check.svg");
+                        tint: Theme.green;
+                        text: "Quick Share sends and receives files directly over your Wi-Fi network. Nothing goes through the internet, and no account is needed.";
+                    }
+
+                    GroupBox {
+                        title: "Receiving";
+                        SegmentedRow {
+                            label: "Visible to nearby devices";
+                            detail: root.receive-status;
+                            items: ["Off", "10 Minutes", "Always"];
+                            control-width: 210px;
+                            current <=> root.receive-mode;
+                            changed(i) => { root.set-int("receive-mode", i); }
+                        }
+
+                        RowSeparator { }
+
+                        Rectangle {
+                            min-height: 44px;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 12px;
+                                Text {
+                                    text: "Device name";
+                                    font-size: Theme.font-body;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    TextField {
+                                        text <=> root.share-device-name;
+                                        placeholder: root.share-device-placeholder;
+                                        accessible-name: "Device name";
+                                        edited(text) => { root.set-text("share-device-name", text); }
+                                    }
+                                }
+                            }
+                        }
+
+                        RowSeparator { }
+
+                        FolderRow {
+                            label: "Save received files to";
+                            path: root.receive-dir;
+                            reveal-label: root.reveal-label;
+                            choose => { root.choose-receive-dir(); }
+                            reveal => { root.reveal-receive-dir(); }
+                        }
+
+                        RowSeparator { }
+
+                        SwitchRow {
+                            label: "Open received images and videos";
+                            detail: "In Snaptern's editor, ready to mark up.";
+                            checked <=> root.open-received;
+                            toggled(on) => { root.set-bool("open-received", on); }
+                        }
+                    }
+
+                    GroupBox {
+                        title: "AirDrop";
+                        FormRow {
+                            label: root.airdrop-ok ? "Send to Apple devices" : "Not available";
+                            detail: root.airdrop-status;
+                            VerticalLayout {
+                                alignment: center;
+                                StatusBadge {
+                                    ok: root.airdrop-ok;
+                                    text: root.airdrop-ok ? "Available" : "Unavailable";
+                                }
+                            }
+                        }
+                    }
+
+                    Footnote {
+                        text: "Android phones show up while their Quick Share screen is open. To send from a phone, choose Quick Share in its share menu while this computer is visible.";
+                    }
+
+                    HorizontalLayout {
+                        alignment: start;
+                        PillButton {
+                            text: "What works where";
+                            icon: @image-url("icons/info.svg");
+                            clicked => { root.sharing-learn-more(); }
+                        }
+                    }
+                }
+
+                if root.section == 7: Rectangle {
                     VerticalLayout {
                         alignment: center;
                         spacing: 6px;

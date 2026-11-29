@@ -1,0 +1,294 @@
+//! Finding Quick Share receivers and announcing this computer, over multicast DNS.
+//!
+//! `mdns-sd` runs its own daemon thread; one is started per [`Discovery`] or advertising
+//! [`crate::Receiver`] and shut down when that is dropped.
+
+use crate::Error;
+use crate::endpoint::{self, DeviceInfo, SERVICE_TYPE};
+use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent, ServiceInfo};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+/// A device that accepts files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Peer {
+    /// Endpoint ID (four characters, new each time the device starts sharing). A
+    /// [`crate::Receiver`] in this process shows up too; compare with its
+    /// [`crate::Receiver::endpoint_id`] to hide it.
+    pub id: String,
+    pub device: DeviceInfo,
+    /// Where it listens, best first (same subnet as this computer, IPv4, then the rest).
+    pub addrs: Vec<SocketAddr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiscoveryEvent {
+    Found(Peer),
+    /// The device with this endpoint ID stopped accepting files.
+    Lost(String),
+}
+
+/// A running search for nearby receivers; stops when dropped.
+pub struct Discovery {
+    daemon: ServiceDaemon,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+/// Starts looking for Quick Share receivers on the local network. `on_event` runs on the
+/// discovery thread.
+pub fn discover(
+    mut on_event: impl FnMut(DiscoveryEvent) + Send + 'static,
+) -> Result<Discovery, Error> {
+    let daemon = new_daemon()?;
+    let events = daemon
+        .browse(SERVICE_TYPE)
+        .map_err(|e| Error::Mdns(e.to_string()))?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread = std::thread::Builder::new()
+        .name("nearby-discovery".into())
+        .spawn({
+            let stop = stop.clone();
+            move || {
+                let local = local_subnets();
+                let mut known: HashMap<String, String> = HashMap::new();
+                while !stop.load(Ordering::Relaxed) {
+                    let event = match events.recv_timeout(Duration::from_millis(250)) {
+                        Ok(e) => e,
+                        Err(mdns_sd::RecvTimeoutError::Timeout) => continue,
+                        Err(_) => break,
+                    };
+                    match event {
+                        ServiceEvent::ServiceResolved(info) => {
+                            let Some(peer) = peer_from(
+                                &info.fullname,
+                                info.get_property_val_str("n"),
+                                info.addresses.iter().map(|a| a.to_ip_addr()),
+                                info.port,
+                                &local,
+                            ) else {
+                                continue;
+                            };
+                            known.insert(info.fullname.clone(), peer.id.clone());
+                            on_event(DiscoveryEvent::Found(peer));
+                        }
+                        ServiceEvent::ServiceRemoved(_, fullname) => {
+                            if let Some(id) = known.remove(&fullname) {
+                                on_event(DiscoveryEvent::Lost(id));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        })?;
+    Ok(Discovery {
+        daemon,
+        stop,
+        thread: Some(thread),
+    })
+}
+
+impl Drop for Discovery {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.daemon.stop_browse(SERVICE_TYPE);
+        let _ = self.daemon.shutdown();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Builds a peer from a resolved service: its instance name must be a Quick Share one, its
+/// TXT record `n` must name a visible device and it needs a usable address.
+fn peer_from(
+    fullname: &str,
+    txt_n: Option<&str>,
+    addresses: impl Iterator<Item = IpAddr>,
+    port: u16,
+    local: &[(Ipv4Addr, Ipv4Addr)],
+) -> Option<Peer> {
+    let instance = fullname.split('.').next()?;
+    let id = endpoint::endpoint_id_of(instance)?;
+    let device = endpoint::decode_info(&endpoint::base64url_decode(txt_n?)?)?;
+    let mut addresses: Vec<IpAddr> = addresses.filter(|a| !a.is_unspecified()).collect();
+    // A device announces every interface it has (Docker bridges, VPNs…): try the ones on
+    // this computer's own subnets first, then IPv4 (link-local IPv6 needs a scope), loopback
+    // last.
+    addresses.sort_by_key(|a| (!same_subnet(a, local), a.is_loopback(), !a.is_ipv4()));
+    addresses.dedup();
+    if addresses.is_empty() {
+        return None;
+    }
+    Some(Peer {
+        id,
+        device,
+        addrs: addresses
+            .into_iter()
+            .map(|ip| SocketAddr::new(ip, port))
+            .collect(),
+    })
+}
+
+/// IPv4 address and netmask of each non-virtual interface of this computer.
+fn local_subnets() -> Vec<(Ipv4Addr, Ipv4Addr)> {
+    if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| !i.is_loopback() && !is_virtual(&i.name))
+        .filter_map(|i| match i.addr {
+            if_addrs::IfAddr::V4(v4) => Some((v4.ip, v4.netmask)),
+            if_addrs::IfAddr::V6(_) => None,
+        })
+        .collect()
+}
+
+fn same_subnet(ip: &IpAddr, local: &[(Ipv4Addr, Ipv4Addr)]) -> bool {
+    let IpAddr::V4(ip) = ip else { return false };
+    local.iter().any(|(own, mask)| {
+        let m = u32::from(*mask);
+        m != 0 && u32::from(*own) & m == u32::from(*ip) & m
+    })
+}
+
+/// Container bridges, VM networks and VPN tunnels: other devices can't reach them.
+fn is_virtual(name: &str) -> bool {
+    const PREFIXES: [&str; 17] = [
+        "docker",
+        "br-",
+        "veth",
+        "virbr",
+        "vmnet",
+        "vboxnet",
+        "podman",
+        "cni",
+        "flannel",
+        "lxc",
+        "lxd",
+        "tailscale",
+        "zt",
+        "wg",
+        "tun",
+        "tap",
+        "utun",
+    ];
+    PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
+/// An mDNS daemon that stays off virtual interfaces.
+fn new_daemon() -> Result<ServiceDaemon, Error> {
+    let daemon = ServiceDaemon::new().map_err(|e| Error::Mdns(e.to_string()))?;
+    let virtual_ifs: Vec<IfKind> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| is_virtual(&i.name))
+        .map(|i| IfKind::Name(i.name))
+        .collect();
+    if !virtual_ifs.is_empty()
+        && let Err(e) = daemon.disable_interface(virtual_ifs)
+    {
+        log::debug!("mDNS: can't skip virtual interfaces: {e}");
+    }
+    Ok(daemon)
+}
+
+/// This computer's mDNS announcement; withdrawn when dropped.
+pub struct Advertiser {
+    daemon: ServiceDaemon,
+    fullname: String,
+}
+
+impl Advertiser {
+    pub fn start(endpoint_id: [u8; 4], device: &DeviceInfo, port: u16) -> Result<Self, Error> {
+        let daemon = new_daemon()?;
+        let id = String::from_utf8_lossy(&endpoint_id).into_owned();
+        let instance = endpoint::instance_name(&endpoint_id);
+        let host = format!("snaptern-{}.local.", id.to_ascii_lowercase());
+        let info = endpoint::base64url_encode(&endpoint::encode_info(device));
+        let service = ServiceInfo::new(
+            SERVICE_TYPE,
+            &instance,
+            &host,
+            "",
+            port,
+            &[("n", info.as_str())][..],
+        )
+        .map_err(|e| Error::Mdns(e.to_string()))?
+        .enable_addr_auto();
+        let fullname = service.get_fullname().to_string();
+        daemon
+            .register(service)
+            .map_err(|e| Error::Mdns(e.to_string()))?;
+        Ok(Self { daemon, fullname })
+    }
+}
+
+impl Drop for Advertiser {
+    fn drop(&mut self) {
+        if let Ok(done) = self.daemon.unregister(&self.fullname) {
+            // Let the goodbye packets go out before the daemon stops.
+            let _ = done.recv_timeout(Duration::from_secs(1));
+        }
+        let _ = self.daemon.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::endpoint::DeviceKind;
+
+    #[test]
+    fn resolved_services_become_peers() {
+        let instance = endpoint::instance_name(b"Zx91");
+        let fullname = format!("{instance}.{SERVICE_TYPE}");
+        let device = DeviceInfo {
+            name: "Pixel 9".into(),
+            kind: DeviceKind::Phone,
+        };
+        let n = endpoint::base64url_encode(&endpoint::encode_info(&device));
+        let v6: IpAddr = "fe80::1".parse().unwrap();
+        let v4 = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20));
+        let bridge = IpAddr::V4(Ipv4Addr::new(172, 17, 0, 1));
+        let lan = [(
+            Ipv4Addr::new(192, 168, 1, 7),
+            Ipv4Addr::new(255, 255, 255, 0),
+        )];
+        let peer = peer_from(
+            &fullname,
+            Some(&n),
+            [v6, bridge, v4].into_iter(),
+            4242,
+            &lan,
+        )
+        .unwrap();
+        assert_eq!(peer.id, "Zx91");
+        assert_eq!(peer.device, device);
+        assert_eq!(
+            peer.addrs,
+            [
+                SocketAddr::new(v4, 4242),
+                SocketAddr::new(bridge, 4242),
+                SocketAddr::new(v6, 4242)
+            ]
+        );
+        // Other services, hidden devices and address-less records are skipped.
+        let one = || [v4].into_iter();
+        assert!(peer_from("printer._ipp._tcp.local.", Some(&n), one(), 1, &lan).is_none());
+        assert!(peer_from(&fullname, None, one(), 1, &lan).is_none());
+        assert!(peer_from(&fullname, Some(&n), std::iter::empty(), 1, &lan).is_none());
+    }
+
+    #[test]
+    fn virtual_interfaces_are_recognized() {
+        assert!(is_virtual("docker0"));
+        assert!(is_virtual("br-3f2a"));
+        assert!(!is_virtual("wlp0s20f3"));
+        assert!(!is_virtual("en0"));
+    }
+}

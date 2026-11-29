@@ -1,0 +1,505 @@
+//! Receiving files: a TCP listener, its mDNS announcement and one thread per sender.
+
+use crate::Error;
+use crate::conn::{self, Event, Writer};
+use crate::endpoint::{self, DeviceInfo};
+use crate::mdns::Advertiser;
+use crate::proto::{Consent, SharingFrame, offline};
+use crate::send::sanitize_name;
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// How the receiver runs.
+#[derive(Debug, Clone)]
+pub struct ReceiverConfig {
+    /// Name and class other devices see.
+    pub device: DeviceInfo,
+    /// Where accepted files are written (created when missing).
+    pub save_dir: PathBuf,
+    /// Announce this computer over mDNS (tests connect directly and skip it).
+    pub advertise: bool,
+    /// Address to listen on; all interfaces by default.
+    pub bind: IpAddr,
+}
+
+impl ReceiverConfig {
+    pub fn new(device: DeviceInfo, save_dir: PathBuf) -> Self {
+        Self {
+            device,
+            save_dir,
+            advertise: true,
+            bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingFile {
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+}
+
+/// Someone wants to send files; answer with [`Receiver::respond`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingRequest {
+    pub id: u64,
+    pub from: DeviceInfo,
+    /// Shown on both devices so the user can check they talk to the right one.
+    pub pin: String,
+    pub files: Vec<IncomingFile>,
+}
+
+impl IncomingRequest {
+    pub fn total_size(&self) -> u64 {
+        self.files.iter().map(|f| f.size).sum()
+    }
+}
+
+/// Events of the receiver, delivered on its threads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReceiveEvent {
+    Request(IncomingRequest),
+    Progress {
+        id: u64,
+        received: u64,
+        total: u64,
+    },
+    /// Every file arrived; these are their paths.
+    Received {
+        id: u64,
+        paths: Vec<PathBuf>,
+    },
+    /// The transfer stopped (sender cancelled, network failure); partial files are gone.
+    Failed {
+        id: u64,
+        error: String,
+    },
+}
+
+type Callback = Arc<dyn Fn(ReceiveEvent) + Send + Sync>;
+
+struct Shared {
+    save_dir: Mutex<PathBuf>,
+    on_event: Callback,
+    stop: AtomicBool,
+    next_id: AtomicU64,
+    sessions: Mutex<HashMap<u64, Arc<Session>>>,
+}
+
+/// A transfer waiting for an answer or in progress.
+struct Session {
+    writer: Writer,
+    cancel: Arc<AtomicBool>,
+    state: Mutex<Inbound>,
+}
+
+#[derive(Default)]
+struct Inbound {
+    /// The user's answer; `None` while the request is shown.
+    accepted: Option<bool>,
+    /// Payload ID → destination, in the sender's order.
+    files: Vec<Sink>,
+}
+
+struct Sink {
+    payload_id: i64,
+    name: String,
+    size: u64,
+    path: Option<PathBuf>,
+    file: Option<File>,
+    written: u64,
+    done: bool,
+}
+
+/// A listening receiver; stops listening and withdraws the announcement when dropped.
+/// Transfers already running finish.
+pub struct Receiver {
+    shared: Arc<Shared>,
+    port: u16,
+    endpoint_id: [u8; 4],
+    _advertiser: Option<Advertiser>,
+    listener: Option<JoinHandle<()>>,
+}
+
+impl Receiver {
+    /// Starts listening (and announcing, if configured). `on_event` runs on the receiver's
+    /// threads.
+    pub fn start(
+        config: ReceiverConfig,
+        on_event: impl Fn(ReceiveEvent) + Send + Sync + 'static,
+    ) -> Result<Self, Error> {
+        let listener = TcpListener::bind(SocketAddr::new(config.bind, 0))?;
+        let port = listener.local_addr()?.port();
+        let shared = Arc::new(Shared {
+            save_dir: Mutex::new(config.save_dir),
+            on_event: Arc::new(on_event),
+            stop: AtomicBool::new(false),
+            next_id: AtomicU64::new(1),
+            sessions: Mutex::new(HashMap::new()),
+        });
+        let endpoint_id = endpoint::new_endpoint_id();
+        let advertiser = if config.advertise {
+            Some(Advertiser::start(endpoint_id, &config.device, port)?)
+        } else {
+            None
+        };
+        let thread = std::thread::Builder::new()
+            .name("nearby-listen".into())
+            .spawn({
+                let shared = shared.clone();
+                move || accept_loop(listener, shared)
+            })?;
+        Ok(Self {
+            shared,
+            port,
+            endpoint_id,
+            _advertiser: advertiser,
+            listener: Some(thread),
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// The four-character ID this receiver announces.
+    pub fn endpoint_id(&self) -> String {
+        String::from_utf8_lossy(&self.endpoint_id).into_owned()
+    }
+
+    /// Changes where later transfers are saved.
+    pub fn set_save_dir(&self, dir: PathBuf) {
+        *lock(&self.shared.save_dir) = dir;
+    }
+
+    /// Accepts or declines a request. Accepting creates the files right away (with
+    /// " (2)" suffixes when names are taken) and lets the sender start.
+    pub fn respond(&self, id: u64, accept: bool) {
+        let Some(session) = lock(&self.shared.sessions).get(&id).cloned() else {
+            return;
+        };
+        let dir = lock(&self.shared.save_dir).clone();
+        let mut state = lock(&session.state);
+        if state.accepted.is_some() {
+            return;
+        }
+        if accept && let Err(e) = create_files(&dir, &mut state.files) {
+            log::warn!("can't save received files in {}: {e}", dir.display());
+            remove_partial(&mut state.files);
+            state.accepted = Some(false);
+            drop(state);
+            let _ = session
+                .writer
+                .send_sharing(&SharingFrame::Response(Consent::NotEnoughSpace));
+            session.writer.disconnect();
+            (self.shared.on_event)(ReceiveEvent::Failed {
+                id,
+                error: format!("Couldn't save to {}: {e}", dir.display()),
+            });
+            return;
+        }
+        state.accepted = Some(accept);
+        drop(state);
+        let consent = if accept {
+            Consent::Accept
+        } else {
+            Consent::Reject
+        };
+        if let Err(e) = session
+            .writer
+            .send_sharing(&SharingFrame::Response(consent))
+        {
+            log::debug!("sending the answer failed: {e}");
+        }
+        if !accept {
+            session.writer.disconnect();
+        }
+    }
+
+    /// Stops a running or pending transfer from this side.
+    pub fn cancel(&self, id: u64) {
+        if let Some(session) = lock(&self.shared.sessions).get(&id) {
+            session.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for Receiver {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        // Wake the blocking accept().
+        let _ = TcpStream::connect_timeout(
+            &SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.port),
+            Duration::from_millis(300),
+        );
+        if let Some(t) = self.listener.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
+    for stream in listener.incoming() {
+        if shared.stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let stream = match stream {
+            Ok(s) => s,
+            Err(e) => {
+                log::debug!("accept failed: {e}");
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+        };
+        let shared = shared.clone();
+        let spawned = std::thread::Builder::new()
+            .name("nearby-receive".into())
+            .spawn(move || {
+                let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
+                let peer = stream.peer_addr().ok();
+                if let Err(e) = handle(stream, id, &shared) {
+                    log::info!("nearby transfer from {peer:?} ended: {e}");
+                }
+                lock(&shared.sessions).remove(&id);
+            });
+        if let Err(e) = spawned {
+            log::warn!("could not start a receive thread: {e}");
+        }
+    }
+}
+
+fn handle(stream: TcpStream, id: u64, shared: &Arc<Shared>) -> Result<(), Error> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut c = conn::accept_as_server(stream, cancel.clone())?;
+    conn::exchange_paired_keys(&mut c)?;
+    let (files, texts) = match c.reader.next_sharing()? {
+        SharingFrame::Introduction { files, texts } => (files, texts),
+        SharingFrame::Cancel => return Err(Error::Cancelled),
+        _ => return Err(Error::Protocol("expected an introduction")),
+    };
+    if files.is_empty() || !texts.is_empty() {
+        // Text, links and Wi-Fi credentials have no place in a screenshot folder.
+        c.writer
+            .send_sharing(&SharingFrame::Response(Consent::UnsupportedType))?;
+        c.writer.disconnect();
+        return Ok(());
+    }
+    let session = Arc::new(Session {
+        writer: c.writer.clone(),
+        cancel,
+        state: Mutex::new(Inbound {
+            accepted: None,
+            files: files
+                .iter()
+                .map(|f| Sink {
+                    payload_id: f.payload_id,
+                    name: sanitize_name(&f.name),
+                    size: f.size.max(0) as u64,
+                    path: None,
+                    file: None,
+                    written: 0,
+                    done: false,
+                })
+                .collect(),
+        }),
+    });
+    lock(&shared.sessions).insert(id, session.clone());
+    let request = IncomingRequest {
+        id,
+        from: c.peer.clone(),
+        pin: c.pin.clone(),
+        files: files
+            .iter()
+            .map(|f| IncomingFile {
+                name: sanitize_name(&f.name),
+                size: f.size.max(0) as u64,
+                mime: f.mime_type.clone(),
+            })
+            .collect(),
+    };
+    let total = request.total_size();
+    (shared.on_event)(ReceiveEvent::Request(request));
+
+    let result = receive_files(&mut c.reader, &session, id, total, shared);
+    let mut state = lock(&session.state);
+    match result {
+        Ok(paths) => {
+            drop(state);
+            c.writer.disconnect();
+            c.reader.drain(Duration::from_secs(2));
+            (shared.on_event)(ReceiveEvent::Received { id, paths });
+            Ok(())
+        }
+        Err(e) => {
+            let declined = state.accepted == Some(false);
+            remove_partial(&mut state.files);
+            drop(state);
+            if matches!(e, Error::Cancelled) {
+                let _ = c.writer.send_sharing(&SharingFrame::Cancel);
+            }
+            c.writer.disconnect();
+            if !declined {
+                let error = match &e {
+                    Error::Closed => "The other device stopped sending.".to_string(),
+                    Error::Cancelled => "Cancelled.".to_string(),
+                    e => format!("The transfer failed: {e}"),
+                };
+                (shared.on_event)(ReceiveEvent::Failed { id, error });
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Reads file chunks until every file is complete.
+fn receive_files(
+    reader: &mut conn::Reader,
+    session: &Session,
+    id: u64,
+    total: u64,
+    shared: &Shared,
+) -> Result<Vec<PathBuf>, Error> {
+    let mut received = 0u64;
+    let mut last_report = Instant::now();
+    loop {
+        match reader.next_event()? {
+            Event::FileChunk(p) => {
+                if p.control {
+                    return Err(Error::Closed);
+                }
+                let mut state = lock(&session.state);
+                if state.accepted != Some(true) {
+                    return Err(Error::Protocol(
+                        "file data before the transfer was accepted",
+                    ));
+                }
+                let sink = state
+                    .files
+                    .iter_mut()
+                    .find(|s| s.payload_id == p.id)
+                    .ok_or(Error::Protocol("unknown file payload"))?;
+                if sink.done || p.offset < 0 || p.offset as u64 != sink.written {
+                    return Err(Error::Protocol("file chunk out of order"));
+                }
+                if sink.written + p.body.len() as u64 > sink.size {
+                    return Err(Error::Protocol("file is larger than announced"));
+                }
+                if let Some(f) = sink.file.as_mut() {
+                    f.write_all(&p.body)?;
+                }
+                sink.written += p.body.len() as u64;
+                received += p.body.len() as u64;
+                if p.flags & offline::FLAG_LAST_CHUNK != 0 {
+                    if sink.written != sink.size {
+                        return Err(Error::Protocol("file is smaller than announced"));
+                    }
+                    if let Some(f) = sink.file.take() {
+                        f.sync_all()?;
+                    }
+                    sink.done = true;
+                }
+                if state.files.iter().all(|s| s.done) {
+                    (shared.on_event)(ReceiveEvent::Progress {
+                        id,
+                        received,
+                        total,
+                    });
+                    return Ok(state.files.iter().filter_map(|s| s.path.clone()).collect());
+                }
+                drop(state);
+                if last_report.elapsed() >= Duration::from_millis(100) {
+                    last_report = Instant::now();
+                    (shared.on_event)(ReceiveEvent::Progress {
+                        id,
+                        received,
+                        total,
+                    });
+                }
+            }
+            Event::Sharing(SharingFrame::Cancel) => return Err(Error::Closed),
+            Event::Sharing(other) => log::debug!("ignoring sharing frame {other:?}"),
+            Event::Disconnection => return Err(Error::Closed),
+        }
+    }
+}
+
+fn create_files(dir: &Path, files: &mut [Sink]) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for sink in files {
+        let (file, path) = create_unique(dir, &sink.name)?;
+        sink.file = Some(file);
+        sink.path = Some(path);
+    }
+    Ok(())
+}
+
+/// Creates `dir/name`, or `name (2).ext`, `name (3).ext`… when taken.
+fn create_unique(dir: &Path, name: &str) -> std::io::Result<(File, PathBuf)> {
+    let path = Path::new(name);
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| name.to_string());
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    for i in 1..10_000 {
+        let candidate = if i == 1 {
+            dir.join(name)
+        } else {
+            dir.join(format!("{stem} ({i}){ext}"))
+        };
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => return Ok((f, candidate)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("too many files with this name"))
+}
+
+fn remove_partial(files: &mut [Sink]) {
+    for sink in files {
+        sink.file = None;
+        if !sink.done
+            && let Some(path) = sink.path.take()
+        {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn taken_names_get_a_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, a) = create_unique(dir.path(), "shot.png").unwrap();
+        let (_, b) = create_unique(dir.path(), "shot.png").unwrap();
+        let (_, c) = create_unique(dir.path(), "README").unwrap();
+        let (_, d) = create_unique(dir.path(), "README").unwrap();
+        assert_eq!(a.file_name().unwrap(), "shot.png");
+        assert_eq!(b.file_name().unwrap(), "shot (2).png");
+        assert_eq!(c.file_name().unwrap(), "README");
+        assert_eq!(d.file_name().unwrap(), "README (2)");
+    }
+}

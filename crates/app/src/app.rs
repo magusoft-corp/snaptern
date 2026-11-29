@@ -77,6 +77,7 @@ impl App {
         crate::hotkeys::install(self);
         crate::shortcut_conflicts::install(self);
         crate::tray::install(self);
+        crate::nearby::install(self);
         // Warm up lazily-initialized subsystems once the first window is up.
         std::thread::spawn(snaptern_capture::warm_up);
         std::thread::spawn(crate::notice::cleanup_cache);

@@ -20,6 +20,7 @@ snaptern-ml.workspace = true
 snaptern-media.workspace = true
 snaptern-capture.workspace = true
 snaptern-agents.workspace = true
+snaptern-share.workspace = true
 image.workspace = true
 anyhow.workspace = true
 log.workspace = true
