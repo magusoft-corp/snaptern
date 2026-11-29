@@ -167,8 +167,26 @@ fn start_receiving(app: &Rc<App>, name: String, dir: PathBuf) {
 }
 
 fn stop_receiving() {
-    // Requests on screen keep their own handle; the listener stops once they are done.
-    RECEIVING.with(|r| r.borrow_mut().take());
+    // Stop announcing and listening now; requests on screen keep their own handle and can
+    // still be answered and finish.
+    if let Some(r) = RECEIVING.with(|r| r.borrow_mut().take()) {
+        r.receiver.retire();
+    }
+}
+
+/// Someone is sending: "10 Minutes" counts again from now, so a second transfer right
+/// after the first still finds this computer.
+fn extend_visibility() {
+    RECEIVING.with(|r| {
+        let mut r = r.borrow_mut();
+        let Some(r) = r.as_mut() else { return };
+        if r.until.is_some() {
+            let secs = Duration::from_secs(TEMPORARY_RECEIVE_SECS);
+            r.until = Some(Instant::now() + secs);
+            r.timer.start(slint::TimerMode::SingleShot, secs, expire);
+        }
+    });
+    refresh_settings();
 }
 
 fn device_name(app: &Rc<App>) -> String {
@@ -205,7 +223,10 @@ fn close_incoming(id: u64) {
 
 fn on_receive_event(event: share::ReceiveEvent) {
     match event {
-        share::ReceiveEvent::Request(request) => show_request(request),
+        share::ReceiveEvent::Request(request) => {
+            extend_visibility();
+            show_request(request);
+        }
         share::ReceiveEvent::Progress {
             id,
             received,
@@ -222,7 +243,10 @@ fn on_receive_event(event: share::ReceiveEvent) {
                 .into(),
             );
         }),
-        share::ReceiveEvent::Received { id, paths } => received(id, paths),
+        share::ReceiveEvent::Received { id, paths } => {
+            extend_visibility();
+            received(id, paths);
+        }
         share::ReceiveEvent::Failed { id, error } => {
             let asking = INCOMING.with(|l| {
                 l.borrow()
@@ -1160,6 +1184,12 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_name_the_port_the_receiver_uses() {
+        let ui = include_str!("../ui/settings.slint");
+        assert!(ui.contains(&format!("allow TCP port {}", share::DEFAULT_PORT)));
+    }
 
     #[test]
     fn avatars_have_stable_initials_and_colors() {
