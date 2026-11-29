@@ -470,6 +470,12 @@ fn avif_encoder() -> Option<&'static str> {
         .find(|e| has_encoder(e))
 }
 
+/// Whether saved AVIF files keep transparency (needs FFmpeg's libaom; with SVT-AV1 only,
+/// transparent pixels are blended onto white).
+pub fn avif_keeps_alpha() -> bool {
+    avif_encoder() == Some("libaom-av1")
+}
+
 /// Whether this installation can save `format` (AVIF, HEIC and JPEG XL need FFmpeg's
 /// encoders, or the linked libjxl). Runs `ffmpeg -encoders` once.
 pub fn can_encode(format: ImageFormat) -> bool {
@@ -650,22 +656,31 @@ fn ffmpeg_encode(
             let colour = format!(
                 "scale=out_color_matrix=bt709:out_range=pc,format={chroma},{COLOUR_PARAMS}"
             );
-            args.extend(raw_input("rgba", w, h, "25"));
-            if opaque {
+            // SVT-AV1 can't code the one-plane alpha image the AVIF muxer needs (the
+            // Windows ARM FFmpeg has no libaom): transparency is blended onto white there.
+            let pixels: &[u8] = if opaque {
+                args.extend(raw_input("rgba", w, h, "25"));
                 args.extend([s("-vf"), colour]);
+                img.as_raw()
+            } else if !aom {
+                rgb = flatten_white(img);
+                args.extend(raw_input("rgb24", w, h, "25"));
+                args.extend([s("-vf"), colour]);
+                rgb.as_raw()
             } else {
-                let alpha_fmt = if aom { "gray" } else { "yuv420p" };
+                args.extend(raw_input("rgba", w, h, "25"));
                 args.extend([
                     s("-filter_complex"),
                     format!(
-                        "[0]split[c][a];[c]{colour}[cy];[a]alphaextract,format={alpha_fmt},{COLOUR_PARAMS}[ay]"
+                        "[0]split[c][a];[c]{colour}[cy];[a]alphaextract,format=gray,{COLOUR_PARAMS}[ay]"
                     ),
                     s("-map"),
                     s("[cy]"),
                     s("-map"),
                     s("[ay]"),
                 ]);
-            }
+                img.as_raw()
+            };
             args.extend([s("-c:v"), s(encoder), s("-crf"), s(avif_crf(quality))]);
             if aom {
                 args.extend(
@@ -683,7 +698,7 @@ fn ffmpeg_encode(
                 args.extend(["-preset", "8"].map(s));
             }
             args.extend([s("-frames:v"), s("1"), s("-f"), s("avif")]);
-            img.as_raw()
+            pixels
         }
         ImageFormat::Jxl => {
             if !has_encoder("libjxl") {

@@ -100,6 +100,11 @@ fn avif_is_close_and_keeps_alpha() {
     let Some((src, back)) = round_trip(ImageFormat::Avif, 50, true) else {
         return;
     };
+    if !snaptern_media::image_codec::avif_keeps_alpha() {
+        // SVT-AV1 only: transparency is blended onto white.
+        assert!(back.pixels().all(|p| p[3] == 255));
+        return;
+    }
     let p = psnr(&src, &back);
     assert!(p > 30.0, "PSNR {p:.1}");
     // The transparent ramp comes back as a ramp (within coding error).
