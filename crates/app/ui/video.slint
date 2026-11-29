@@ -1127,7 +1127,7 @@ export component VideoWindow inherits Window {
                     spacing: 8px;
                     Text {
                         horizontal-stretch: 1;
-                        text: round(clamp(root.export-progress, 0, 1) * 100) + " %";
+                        text: round(clamp(root.export-progress, 0, 1) * 100) + "%";
                         font-size: Theme.font-small + 1px;
                         color: Theme.text-secondary;
                         vertical-alignment: center;
@@ -1254,7 +1254,8 @@ export component VideoWindow inherits Window {
                 { keys: "X", what: "Cut the marked range" },
                 { keys: "Esc", what: "Deselect; press again to clear the marks" },
                 { keys: "V  A  R  T  H  B  N", what: "Select, Arrow, Rectangle, Text, Highlight, Blur, Step tools" },
-                { keys: "Delete", what: "Delete the selected markup" },
+                { keys: "Delete", what: "Delete the selected markup, zoom or speed section" },
+                { keys: "Return", what: "Open the selected zoom's settings" },
                 { keys: root.mac ? "⌘Z  ⇧⌘Z" : "Ctrl+Z  Ctrl+Shift+Z", what: "Undo, redo" },
                 { keys: root.mac ? "⌘E" : "Ctrl+E", what: "Export" },
             ]: HorizontalLayout {
