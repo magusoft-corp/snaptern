@@ -28,9 +28,9 @@ The first launch turns on **Open at login**, which you can change in Settings.
 - Screenshots: `Pictures\Screenshots`.
 - Recordings: `Videos\Screen Recordings`.
 
-You can change both folders in [Settings](/docs/settings/).
+You can change both folders in [Settings](../../docs/settings/).
 
 ## Command-line tools
 
 `snaptern-cli.exe` and `snaptern-mcp.exe` are in `C:\Program Files\Snaptern` (MSI) or next to `snaptern.exe` (portable zip).
-See [Automation](/docs/automation/).
+See [Automation](../../docs/automation/).

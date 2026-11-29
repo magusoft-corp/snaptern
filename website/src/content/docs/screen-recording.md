@@ -17,7 +17,7 @@ Esc cancels.
 
 The recording controls show the elapsed time and let you **pause**, **resume**, **stop** or **delete** the recording.
 The controls are kept out of the recording itself.
-When you stop, the recording opens in the [video editor](/docs/video-editor/).
+When you stop, the recording opens in the [video editor](../../docs/video-editor/).
 
 Recordings are saved as MP4 in the recordings folder: `Videos/Screencasts` on Linux, `Videos/Screen Recordings` on Windows, the Desktop on macOS.
 

@@ -28,7 +28,7 @@ Shift keeps lines at 45° and shapes square.
 ## Inspector
 
 The inspector on the right sets color, width, fill, opacity, line style (solid, dashed, dotted), hand-drawn style and shadow for the selected tool or annotation.
-**Backdrop** frames the image; see [Backdrops](/docs/backdrops/).
+**Backdrop** frames the image; see [Backdrops](../../docs/backdrops/).
 
 ## Color tools
 

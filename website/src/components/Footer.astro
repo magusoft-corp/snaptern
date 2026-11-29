@@ -1,4 +1,5 @@
 ---
+import { u } from '../lib/url';
 import { site } from '../data/site';
 const year = new Date().getFullYear();
 ---
@@ -6,32 +7,32 @@ const year = new Date().getFullYear();
 <footer class="site-footer">
   <div class="container grid">
     <div class="about">
-      <a class="brand" href="/">
-        <img src="/favicon.svg" alt="" width="24" height="24" loading="lazy" />
+      <a class="brand" href={u('/')}>
+        <img src={u('/favicon.svg')} alt="" width="24" height="24" loading="lazy" />
         <span>Snaptern</span>
       </a>
       <p>Free and open-source screenshots and screen recordings for macOS, Windows and Linux. Everything stays on your device.</p>
     </div>
     <nav aria-label="Product">
       <h2>Product</h2>
-      <a href="/download/">Download</a>
-      <a href="/releases/">Releases</a>
-      <a href="/privacy/">Privacy</a>
-      <a href="/releases/rss.xml">RSS feed</a>
+      <a href={u('/download/')}>Download</a>
+      <a href={u('/releases/')}>Releases</a>
+      <a href={u('/privacy/')}>Privacy</a>
+      <a href={u('/releases/rss.xml')}>RSS feed</a>
     </nav>
     <nav aria-label="Documentation">
       <h2>Docs</h2>
-      <a href="/docs/">Introduction</a>
-      <a href="/docs/capture/">Capture</a>
-      <a href="/docs/keyboard-shortcuts/">Keyboard shortcuts</a>
-      <a href="/docs/mcp-server/">MCP server</a>
+      <a href={u('/docs/')}>Introduction</a>
+      <a href={u('/docs/capture/')}>Capture</a>
+      <a href={u('/docs/keyboard-shortcuts/')}>Keyboard shortcuts</a>
+      <a href={u('/docs/mcp-server/')}>MCP server</a>
     </nav>
     <nav aria-label="Project">
       <h2>Project</h2>
       <a href={site.repo} rel="noopener">Source code</a>
       <a href={site.issuesUrl} rel="noopener">Report an issue</a>
       <a href={site.licenseUrl} rel="noopener">GPL v3 license</a>
-      <a href="/llms.txt">llms.txt</a>
+      <a href={u('/llms.txt')}>llms.txt</a>
     </nav>
   </div>
   <div class="container legal">

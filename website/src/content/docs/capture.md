@@ -37,7 +37,7 @@ Click the notification to edit it, or use **Copy**, **Pin** or **Save**.
 Unsaved screenshots stay in **Recent** on the Home window for a day.
 
 Saved screenshots go to `Pictures/Screenshots`.
-What happens after a capture, the file name and the image format are set in [Settings](/docs/settings/).
+What happens after a capture, the file name and the image format are set in [Settings](../../docs/settings/).
 
 ## Selecting precisely
 

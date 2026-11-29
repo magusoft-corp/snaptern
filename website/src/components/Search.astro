@@ -21,7 +21,7 @@ import Icon from './Icon.astro';
   </div>
 </dialog>
 
-<script is:inline>
+<script is:inline define:vars={{ pagefindBase: `${import.meta.env.BASE_URL.replace(/\/$/, '')}/pagefind/` }}>
   (() => {
     const dialog = document.querySelector('[data-search-dialog]');
     let loaded = false;
@@ -31,12 +31,12 @@ import Icon from './Icon.astro';
         loaded = true;
         const css = document.createElement('link');
         css.rel = 'stylesheet';
-        css.href = '/pagefind/pagefind-ui.css';
+        css.href = pagefindBase + 'pagefind-ui.css';
         document.head.append(css);
         try {
           await new Promise((resolve, reject) => {
             const s = document.createElement('script');
-            s.src = '/pagefind/pagefind-ui.js';
+            s.src = pagefindBase + 'pagefind-ui.js';
             s.onload = resolve;
             s.onerror = reject;
             document.head.append(s);

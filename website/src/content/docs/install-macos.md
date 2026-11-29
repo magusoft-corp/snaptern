@@ -28,10 +28,10 @@ The first launch also turns on **Open at login**, which you can change in Settin
 - Screenshots: `Pictures/Screenshots`.
 - Recordings: the Desktop.
 
-You can change both folders in [Settings](/docs/settings/).
+You can change both folders in [Settings](../../docs/settings/).
 
 ## Command-line tools
 
 The app bundle also contains the automation tools:
 `/Applications/Snaptern.app/Contents/MacOS/snaptern-cli` and `…/snaptern-mcp`.
-See [Automation](/docs/automation/).
+See [Automation](../../docs/automation/).

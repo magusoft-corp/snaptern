@@ -81,6 +81,12 @@ and commit the updated JSON.
 
 `vercel.json` adds long-lived caching for hashed assets in `/_astro/`, a few security headers, and trailing-slash URLs that match the canonical links.
 
+## Deploy to GitHub Pages
+
+`.github/workflows/website.yml` builds and deploys the site to GitHub Pages on every push to `master` that touches `website/` or `docs/`, and on manual runs (Actions › Website › Run workflow; run it after publishing a release so the Releases page lists it).
+It builds with `SITE_URL=https://<owner>.github.io` and `BASE_PATH=/<repo>`, so the site lives at `https://magusoft-corp.github.io/snaptern/`.
+Write internal links in components from the root (`/docs/`) and wrap them in `u()` from `src/lib/url.ts`; in Markdown docs use relative links (`../capture/`).
+
 ## CI
 
 `.github/workflows/website.yml` builds the site on pushes and pull requests that touch `website/**` or `docs/**`.

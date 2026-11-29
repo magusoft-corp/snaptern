@@ -1,9 +1,10 @@
+import { u } from '../lib/url';
 import type { APIContext } from 'astro';
 import { site, platforms } from '../data/site';
 import { sidebar, docPath } from '../lib/docs';
 
 export async function GET({ site: base }: APIContext) {
-  const url = (p: string) => new URL(p, base).href;
+  const url = (p: string) => new URL(u(p), base).href;
   const groups = await sidebar();
   const lines = [
     `# ${site.name}`,

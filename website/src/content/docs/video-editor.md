@@ -26,7 +26,7 @@ The inspector has four tabs:
 
 | Tab | What it does |
 |---|---|
-| **Backdrop** | Wallpaper, gradient, color or picture behind the recording, with padding, corners and shadow. See [Backdrops](/docs/backdrops/). |
+| **Backdrop** | Wallpaper, gradient, color or picture behind the recording, with padding, corners and shadow. See [Backdrops](../../docs/backdrops/). |
 | **Zoom** | Zooms on the zoom lane, each with a level, a focus that **follows the cursor** or a **fixed point**, and an optional instant cut. **Add Zooms from Clicks** creates them for you. |
 | **Cursor** | **Recorded**, **Styled** or **Hidden** cursor, its size, smoothing (off, rapid, medium, smooth), click effect (none, ring, ripple), **Hide when idle** and **Always show the arrow**. |
 | **Overlays** | Webcam bubble, keyboard shortcuts and captions. |
@@ -44,7 +44,7 @@ The speed lane plays parts of the recording faster or slower, for example a long
 - **Show camera** displays the webcam recorded with **Record camera** as a bubble you can move, resize or hide.
 - **Show keyboard shortcuts** displays the shortcuts recorded with **Record keyboard shortcuts**.
 - **Generate Captions** transcribes speech with a local Whisper model and shows captions.
-  Snaptern doesn't ship this model (about 150 MB); see [Styled video](/docs/styled-video/#captions) for where to put it.
+  Snaptern doesn't ship this model (about 150 MB); see [Styled video](../../docs/styled-video/#captions) for where to put it.
 
 ## Export
 

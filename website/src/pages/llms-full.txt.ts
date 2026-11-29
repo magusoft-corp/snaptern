@@ -1,3 +1,4 @@
+import { u } from '../lib/url';
 import type { APIContext } from 'astro';
 import { site } from '../data/site';
 import { faq } from '../data/faq';
@@ -10,7 +11,7 @@ export async function GET({ site: base }: APIContext) {
     '',
     `> ${site.description}`,
     '',
-    `Website: ${new URL('/', base).href}`,
+    `Website: ${new URL(u('/'), base).href}`,
     `Source: ${site.repo}`,
     `Download: ${site.latestUrl}`,
     '',
@@ -22,7 +23,7 @@ export async function GET({ site: base }: APIContext) {
       '',
       `# ${d.data.title}`,
       '',
-      `URL: ${new URL(docPath(d), base).href}`,
+      `URL: ${new URL(u(docPath(d)), base).href}`,
       '',
       (d.body ?? '').replace(/^!\[.*\]\(.*\)\n?/gm, '').trim(),
       '',

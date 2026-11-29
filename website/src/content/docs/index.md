@@ -12,10 +12,10 @@ It is free and open source under the GNU GPL v3, and runs on macOS, Windows and 
 
 ## Start here
 
-1. Install Snaptern for [macOS](/docs/install-macos/), [Windows](/docs/install-windows/) or [Linux](/docs/install-linux/).
-2. Press **Alt+Shift+4** (**⌥⇧4** on macOS) and drag a box to [capture an area](/docs/capture/).
-3. Click the notification to open the screenshot in the [image editor](/docs/image-editor/).
-4. Press **Alt+Shift+5** to [record the screen](/docs/screen-recording/); the recording opens in the [video editor](/docs/video-editor/) when you stop.
+1. Install Snaptern for [macOS](../docs/install-macos/), [Windows](../docs/install-windows/) or [Linux](../docs/install-linux/).
+2. Press **Alt+Shift+4** (**⌥⇧4** on macOS) and drag a box to [capture an area](../docs/capture/).
+3. Click the notification to open the screenshot in the [image editor](../docs/image-editor/).
+4. Press **Alt+Shift+5** to [record the screen](../docs/screen-recording/); the recording opens in the [video editor](../docs/video-editor/) when you stop.
 
 ## What's in the box
 
@@ -25,7 +25,7 @@ It is free and open source under the GNU GPL v3, and runs on macOS, Windows and 
 - **Backdrops** frame screenshots and recordings with wallpapers, gradients, colors or pictures.
 - **Record** the screen, a window or an area with microphone, system audio and an optional webcam.
 - **Edit video**: trim, cut, timed markups, zooms, a smooth cursor, speed sections, captions, and export to MP4, WebM or GIF.
-- **Automate** everything with [`snaptern-cli`](/docs/cli/) and the [MCP server](/docs/mcp-server/) for AI agents.
+- **Automate** everything with [`snaptern-cli`](../docs/cli/) and the [MCP server](../docs/mcp-server/) for AI agents.
 
 ## Get help
 

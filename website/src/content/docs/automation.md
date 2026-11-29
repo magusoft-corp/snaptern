@@ -63,8 +63,8 @@ The MCP server writes only protocol messages to stdout; logs go to stderr.
 
 ## Next steps
 
-- [Set up the MCP server](/docs/mcp-server/) for Claude Code, Claude Desktop, Cursor and other agents.
-- [CLI reference](/docs/cli/) for scripts.
-- [The spec format](/docs/spec-format/) for annotations and backdrops.
-- [Styled video](/docs/styled-video/) for backdrops, zooms and a smooth cursor.
-- [Examples](/docs/automation-examples/) for marketing graphics and demo clips.
+- [Set up the MCP server](../../docs/mcp-server/) for Claude Code, Claude Desktop, Cursor and other agents.
+- [CLI reference](../../docs/cli/) for scripts.
+- [The spec format](../../docs/spec-format/) for annotations and backdrops.
+- [Styled video](../../docs/styled-video/) for backdrops, zooms and a smooth cursor.
+- [Examples](../../docs/automation-examples/) for marketing graphics and demo clips.

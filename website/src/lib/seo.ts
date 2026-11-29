@@ -1,3 +1,4 @@
+import { u } from './url';
 import { site } from '../data/site';
 
 export function ogSlug(pathname: string): string {
@@ -6,7 +7,7 @@ export function ogSlug(pathname: string): string {
 }
 
 export function absolute(path: string, base: URL | undefined): string {
-  return new URL(path, base ?? 'https://snaptern.vercel.app').href;
+  return new URL(u(path), base ?? 'https://snaptern.vercel.app').href;
 }
 
 export function softwareApplication(base: URL | undefined) {

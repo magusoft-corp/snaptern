@@ -1,4 +1,5 @@
 ---
+import { u } from '../lib/url';
 import Base from '../layouts/Base.astro';
 import Window from '../components/Window.astro';
 import Icon from '../components/Icon.astro';
@@ -177,7 +178,7 @@ const websiteLd = {
                 <li>{p}</li>
               ))}
             </ul>
-            <a class="more" href={f.link}>
+            <a class="more" href={u(f.link)}>
               Learn more about {f.eyebrow.toLowerCase()} <Icon name="chevron-right" size={16} />
             </a>
           </div>
@@ -202,7 +203,7 @@ const websiteLd = {
           <li>Styled demo videos with zooms, a smooth cursor and backdrops from one command</li>
           <li>Image and video results include a preview, so the agent can check its work</li>
         </ul>
-        <a class="more" href="/docs/automation/">Read the automation guide <Icon name="chevron-right" size={16} /></a>
+        <a class="more" href={u('/docs/automation/')}>Read the automation guide <Icon name="chevron-right" size={16} /></a>
       </div>
       <div class="feature-shot">
         <div class="terminal" role="img" aria-label="Terminal commands that register the Snaptern MCP server and annotate a screenshot">
@@ -233,7 +234,7 @@ const websiteLd = {
           <li>Native look in light and dark mode on every platform</li>
           <li>Models and FFmpeg load only when you use them</li>
         </ul>
-        <a class="more" href="/privacy/">Read the privacy page <Icon name="chevron-right" size={16} /></a>
+        <a class="more" href={u('/privacy/')}>Read the privacy page <Icon name="chevron-right" size={16} /></a>
       </div>
       <div class="feature-shot">
         <Window src={dark} alt="Snaptern image editor in dark mode" title="Snaptern — Dark mode" sizes="(min-width: 1000px) 640px, 100vw" />
@@ -286,7 +287,7 @@ const websiteLd = {
   </section>
 
   <section class="container cta" aria-labelledby="cta-title">
-    <img src="/favicon.svg" alt="" width="72" height="72" loading="lazy" />
+    <img src={u('/favicon.svg')} alt="" width="72" height="72" loading="lazy" />
     <h2 id="cta-title">Get Snaptern</h2>
     <p class="lead">Free for macOS, Windows and Linux.</p>
     <DownloadButtons align="center" />

@@ -1,10 +1,11 @@
 ---
+import { u, logical } from '../lib/url';
 import Icon from './Icon.astro';
 import Search from './Search.astro';
 import ThemeToggle from './ThemeToggle.astro';
 import { site } from '../data/site';
 
-const path = Astro.url.pathname;
+const path = logical(Astro.url.pathname);
 const nav = [
   { href: '/#features', label: 'Features' },
   { href: '/docs/', label: 'Docs' },
@@ -16,12 +17,12 @@ const current = (href: string) => (href !== '/#features' && path.startsWith(href
 
 <header class="site-header">
   <div class="container bar">
-    <a class="brand" href="/" aria-label="Snaptern home">
-      <img src="/favicon.svg" alt="" width="28" height="28" />
+    <a class="brand" href={u('/')} aria-label="Snaptern home">
+      <img src={u('/favicon.svg')} alt="" width="28" height="28" />
       <span>Snaptern</span>
     </a>
     <nav class="nav" aria-label="Main">
-      {nav.map((item) => <a href={item.href} aria-current={current(item.href)}>{item.label}</a>)}
+      {nav.map((item) => <a href={u(item.href)} aria-current={current(item.href)}>{item.label}</a>)}
     </nav>
     <div class="actions">
       <Search />
@@ -29,12 +30,12 @@ const current = (href: string) => (href !== '/#features' && path.startsWith(href
       <a class="icon-btn" href={site.repo} aria-label="Snaptern on GitHub" rel="noopener">
         <Icon name="github" size={18} />
       </a>
-      <a class="btn btn-primary btn-sm" href="/download/">Download</a>
+      <a class="btn btn-primary btn-sm" href={u('/download/')}>Download</a>
       <details class="menu">
         <summary class="icon-btn" aria-label="Menu"><Icon name="menu" size={20} /></summary>
         <nav class="menu-panel" aria-label="Mobile">
-          {nav.map((item) => <a href={item.href} aria-current={current(item.href)}>{item.label}</a>)}
-          <a href="/download/">Download</a>
+          {nav.map((item) => <a href={u(item.href)} aria-current={current(item.href)}>{item.label}</a>)}
+          <a href={u('/download/')}>Download</a>
           <a href={site.repo} rel="noopener">GitHub</a>
         </nav>
       </details>

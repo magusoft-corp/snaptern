@@ -62,7 +62,7 @@ Everything else (web pages, annotation, OCR, video editing) works headless, also
 | `list_displays`, `list_windows` | Displays and windows with ids and bounds |
 | `take_screenshot` | Screen, all displays, a window or a region; optional spec applied |
 | `capture_webpage` | URL in headless Chrome at a viewport and scale (default 2x); optional spec |
-| `annotate_image` | Applies a [spec](/docs/spec-format/): annotations, crop, backdrop, scale |
+| `annotate_image` | Applies a [spec](../../docs/spec-format/): annotations, crop, backdrop, scale |
 | `beautify_image` | Backdrop (gradient, wallpaper, mesh or picture), padding, corners, inset, shadow, border, aspect ratio |
 | `list_backdrop_presets` | Preset names: `presets` (all), `gradients`, `wallpapers` |
 | `compose_images` | Several images in a row, column or grid |
@@ -74,7 +74,7 @@ Everything else (web pages, annotation, OCR, video editing) works headless, also
 | `convert_image` | PNG/JPG/WebP conversion, `.snaptern` projects |
 | `record_screen` | MP4 of the screen, a window or a region for a fixed duration; `cursor: "editable"` saves a cursor track for styling |
 | `video_info` | Duration, size, fps, codec, audio |
-| `edit_video` | Trim, cut, timed overlays, resize, export MP4/WebM/GIF; [styling](/docs/styled-video/): crop, backdrop, zooms, auto zoom, styled cursor, motion blur, speed |
+| `edit_video` | Trim, cut, timed overlays, resize, export MP4/WebM/GIF; [styling](../../docs/styled-video/): crop, backdrop, zooms, auto zoom, styled cursor, motion blur, speed |
 | `extract_frame` | One frame as an image; `styled: true` returns the composed frame |
 
 Every result is JSON (in `structuredContent` and as text).

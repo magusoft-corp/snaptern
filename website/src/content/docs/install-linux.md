@@ -15,7 +15,7 @@ Open the [latest release](https://github.com/magusoft-corp/snaptern/releases/lat
 | Package | Use it when |
 |---|---|
 | `.AppImage` | You want a single file to download and run. |
-| `.tar.gz` | You want a plain folder, for example to use the [command-line tools](/docs/automation/). |
+| `.tar.gz` | You want a plain folder, for example to use the [command-line tools](../../docs/automation/). |
 
 To run the AppImage, make it executable and start it:
 
@@ -37,7 +37,7 @@ Scrolling capture is not available on Wayland.
 - Screenshots: `Pictures/Screenshots`.
 - Recordings: `Videos/Screencasts`.
 
-You can change both folders in [Settings](/docs/settings/).
+You can change both folders in [Settings](../../docs/settings/).
 
 ## Build from source
 

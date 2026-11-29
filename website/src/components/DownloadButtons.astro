@@ -1,4 +1,5 @@
 ---
+import { u } from '../lib/url';
 import Icon from './Icon.astro';
 import { platforms, site } from '../data/site';
 
@@ -21,7 +22,7 @@ const { align = 'start' } = Astro.props;
   }
 </div>
 <p class:list={['dl-note', align]}>
-  Version {site.version} · Free, GPLv3 · <a href="/download/">All packages and requirements</a>
+  Version {site.version} · Free, GPLv3 · <a href={u('/download/')}>All packages and requirements</a>
 </p>
 
 <script is:inline>

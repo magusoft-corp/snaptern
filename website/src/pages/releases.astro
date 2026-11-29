@@ -1,4 +1,5 @@
 ---
+import { u } from '../lib/url';
 import Base from '../layouts/Base.astro';
 import releases from '../data/releases.json';
 import { upcoming } from '../data/upcoming';
@@ -18,7 +19,7 @@ const kinds = ['New', 'Faster', 'Fixed'] as const;
     <h1>Releases</h1>
     <p class="lead">
       Every Snaptern release, newest first. Download packages from <a href={site.releasesUrl} rel="noopener">GitHub
-      Releases</a> or follow the <a href="/releases/rss.xml">RSS feed</a>.
+      Releases</a> or follow the <a href={u('/releases/rss.xml')}>RSS feed</a>.
     </p>
 
     {

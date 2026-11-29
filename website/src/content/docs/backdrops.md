@@ -32,4 +32,4 @@ Turn on **Backdrop** in the inspector of the image or video editor.
 **Use for New Screenshots** (or **Use for New Recordings** in the video editor) makes the current look the default.
 You can also set a **Default look** in Settings.
 
-The same backdrops are available from the command line and to AI agents; see [the spec format](/docs/spec-format/).
+The same backdrops are available from the command line and to AI agents; see [the spec format](../../docs/spec-format/).

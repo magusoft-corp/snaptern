@@ -1,4 +1,5 @@
 ---
+import { u } from '../lib/url';
 import Base from '../layouts/Base.astro';
 import Icon from '../components/Icon.astro';
 import { platforms, site } from '../data/site';
@@ -29,7 +30,7 @@ const details: Record<string, string[]> = {
   jsonLd={[softwareApplication(Astro.site), breadcrumbs([{ name: 'Home', path: '/' }, { name: 'Download', path: '/download/' }], Astro.site)]}
 >
   <section class="container head">
-    <img src="/favicon.svg" alt="" width="88" height="88" />
+    <img src={u('/favicon.svg')} alt="" width="88" height="88" />
     <h1>Download Snaptern</h1>
     <p class="lead">Version {site.version}. Free and open source, with no account and no uploads.</p>
   </section>
@@ -49,7 +50,7 @@ const details: Record<string, string[]> = {
           <a class="btn btn-primary" href={site.latestUrl} rel="noopener">
             <Icon name="download" size={18} /> Download for {p.name}
           </a>
-          <a class="guide" href={p.docs}>
+          <a class="guide" href={u(p.docs)}>
             Install guide for {p.name}
           </a>
         </article>
@@ -70,10 +71,10 @@ const details: Record<string, string[]> = {
       </li>
       <li>
         Every package includes FFmpeg, ONNX Runtime and the Lite OCR and background-removal models, plus
-        <a href="/docs/automation/"><code>snaptern-cli</code> and <code>snaptern-mcp</code></a>.
+        <a href={u('/docs/automation/')}><code>snaptern-cli</code> and <code>snaptern-mcp</code></a>.
       </li>
       <li>Snaptern checks for a new version once a day and shows a notice; it never installs anything on its own.</li>
-      <li>Prefer to build it yourself? See <a href="/docs/install-linux/#build-from-source">Build from source</a>.</li>
+      <li>Prefer to build it yourself? See <a href={u('/docs/install-linux/#build-from-source')}>Build from source</a>.</li>
     </ul>
   </section>
 </Base>

@@ -1,3 +1,4 @@
+import { u } from '../../lib/url';
 import rss from '@astrojs/rss';
 import type { APIContext } from 'astro';
 import releases from '../../data/releases.json';
@@ -12,7 +13,7 @@ export function GET(context: APIContext) {
     site: context.site!,
     items: releases.map((r) => ({
       title: `Snaptern ${r.version}`,
-      link: `/releases/#v${r.version}`,
+      link: u(`/releases/#v${r.version}`),
       pubDate: new Date(r.date),
       description: `${r.changes.filter((c) => c.kind === 'New').length} new features, ${r.changes.filter((c) => c.kind !== 'New').length} fixes and improvements.`,
       content: ['New', 'Faster', 'Fixed']

@@ -3,7 +3,7 @@
 // set `version` to the release they ship in, or clear `items` to hide the section.
 export const upcoming = {
   version: '0.5',
-  released: false,
+  released: true,
   items: [
     {
       title: 'One-click setup for AI agents',
@@ -15,7 +15,7 @@ export const upcoming = {
     },
     {
       title: 'Quick Share and AirDrop',
-      text: 'Send a screenshot or recording to a nearby phone or computer straight from the editor.',
+      text: 'Send screenshots and recordings to nearby Android phones, Chromebooks and Windows PCs with Quick Share, and receive from them; AirDrop on macOS.',
     },
   ],
 };

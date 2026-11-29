@@ -1,4 +1,5 @@
 ---
+import { u } from '../lib/url';
 import type { MarkdownHeading } from 'astro';
 import Base from './Base.astro';
 import Icon from '../components/Icon.astro';
@@ -53,7 +54,7 @@ const editUrl = `${site.repo}/edit/master/website/src/content/docs/${doc.id}.md`
                 <ul>
                   {g.items.map((d) => (
                     <li>
-                      <a href={docPath(d)} aria-current={d.id === doc.id ? 'page' : undefined}>
+                      <a href={u(docPath(d))} aria-current={d.id === doc.id ? 'page' : undefined}>
                         {docLabel(d)}
                       </a>
                     </li>
@@ -71,7 +72,7 @@ const editUrl = `${site.repo}/edit/master/website/src/content/docs/${doc.id}.md`
         <ol>
           {
             crumbs.map((c, i) => (
-              <li>{i < crumbs.length - 1 ? <a href={c.path}>{c.name}</a> : <span aria-current="page">{c.name}</span>}</li>
+              <li>{i < crumbs.length - 1 ? <a href={u(c.path)}>{c.name}</a> : <span aria-current="page">{c.name}</span>}</li>
             ))
           }
         </ol>
@@ -87,7 +88,7 @@ const editUrl = `${site.repo}/edit/master/website/src/content/docs/${doc.id}.md`
       <nav class="pager" aria-label="Previous and next page">
         {
           prev ? (
-            <a class="prev" href={docPath(prev)} rel="prev">
+            <a class="prev" href={u(docPath(prev))} rel="prev">
               <span>Previous</span>
               <strong>
                 <Icon name="chevron-left" size={16} />
@@ -100,7 +101,7 @@ const editUrl = `${site.repo}/edit/master/website/src/content/docs/${doc.id}.md`
         }
         {
           next && (
-            <a class="next" href={docPath(next)} rel="next">
+            <a class="next" href={u(docPath(next))} rel="next">
               <span>Next</span>
               <strong>
                 {docLabel(next)}
