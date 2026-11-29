@@ -184,6 +184,8 @@ export component OverlayWindow inherits Window {
     in property <string> dim-path;
     in property <string> lasso-outline;
     in property <bool> hud-visible;
+    // Height of the menu bar or notch strip at the top of this display (set on macOS).
+    in property <length> top-inset: 16px;
 
     // Pointer and loupe.
     in property <bool> pointer-inside;
@@ -486,15 +488,13 @@ export component OverlayWindow inherits Window {
         coords: coords;
     }
 
-    // Mode bar at the top while nothing is selected (fades away when the cursor is near).
+    // Mode bar at the top while nothing is selected, below the menu bar and notch.
+    // Stays put under the cursor so its buttons can be clicked; hidden while dragging.
     if !has-selection && !selecting && mode != 2: mode-bar := HudPanel {
-        property <bool> near: pointer-inside && cursor-y < self.y + self.height + 40px && cursor-x > self.x - 40px && cursor-x < self.x + self.width + 40px;
         x: (root.width - self.width) / 2;
-        y: 28px;
+        y: root.top-inset + 12px;
         width: mode-row.preferred-width;
         height: 44px;
-        opacity: near ? 0 : 1;
-        animate opacity { duration: 150ms; }
         mode-row := HorizontalLayout {
             padding-left: 7px;
             padding-right: 14px;

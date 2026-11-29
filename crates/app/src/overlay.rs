@@ -281,6 +281,8 @@ impl Session {
             ui.set_text_size(TEXT_SIZE);
             ui.set_hint(hint(mode, windows_available, false).into());
             ui.set_loupe_visible(mode == Mode::Color);
+            #[cfg(target_os = "macos")]
+            ui.set_top_inset(menu_bar_height(info));
             if mode == Mode::Record {
                 let settings = app.settings.borrow();
                 let system_audio = crate::settings_window::system_audio_support().is_ok();
@@ -323,7 +325,7 @@ impl Session {
                     info.height as f32,
                 ));
                 s.ui.show()?;
-                cover_display(win, info, s.capture.image.dimensions());
+                cover_display(&s.ui, info, s.capture.image.dimensions());
             }
             session.sync(idx);
         }
@@ -1326,34 +1328,122 @@ pub fn slint_color(c: Color) -> slint::Color {
 }
 
 /// Makes the window cover exactly `info`'s display, above everything (incl. the menu bar).
-fn cover_display(win: &slint::Window, info: &snaptern_capture::DisplayInfo, physical: (u32, u32)) {
-    use slint::winit_030::{WinitWindowAccessor, winit};
-    let done = win.with_winit_window(|w| {
-        let target = w.available_monitors().find(|m| {
-            if m.name().is_some_and(|n| !n.is_empty() && n == info.name) {
-                return true;
-            }
-            let pos = m.position().to_logical::<f64>(m.scale_factor());
-            let same_pos =
-                (pos.x - info.x as f64).abs() < 2.0 && (pos.y - info.y as f64).abs() < 2.0;
-            let same_size = (m.size().width, m.size().height) == physical;
-            same_pos && (same_size || info.name.is_empty())
-        });
-        #[cfg(target_os = "macos")]
-        {
-            use winit::platform::macos::WindowExtMacOS;
-            if let Some(m) = &target {
-                w.set_outer_position(m.position());
-            }
-            w.set_simple_fullscreen(true);
-        }
-        #[cfg(not(target_os = "macos"))]
-        w.set_fullscreen(Some(winit::window::Fullscreen::Borderless(target)));
-        w.focus_window();
-    });
-    if done.is_none() {
-        win.set_fullscreen(true);
+///
+/// Slint creates the winit window on the next event-loop turn after the first `show()`, so
+/// a fresh overlay usually has none yet and we wait for it. Never fall back to Slint's
+/// fullscreen on macOS: that is native fullscreen, which opens a new Space with an animation.
+fn cover_display(ui: &OverlayWindow, info: &snaptern_capture::DisplayInfo, physical: (u32, u32)) {
+    use slint::winit_030::WinitWindowAccessor;
+    if ui
+        .window()
+        .with_winit_window(|w| cover_winit_window(w, info, physical))
+        .is_some()
+    {
+        return;
     }
+    let weak = ui.as_weak();
+    let info = info.clone();
+    let spawned = slint::spawn_local(async move {
+        let Some(ui) = weak.upgrade() else { return };
+        match ui.window().winit_window().await {
+            Ok(w) => cover_winit_window(&w, &info, physical),
+            Err(e) => {
+                log::warn!("overlay has no winit window ({e})");
+                #[cfg(not(target_os = "macos"))]
+                ui.window().set_fullscreen(true);
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        log::warn!("could not wait for the overlay window ({e})");
+    }
+}
+
+fn cover_winit_window(
+    w: &slint::winit_030::winit::window::Window,
+    info: &snaptern_capture::DisplayInfo,
+    physical: (u32, u32),
+) {
+    let target = w.available_monitors().find(|m| {
+        if m.name().is_some_and(|n| !n.is_empty() && n == info.name) {
+            return true;
+        }
+        let pos = m.position().to_logical::<f64>(m.scale_factor());
+        let same_pos = (pos.x - info.x as f64).abs() < 2.0 && (pos.y - info.y as f64).abs() < 2.0;
+        let same_size = (m.size().width, m.size().height) == physical;
+        same_pos && (same_size || info.name.is_empty())
+    });
+    // Not simple fullscreen: its hidden menu bar and Dock are app-wide and stayed hidden in
+    // the editor after the overlay closed. A window level above both leaves them alone.
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(m) = &target {
+            w.set_outer_position(m.position());
+            let _ = w.request_inner_size(m.size());
+        }
+        raise_above_menu_bar(w);
+    }
+    #[cfg(not(target_os = "macos"))]
+    w.set_fullscreen(Some(
+        slint::winit_030::winit::window::Fullscreen::Borderless(target),
+    ));
+    w.focus_window();
+}
+
+/// Puts the window above the menu bar and Dock, on whichever Space is active (including a
+/// fullscreen app's), so showing it never switches Spaces.
+#[cfg(target_os = "macos")]
+fn raise_above_menu_bar(w: &slint::winit_030::winit::window::Window) {
+    use objc2_app_kit::{NSScreenSaverWindowLevel, NSView, NSWindowCollectionBehavior};
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = w.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: winit hands out the live NSView of this window; we're on the main thread.
+    let view: &NSView = unsafe { h.ns_view.cast().as_ref() };
+    let Some(window) = view.window() else { return };
+    window.setLevel(NSScreenSaverWindowLevel);
+    window.setCollectionBehavior(
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary,
+    );
+}
+
+/// Logical height of the strip the menu bar or the camera notch takes at the top of `info`'s
+/// display, whichever is taller, so overlay controls can sit below it.
+#[cfg(target_os = "macos")]
+fn menu_bar_height(info: &snaptern_capture::DisplayInfo) -> f32 {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+    const FALLBACK: f32 = 38.0;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return FALLBACK;
+    };
+    let screens = NSScreen::screens(mtm);
+    // Cocoa measures y upwards from the bottom of the primary (first) screen.
+    let Some(primary_h) = screens.iter().next().map(|s| s.frame().size.height) else {
+        return FALLBACK;
+    };
+    let cocoa_y = primary_h - (info.y as f64 + info.height as f64);
+    let close = |a: f64, b: f64| (a - b).abs() < 1.0;
+    screens
+        .iter()
+        .find(|s| {
+            let f = s.frame();
+            close(f.origin.x, info.x as f64)
+                && close(f.origin.y, cocoa_y)
+                && close(f.size.width, info.width as f64)
+                && close(f.size.height, info.height as f64)
+        })
+        .map(|s| {
+            let (f, v) = (s.frame(), s.visibleFrame());
+            let menu_bar = (f.origin.y + f.size.height) - (v.origin.y + v.size.height);
+            menu_bar.max(s.safeAreaInsets().top) as f32
+        })
+        .unwrap_or(FALLBACK)
 }
 
 /// Moves the OS cursor (arrow-key nudging). Not possible on Wayland; there only the
