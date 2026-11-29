@@ -5965,7 +5965,7 @@ dependencies = [
 
 [[package]]
 name = "snaptern"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -6016,7 +6016,7 @@ dependencies = [
 
 [[package]]
 name = "snaptern-agents"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6026,7 +6026,7 @@ dependencies = [
 
 [[package]]
 name = "snaptern-capture"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ashpd",
  "image",
@@ -6051,7 +6051,7 @@ dependencies = [
 
 [[package]]
 name = "snaptern-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -6066,7 +6066,7 @@ dependencies = [
 
 [[package]]
 name = "snaptern-media"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "image",
  "jpegxl-rs",
@@ -6079,7 +6079,7 @@ dependencies = [
 
 [[package]]
 name = "snaptern-ml"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "image",
  "imageproc",
@@ -6096,7 +6096,7 @@ dependencies = [
 
 [[package]]
 name = "snaptern-render"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "image",
  "parley 0.13.0",
@@ -6106,7 +6106,7 @@ dependencies = [
 
 [[package]]
 name = "snaptern-share"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aes",
  "if-addrs",
@@ -6123,7 +6123,7 @@ dependencies = [
 
 [[package]]
 name = "snaptern-tools"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
