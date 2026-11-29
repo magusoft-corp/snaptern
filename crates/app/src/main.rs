@@ -77,6 +77,13 @@ fn main() -> anyhow::Result<()> {
             );
         }
     }
+    // In-app updates: the terminal updater, and the helper that finishes a Windows update
+    // after the old process has quit (see update/install.rs).
+    match args.first().map(String::as_str) {
+        Some("update") => return update::cli::run(&args[1..]),
+        Some("--finish-update") => return update::install::finish_update(&args[1..]),
+        _ => {}
+    }
     let command = cli::parse(args.iter().cloned())?;
     if let cli::Command::Screenshots(dir) = &command {
         return shots::render_all(dir);

@@ -141,6 +141,8 @@ Commands:
   paste      Edit the image on the clipboard
   open FILE… Open images, projects or videos (several images: use ← → to browse)
   settings   Open settings
+  update     Download and install the newest version (--check: only check,
+             --open: open Snaptern afterwards)
 
 Options:
   --delay N      Wait N seconds (0–10) before capturing or recording

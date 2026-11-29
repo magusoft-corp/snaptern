@@ -95,6 +95,7 @@ impl App {
             crate::wl_clipboard::start_early(move || app.dispatch(command));
             slint::run_event_loop_until_quit()?;
             crate::image_save::wait_pending();
+            crate::update::on_exit();
             return Ok(());
         }
         if cfg!(target_os = "macos") && command == Command::Home {
@@ -111,6 +112,7 @@ impl App {
         }
         slint::run_event_loop_until_quit()?;
         crate::image_save::wait_pending();
+        crate::update::on_exit();
         Ok(())
     }
 
@@ -225,7 +227,11 @@ pub fn request_quit() {
 /// `sh -c` script that waits for this process to exit and then opens the app again: the
 /// `.app` bundle on macOS, the executable on Linux (`None` on Windows: just quit).
 fn relaunch_command() -> Option<std::process::Command> {
-    let exe = std::env::current_exe().ok()?;
+    // Inside an AppImage the executable lives in a mount that ends with this process.
+    let exe = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| std::env::current_exe().ok())?;
     let bundle = exe
         .ancestors()
         .find(|p| p.extension().is_some_and(|e| e == "app"))

@@ -5974,6 +5974,7 @@ dependencies = [
  "auto-launch",
  "chrono",
  "cpal",
+ "flate2",
  "futures-util",
  "global-hotkey",
  "image",
@@ -5987,6 +5988,7 @@ dependencies = [
  "open",
  "raw-window-handle",
  "rfd",
+ "ring",
  "semver",
  "serde",
  "serde_json",
@@ -5999,6 +6001,7 @@ dependencies = [
  "snaptern-ml",
  "snaptern-render",
  "snaptern-share",
+ "tar",
  "tempfile",
  "tray-icon",
  "ureq",
@@ -6008,6 +6011,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "x11rb",
  "zbus 5.19.0",
+ "zip",
 ]
 
 [[package]]

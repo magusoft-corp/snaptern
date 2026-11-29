@@ -201,6 +201,10 @@ pub struct UpdateCheck {
     pub skipped_version: Option<String>,
     /// A notification was already shown for this release.
     pub notified_version: Option<String>,
+    /// Download a new release in the background so it is ready to install.
+    pub auto_download: bool,
+    /// The first lines of the newest release's notes (plain text).
+    pub latest_notes: Option<String>,
 }
 
 impl Default for UpdateCheck {
@@ -212,6 +216,8 @@ impl Default for UpdateCheck {
             latest_url: None,
             skipped_version: None,
             notified_version: None,
+            auto_download: true,
+            latest_notes: None,
         }
     }
 }
@@ -568,6 +574,10 @@ mod tests {
         std::fs::write(&path, r#"{"updates": {"skipped_version": "1.2.0"}}"#).unwrap();
         let updates = Settings::load_from(&path).updates;
         assert!(updates.enabled);
+        assert!(
+            updates.auto_download,
+            "settings from 0.5 download updates by default"
+        );
         assert_eq!(updates.skipped_version.as_deref(), Some("1.2.0"));
         assert_eq!(
             Settings::load_from(&dir.path().join("missing.json")),

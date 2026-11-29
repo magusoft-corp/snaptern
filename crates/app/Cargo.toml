@@ -37,6 +37,12 @@ auto-launch = "0.6"
 # Update check: small blocking HTTPS client with rustls (no OpenSSL).
 ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 semver = "1"
+# In-app updates: SHA-256 from ring (already linked by rustls), tar.gz/zip unpacking with
+# flate2 and zip (already linked by the image and project-file code) and the small tar crate.
+ring = "0.17"
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 serde.workspace = true
 serde_json.workspace = true
 cpal = "0.18"
@@ -54,6 +60,7 @@ wayland-sys = { version = "0.31", features = ["client"] }
 x11rb = { version = "0.13", features = ["xfixes"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 # The macOS FFmpeg build has no libjxl: JPEG XL goes through a linked libjxl there.
 snaptern-media = { workspace = true, features = ["libjxl"] }
 objc2 = "0.6"
@@ -61,7 +68,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSPasteboard", "NSResponder", "NSScreen", "NSWorkspace"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_DataExchange", "Win32_System_Registry", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_System_DataExchange", "Win32_System_Registry", "Win32_System_Console", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Threading"] }
 
 [build-dependencies]
 slint-build = "~1.19"

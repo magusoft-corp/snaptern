@@ -248,8 +248,7 @@ pub fn refresh_agents() {
 }
 
 fn set_update(window: &HomeWindow) {
-    let version = crate::update::available().map(|r| r.version);
-    window.set_update_version(version.unwrap_or_default().into());
+    window.set_update(crate::update::view(true));
 }
 
 /// Reloads the recent list if the launcher is open (call after `App::add_recent`).
@@ -316,8 +315,7 @@ fn new_window(app: &Rc<App>) -> Rc<Home> {
 fn create(app: &Rc<App>) -> Rc<Home> {
     let home = new_window(app);
     let window = &home.window;
-    window.on_update_download(crate::update::download);
-    window.on_update_skip(crate::update::skip);
+    window.on_update_action(|id| crate::update::action(&id));
     window.on_agents_setup({
         let app = app.clone();
         move || crate::agents::accept_suggestion(&app)
@@ -965,12 +963,14 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
         .collect();
     home.recents.set_vec(rows);
     home.window.set_has_last(true);
-    home.window.set_update_version("".into());
+    home.window.set_update(Default::default());
     home.window.set_has_last_area(true);
     shot("home", home.window.window(), 720, 520);
-    home.window.set_update_version("0.4.0".into());
-    shot("home-update", home.window.window(), 720, 520);
-    home.window.set_update_version("".into());
+    for (name, state) in crate::update::demo_states(true) {
+        home.window.set_update(state);
+        shot(&format!("home-{name}"), home.window.window(), 720, 520);
+    }
+    home.window.set_update(Default::default());
     home.window
         .set_agents_suggestion("Use Snaptern from Claude Code and Codex".into());
     shot("home-agents", home.window.window(), 720, 520);
