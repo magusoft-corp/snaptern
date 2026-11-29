@@ -322,9 +322,12 @@ fn server_command_for_each_install_kind() {
         .join(format!("snaptern-mcp{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&mcp, b"").unwrap();
     let found = ServerCommand::for_install(&exe, None, None).unwrap();
+    // Windows canonical paths are verbatim (`\\?\C:\…`); agents get the plain form.
+    let canonical = std::fs::canonicalize(&mcp).unwrap();
+    let canonical = canonical.to_string_lossy();
     assert_eq!(
-        Path::new(&found.command),
-        std::fs::canonicalize(&mcp).unwrap()
+        found.command,
+        canonical.strip_prefix(r"\\?\").unwrap_or(&canonical)
     );
     assert!(found.args.is_empty());
 
