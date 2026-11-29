@@ -1,5 +1,20 @@
 [
   {
+    "version": "0.7.1",
+    "tag": "v0.7.1",
+    "date": "2026-11-29T21:32:25+01:00",
+    "changes": [
+      {
+        "kind": "Faster",
+        "text": "Turning off receiving from nearby devices is instant"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Phones forget this computer right away when Snaptern quits"
+      }
+    ]
+  },
+  {
     "version": "0.7.0",
     "tag": "v0.7.0",
     "date": "2026-11-29T19:53:53+01:00",
