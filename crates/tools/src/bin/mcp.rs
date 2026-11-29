@@ -15,7 +15,7 @@ fn main() {
                 println!(
                     "snaptern-mcp {}\nSnaptern Model Context Protocol server (stdio).\n\n\
                      Usage: snaptern-mcp\n\n\
-                     Register it with an MCP client, e.g.: claude mcp add snaptern -- snaptern-mcp\n\
+                     Register it with your AI agents: snaptern-cli agents register --all\n\
                      Outputs go to $SNAPTERN_OUTPUT_DIR (default: <Pictures>/Snaptern Agent).",
                     env!("CARGO_PKG_VERSION")
                 );

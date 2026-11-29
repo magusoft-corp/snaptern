@@ -105,6 +105,7 @@ pub fn open(app: &Rc<App>) {
     refresh_shortcut_status();
     crate::hotkeys::bind_now();
     crate::shortcut_conflicts::check(app);
+    crate::agents::refresh_settings(&ui.window);
 }
 
 /// Shows the result of an update check under the version in Settings › General (if open).
@@ -441,6 +442,7 @@ fn populate(app: &Rc<App>, ui: &SettingsUi, live: bool) {
 
 fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
     let w = &ui.window;
+    crate::agents::connect_settings(app, w);
 
     w.on_set_bool({
         let app = app.clone();
@@ -1538,6 +1540,7 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     w.set_check_updates(true);
     w.set_update_status("Snaptern is up to date".into());
     w.set_update_available(false);
+    crate::agents::demo_settings(w);
 
     let names = [
         "settings-general",
@@ -1545,12 +1548,16 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
         "settings-shortcuts",
         "settings-recording",
         "settings-text",
+        "settings-agents",
         "settings-about",
     ];
     for (section, name) in names.iter().enumerate() {
         w.set_section(section as i32);
         shot(name, w.window(), 760, 560);
     }
+    // AI Agents with the manual setup below the list.
+    w.set_section(5);
+    shot("settings-agents-full", w.window(), 760, 900);
 
     // AVIF as the default format: its hint and quality slider.
     w.set_section(0);
@@ -1594,7 +1601,7 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     set_conflicts(&ui, vec![None; SHORTCUT_TITLES.len()]);
     w.set_gnome(false);
     w.set_wayland(false);
-    w.set_section(5);
+    w.set_section(6);
     w.set_licenses_open(true);
     shot("settings-licenses", w.window(), 760, 560);
     w.set_licenses_open(false);

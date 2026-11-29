@@ -239,6 +239,14 @@ pub fn refresh_update() {
     }
 }
 
+/// Shows or hides the AI agents suggestion on the launcher (if open).
+pub fn refresh_agents() {
+    if let Some(home) = HOME.with(|h| h.borrow().clone()) {
+        home.window
+            .set_agents_suggestion(crate::agents::suggestion().into());
+    }
+}
+
 fn set_update(window: &HomeWindow) {
     let version = crate::update::available().map(|r| r.version);
     window.set_update_version(version.unwrap_or_default().into());
@@ -295,6 +303,7 @@ fn new_window(app: &Rc<App>) -> Rc<Home> {
     };
     window.set_delay_index(delay_index);
     set_update(&window);
+    window.set_agents_suggestion(crate::agents::suggestion().into());
     Rc::new(Home {
         window,
         recents,
@@ -309,6 +318,14 @@ fn create(app: &Rc<App>) -> Rc<Home> {
     let window = &home.window;
     window.on_update_download(crate::update::download);
     window.on_update_skip(crate::update::skip);
+    window.on_agents_setup({
+        let app = app.clone();
+        move || crate::agents::accept_suggestion(&app)
+    });
+    window.on_agents_dismiss({
+        let app = app.clone();
+        move || crate::agents::dismiss_suggestion(&app)
+    });
 
     window.on_capture({
         let app = app.clone();
@@ -950,6 +967,10 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     home.window.set_update_version("0.4.0".into());
     shot("home-update", home.window.window(), 720, 520);
     home.window.set_update_version("".into());
+    home.window
+        .set_agents_suggestion("Use Snaptern from Claude Code and Codex".into());
+    shot("home-agents", home.window.window(), 720, 520);
+    home.window.set_agents_suggestion("".into());
     let clip = crate::shots::demo_image(1440, 900);
     home.window
         .set_clip_image(crate::imaging::to_slint(&clip_thumbnail(&clip)));

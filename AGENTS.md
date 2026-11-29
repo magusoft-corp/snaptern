@@ -13,6 +13,7 @@ The product spec (features and stack) is in `prompt.txt`.
 | `snaptern-ml` | `crates/ml` | OCR (PaddleOCR PP-OCRv5 via ONNX Runtime), QR decoding, sensitive-text detection, background removal | core |
 | `snaptern-media` | `crates/media` | FFmpeg subprocess: probe, frames, thumbnails, trim/cut, markup burn-in, MP4/WebM/GIF export | core |
 | `snaptern-capture` | `crates/capture` | Displays, windows, screenshots, scrolling-capture stitching, screen recording | core, media |
+| `snaptern-agents` | `crates/agents` | Registers the MCP server in AI agents' config files (JSONC/TOML editing that keeps other content) | nothing in-workspace |
 | `snaptern` (app) | `crates/app` | Slint UI, windows, capture flows, hotkeys, tray, clipboard | all |
 
 `render`, `ml` and `media` never depend on each other or on Slint.

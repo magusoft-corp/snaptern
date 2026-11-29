@@ -280,6 +280,18 @@ pub struct Settings {
     pub capture_backdrop: Option<crate::Backdrop>,
     /// Look new recordings open with ("Use for New Recordings"); `None` = plain.
     pub video_style: Option<VideoStylePreset>,
+    /// AI agents Snaptern was registered with from the app, and agents already suggested.
+    pub agents: AgentPrefs,
+}
+
+/// Settings › AI Agents bookkeeping (agent ids as in `snaptern-agents`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentPrefs {
+    /// Registered from Snaptern: their path is kept current when the app moves.
+    pub registered: Vec<String>,
+    /// Offered once (welcome or Home banner); never suggested again.
+    pub suggested: Vec<String>,
 }
 
 /// The reusable look of a recording: backdrop, cursor and motion settings.
@@ -333,6 +345,7 @@ impl Default for Settings {
             background_hint_shown: false,
             capture_backdrop: None,
             video_style: None,
+            agents: AgentPrefs::default(),
         }
     }
 }

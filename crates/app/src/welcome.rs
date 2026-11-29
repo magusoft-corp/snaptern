@@ -127,6 +127,11 @@ pub fn open(app: &Rc<App>) {
         w.set_shortcuts_detail(shortcuts_detail().into());
         w.set_login_detail(login_detail().into());
         w.set_can_open_settings(cfg!(target_os = "macos"));
+        let agents = Rc::new(crate::agents::welcome_offer());
+        if !agents.is_empty() {
+            w.set_agents_offer(true);
+            w.set_agents_detail(crate::agents::welcome_detail(&agents).into());
+        }
 
         let weak = w.as_weak();
         w.on_request_screen(move || {
@@ -136,9 +141,11 @@ pub fn open(app: &Rc<App>) {
         w.on_open_settings(crate::permission::open_settings);
         let app4 = app.clone();
         let weak = w.as_weak();
+        let offered = agents.clone();
         w.on_relaunch(move || {
             if let Some(w) = weak.upgrade() {
                 finish(&app4, w.get_launch_at_login());
+                finish_agents(&app4, &offered, w.get_agents_enabled());
             }
             app4.relaunch();
         });
@@ -147,6 +154,7 @@ pub fn open(app: &Rc<App>) {
         w.on_done(move || {
             if let Some(w) = weak.upgrade() {
                 finish(&app2, w.get_launch_at_login());
+                finish_agents(&app2, &agents, w.get_agents_enabled());
                 let _ = w.hide();
             }
         });
@@ -208,6 +216,14 @@ fn request_screen(w: &WelcomeWindow) {
     });
 }
 
+/// Sets Snaptern up in the offered agents when the step was left on ("Get Started" is the
+/// click; closing the window registers nothing).
+fn finish_agents(app: &Rc<App>, offered: &[&'static snaptern_agents::Client], enabled: bool) {
+    if !offered.is_empty() {
+        crate::agents::welcome_finish(app, offered.to_vec(), enabled);
+    }
+}
+
 fn finish(app: &Rc<App>, launch_at_login: bool) {
     if app.settings.borrow().onboarded {
         return;
@@ -252,5 +268,12 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
         ));
         w.set_shortcuts(ModelRc::new(VecModel::from(shortcut_rows(app, &conflicts))));
         shot("welcome-shortcut-conflict", w.window(), 540, 600);
+        w.set_shortcuts(ModelRc::new(VecModel::from(shortcut_rows(app, &[]))));
+        set_state(&w, ALLOWED);
+        w.set_needs_restart(false);
+        let agents = crate::agents::demo_welcome();
+        w.set_agents_offer(true);
+        w.set_agents_detail(crate::agents::welcome_detail(&agents).into());
+        shot("welcome-agents", w.window(), 540, 680);
     }
 }

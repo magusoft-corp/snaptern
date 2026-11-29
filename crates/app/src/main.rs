@@ -3,6 +3,7 @@
 
 slint::include_modules!();
 
+mod agents;
 mod app;
 mod cli;
 mod imaging;

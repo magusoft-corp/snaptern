@@ -2,4 +2,10 @@
 set -eu
 
 appdir=$(dirname "$(readlink -f "$0")")
+# `Snaptern.AppImage mcp` starts the MCP server and `… cli` the command line: programs
+# inside the image exist only while it runs, so agents start the image itself.
+case "${1-}" in
+    mcp) shift; exec "$appdir/usr/bin/snaptern-mcp" "$@" ;;
+    cli) shift; exec "$appdir/usr/bin/snaptern-cli" "$@" ;;
+esac
 exec "$appdir/usr/bin/snaptern" "$@"

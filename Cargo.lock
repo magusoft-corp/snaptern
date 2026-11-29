@@ -5887,6 +5887,7 @@ dependencies = [
  "serde_json",
  "slint",
  "slint-build",
+ "snaptern-agents",
  "snaptern-capture",
  "snaptern-core",
  "snaptern-media",
@@ -5901,6 +5902,16 @@ dependencies = [
  "windows-sys 0.61.2",
  "x11rb",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "snaptern-agents"
+version = "0.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml_edit",
 ]
 
 [[package]]
@@ -5995,6 +6006,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "snaptern-agents",
  "snaptern-capture",
  "snaptern-core",
  "snaptern-media",

@@ -24,6 +24,15 @@ export struct LicenseRow {
     license: string,
 }
 
+// An AI agent in Settings › AI Agents. state: 0 not set up, 1 ready, 2 another copy of
+// Snaptern, 3 Snaptern moved, 4 settings file unreadable.
+export struct AgentRow {
+    id: string,
+    name: string,
+    detail: string,
+    state: int,
+}
+
 // Hairline between rows of a GroupBox.
 component RowSeparator inherits Rectangle {
     height: 1px;
@@ -493,6 +502,21 @@ export component SettingsWindow inherits Window {
     in property <[LicenseRow]> licenses;
     in-out property <bool> licenses-open;
 
+    // AI Agents
+    in property <[AgentRow]> agents;
+    // The list was read (until then "No AI agents found" stays hidden).
+    in property <bool> agents-loaded;
+    // Some agent can be set up or updated ("Set Up All").
+    in property <bool> agents-pending;
+    // Agents can be changed from here (false in the Flatpak sandbox or without snaptern-mcp).
+    in property <bool> agents-available: true;
+    in property <string> agents-note;
+    in property <string> agents-snippet;
+    callback agent-register(id: string);
+    callback agent-unregister(id: string);
+    callback agents-register-all();
+    callback copy-agents-snippet();
+
     callback set-bool(key: string, value: bool);
     callback set-int(key: string, value: int);
     callback set-text(key: string, value: string);
@@ -517,6 +541,7 @@ export component SettingsWindow inherits Window {
         { title: "Shortcuts", icon: @image-url("icons/keyboard.svg"), tint: Theme.orange },
         { title: "Recording", icon: @image-url("icons/video.svg"), tint: Theme.red },
         { title: "Text Recognition & AI", icon: @image-url("icons/scan-text.svg"), tint: Theme.purple },
+        { title: "AI Agents", icon: @image-url("icons/bot.svg"), tint: #30b0c7 },
         { title: "About", icon: @image-url("icons/info.svg"), tint: Theme.green },
     ];
 
@@ -1185,7 +1210,178 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                if root.section == 5: Rectangle {
+                if root.section == 5: Page {
+                    Note {
+                        icon: @image-url("icons/sparkles.svg");
+                        tint: #30b0c7;
+                        text: "AI agents such as Claude Code, Codex and Cursor can use Snaptern to take screenshots, annotate images, read text and edit videos for you. Everything stays on this computer.";
+                    }
+
+                    if root.agents-note != "": Note {
+                        icon: @image-url("icons/triangle-alert.svg");
+                        tint: Theme.orange;
+                        text: root.agents-note;
+                    }
+
+                    GroupBox {
+                        title: "Agents on This Computer";
+                        if root.agents-loaded && root.agents.length == 0: Rectangle {
+                            min-height: 48px;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                Text {
+                                    text: "No AI agents found. To use Snaptern with another agent, add the setup below to its MCP settings.";
+                                    font-size: Theme.font-body;
+                                    color: Theme.text-secondary;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        for agent[i] in root.agents: VerticalLayout {
+                            if i > 0: RowSeparator { }
+
+                            Rectangle {
+                                min-height: 46px;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 28px;
+                                            height: 28px;
+                                            border-radius: 7px;
+                                            background: @linear-gradient(180deg, #4cc4d8 0%, #30b0c7 100%);
+                                            Image {
+                                                source: @image-url("icons/bot.svg");
+                                                width: 16px;
+                                                height: 16px;
+                                                colorize: #ffffff;
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        Text {
+                                            text: agent.name;
+                                            font-size: Theme.font-body;
+                                            color: Theme.text;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 5px;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Rectangle {
+                                                    width: 7px;
+                                                    height: 7px;
+                                                    border-radius: 3.5px;
+                                                    background: agent.state == 1 ? Theme.green : agent.state == 0 ? Theme.gray : Theme.orange;
+                                                }
+                                            }
+
+                                            Text {
+                                                text: agent.detail;
+                                                font-size: Theme.font-small;
+                                                color: Theme.text-secondary;
+                                                overflow: elide;
+                                                horizontal-stretch: 1;
+                                            }
+                                        }
+                                    }
+
+                                    if agent.state != 4: VerticalLayout {
+                                        alignment: center;
+                                        PillButton {
+                                            enabled: root.agents-available;
+                                            text: agent.state == 0 ? "Set Up" : agent.state == 1 ? "Remove" : "Update";
+                                            clicked => {
+                                                if agent.state == 1 {
+                                                    root.agent-unregister(agent.id);
+                                                } else {
+                                                    root.agent-register(agent.id);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Footnote {
+                            text: "Restart an agent after setting it up. When Snaptern moves or updates, agents are kept pointing at it.";
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            PillButton {
+                                primary: true;
+                                enabled: root.agents-available && root.agents-pending;
+                                text: "Set Up All";
+                                clicked => { root.agents-register-all(); }
+                            }
+                        }
+                    }
+
+                    GroupBox {
+                        title: "Other Agents";
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 8px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: "Most agents that support MCP accept this setup in their MCP settings file.";
+                                    font-size: Theme.font-small + 1px;
+                                    color: Theme.text-secondary;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        icon: @image-url("icons/copy.svg");
+                                        text: "Copy";
+                                        clicked => { root.copy-agents-snippet(); }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                border-radius: 6px;
+                                background: Theme.dark ? #0000004d : #0000000a;
+                                border-width: 0.5px;
+                                border-color: Theme.separator;
+                                HorizontalLayout {
+                                    padding: 10px;
+                                    Text {
+                                        text: root.agents-snippet;
+                                        font-family: "monospace";
+                                        font-size: Theme.font-small + 0.5px;
+                                        color: Theme.text;
+                                        wrap: char-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.section == 6: Rectangle {
                     VerticalLayout {
                         alignment: center;
                         spacing: 6px;
