@@ -15,14 +15,108 @@ pub enum ImageFormat {
     Png,
     Jpeg,
     Webp,
+    Avif,
+    Heic,
+    Jxl,
 }
 
 impl ImageFormat {
+    /// Every format Snaptern saves, in the order format pickers list them.
+    pub const ALL: [ImageFormat; 6] = [
+        ImageFormat::Png,
+        ImageFormat::Jpeg,
+        ImageFormat::Webp,
+        ImageFormat::Avif,
+        ImageFormat::Heic,
+        ImageFormat::Jxl,
+    ];
+
     pub fn extension(self) -> &'static str {
         match self {
             ImageFormat::Png => "png",
             ImageFormat::Jpeg => "jpg",
             ImageFormat::Webp => "webp",
+            ImageFormat::Avif => "avif",
+            ImageFormat::Heic => "heic",
+            ImageFormat::Jxl => "jxl",
+        }
+    }
+
+    /// File extensions of the format, the preferred one first.
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            ImageFormat::Png => &["png"],
+            ImageFormat::Jpeg => &["jpg", "jpeg"],
+            ImageFormat::Webp => &["webp"],
+            ImageFormat::Avif => &["avif"],
+            ImageFormat::Heic => &["heic", "heif", "hif"],
+            ImageFormat::Jxl => &["jxl"],
+        }
+    }
+
+    /// The format a file extension names (case-insensitive, with or without the dot).
+    pub fn from_extension(ext: &str) -> Option<ImageFormat> {
+        let ext = ext.trim_start_matches('.');
+        Self::ALL
+            .into_iter()
+            .find(|f| f.extensions().iter().any(|e| e.eq_ignore_ascii_case(ext)))
+    }
+
+    /// The format a path's extension names.
+    pub fn from_path(path: &Path) -> Option<ImageFormat> {
+        Self::from_extension(path.extension()?.to_str()?)
+    }
+
+    /// Name shown in format pickers.
+    pub fn label(self) -> &'static str {
+        match self {
+            ImageFormat::Png => "PNG",
+            ImageFormat::Jpeg => "JPEG",
+            ImageFormat::Webp => "WebP",
+            ImageFormat::Avif => "AVIF",
+            ImageFormat::Heic => "HEIC",
+            ImageFormat::Jxl => "JPEG XL",
+        }
+    }
+
+    /// One line about file size and where the files open, shown under format pickers.
+    pub fn hint(self) -> &'static str {
+        match self {
+            ImageFormat::Png => "Exact pixels. Opens everywhere, but files are the largest.",
+            ImageFormat::Jpeg => "Opens everywhere. Blurs sharp text and drops transparency.",
+            ImageFormat::Webp => {
+                "Exact pixels, much smaller than PNG. Opens in browsers and most apps."
+            }
+            ImageFormat::Avif => {
+                "Smallest files. Opens in current browsers, macOS 13, iOS 16 and Windows 11."
+            }
+            ImageFormat::Heic => "Apple's photo format. Opens on Mac and iPhone. No transparency.",
+            ImageFormat::Jxl => {
+                "Exact pixels at quality 100. Opens in Safari, macOS 14 and iOS 17; few other apps yet."
+            }
+        }
+    }
+
+    /// Whether the format has a quality setting (the others are always lossless).
+    pub fn has_quality(self) -> bool {
+        matches!(
+            self,
+            ImageFormat::Jpeg | ImageFormat::Avif | ImageFormat::Heic | ImageFormat::Jxl
+        )
+    }
+
+    /// Whether transparent pixels survive (JPEG and HEIC are flattened onto white).
+    pub fn keeps_transparency(self) -> bool {
+        !matches!(self, ImageFormat::Jpeg | ImageFormat::Heic)
+    }
+
+    /// Quality a new installation uses (100 is lossless where the format has that mode).
+    /// AVIF and HEIC follow libavif's and libheif's scales, where 50 is their default.
+    pub fn default_quality(self) -> u8 {
+        match self {
+            ImageFormat::Jpeg => 90,
+            ImageFormat::Avif | ImageFormat::Heic => 50,
+            ImageFormat::Png | ImageFormat::Webp | ImageFormat::Jxl => 100,
         }
     }
 }
@@ -142,6 +236,12 @@ pub struct Settings {
     pub filename_template: String,
     pub image_format: ImageFormat,
     pub jpeg_quality: u8,
+    /// Quality (1–100) of AVIF files.
+    pub avif_quality: u8,
+    /// Quality (1–100) of HEIC files.
+    pub heic_quality: u8,
+    /// Quality (1–100) of JPEG XL files; 100 is lossless.
+    pub jxl_quality: u8,
     pub auto_copy: bool,
     pub auto_save: bool,
     pub after_capture: AfterCapture,
@@ -202,6 +302,9 @@ impl Default for Settings {
             filename_template: crate::template::DEFAULT_TEMPLATE.into(),
             image_format: ImageFormat::Png,
             jpeg_quality: 90,
+            avif_quality: ImageFormat::Avif.default_quality(),
+            heic_quality: ImageFormat::Heic.default_quality(),
+            jxl_quality: ImageFormat::Jxl.default_quality(),
             auto_copy: true,
             auto_save: false,
             after_capture: AfterCapture::Notify,
@@ -307,6 +410,30 @@ pub fn data_dir() -> PathBuf {
 }
 
 impl Settings {
+    /// Quality used when saving in `format` (100 for formats without a setting).
+    pub fn quality_for(&self, format: ImageFormat) -> u8 {
+        match format {
+            ImageFormat::Jpeg => self.jpeg_quality,
+            ImageFormat::Avif => self.avif_quality,
+            ImageFormat::Heic => self.heic_quality,
+            ImageFormat::Jxl => self.jxl_quality,
+            ImageFormat::Png | ImageFormat::Webp => 100,
+        }
+        .clamp(1, 100)
+    }
+
+    /// Stores the quality for `format`; formats without a setting ignore it.
+    pub fn set_quality_for(&mut self, format: ImageFormat, quality: u8) {
+        let q = quality.clamp(1, 100);
+        match format {
+            ImageFormat::Jpeg => self.jpeg_quality = q,
+            ImageFormat::Avif => self.avif_quality = q,
+            ImageFormat::Heic => self.heic_quality = q,
+            ImageFormat::Jxl => self.jxl_quality = q,
+            ImageFormat::Png | ImageFormat::Webp => {}
+        }
+    }
+
     pub fn path() -> PathBuf {
         config_dir().join("settings.json")
     }
@@ -380,6 +507,32 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_formats_by_extension_and_quality() {
+        for f in ImageFormat::ALL {
+            assert_eq!(ImageFormat::from_extension(f.extension()), Some(f));
+            assert!(!f.hint().is_empty() && !f.label().is_empty());
+        }
+        assert_eq!(ImageFormat::from_extension("JPEG"), Some(ImageFormat::Jpeg));
+        assert_eq!(
+            ImageFormat::from_extension(".heif"),
+            Some(ImageFormat::Heic)
+        );
+        assert_eq!(
+            ImageFormat::from_path(Path::new("a/b.JXL")),
+            Some(ImageFormat::Jxl)
+        );
+        assert_eq!(ImageFormat::from_extension("bmp"), None);
+        let mut s = Settings::default();
+        assert_eq!(s.quality_for(ImageFormat::Jxl), 100);
+        assert_eq!(s.quality_for(ImageFormat::Png), 100);
+        s.set_quality_for(ImageFormat::Avif, 0);
+        assert_eq!(s.quality_for(ImageFormat::Avif), 1);
+        s.set_quality_for(ImageFormat::Png, 5);
+        assert_eq!(s.quality_for(ImageFormat::Png), 100);
+        assert_eq!(serde_json::to_string(&ImageFormat::Jxl).unwrap(), "\"Jxl\"");
+    }
 
     #[test]
     fn roundtrip_and_partial_files() {

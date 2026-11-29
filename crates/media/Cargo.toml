@@ -14,6 +14,12 @@ image.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true
 tempfile = "3"
+# Builds libjxl from source (CMake + C++17); ~5 MB. Only for targets whose FFmpeg lacks libjxl.
+jpegxl-rs = { version = "0.17", default-features = false, features = ["vendored"], optional = true }
+
+[features]
+# JPEG XL through a statically linked libjxl instead of FFmpeg (enabled by the app on macOS).
+libjxl = ["dep:jpegxl-rs"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
