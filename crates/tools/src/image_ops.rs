@@ -5,6 +5,7 @@ use anyhow::{Context, anyhow, bail};
 use image::{RgbaImage, imageops};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use snaptern_core::settings::ImageFormat;
 use snaptern_core::{Background, Color, Document, Rect};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -87,7 +88,7 @@ pub struct ScreenshotParams {
     /// Applied to the capture before saving.
     #[serde(default)]
     pub spec: Option<ImageSpec>,
-    /// .png, .jpg or .webp; default a PNG in the output folder.
+    /// .png, .jpg, .webp, .avif, .heic or .jxl; default a PNG in the output folder.
     #[serde(default)]
     pub output: Option<PathBuf>,
 }
@@ -1016,18 +1017,46 @@ pub fn contrast(foreground: &str, background: &str) -> anyhow::Result<ContrastRe
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ConvertParams {
+    /// PNG, JPEG, WebP, AVIF, HEIC/HEIF, JPEG XL, BMP, GIF, TIFF or .snaptern.
     pub input: PathBuf,
-    /// .png, .jpg, .webp or .snaptern (editable project); the extension picks the format.
+    /// .png, .jpg, .webp, .avif, .heic, .jxl or .snaptern; the extension picks the format.
     pub output: PathBuf,
+    /// jpg 1-100 (default 90), avif/heic (50), jxl (100 = lossless); png/webp are lossless.
     #[serde(default)]
     pub quality: Option<u8>,
     /// Longest side in px.
     #[serde(default)]
     pub max_size: Option<u32>,
+    /// png, jpg, webp, avif, heic or jxl; adds the extension to an output without one.
+    #[serde(default)]
+    pub format: Option<String>,
+}
+
+/// `output` with the extension `format` names (added when missing; a different one is an
+/// error).
+fn with_format(output: &Path, format: Option<&str>) -> anyhow::Result<PathBuf> {
+    let Some(name) = format else {
+        return Ok(output.to_path_buf());
+    };
+    let format = ImageFormat::from_extension(name)
+        .ok_or_else(|| anyhow!("unknown format {name:?} (png, jpg, webp, avif, heic or jxl)"))?;
+    match output.extension().and_then(|e| e.to_str()) {
+        None => Ok(output.with_extension(format.extension())),
+        Some(ext) if ImageFormat::from_extension(ext) == Some(format) => Ok(output.to_path_buf()),
+        Some(ext) => bail!(
+            "the output extension .{ext} doesn't match the format {}",
+            format.label()
+        ),
+    }
 }
 
 /// Converts images and renders `.snaptern` projects to images (and back).
 pub fn convert(params: &ConvertParams) -> anyhow::Result<ImageResult> {
+    let output = with_format(&params.output, params.format.as_deref())?;
+    let params = &ConvertParams {
+        output,
+        ..params.clone()
+    };
     let to_project = has_extension(&params.output, "snaptern");
     let resize = |img: RgbaImage| match params.max_size.filter(|m| *m > 0) {
         Some(max) if img.width().max(img.height()) > max => {
@@ -1081,61 +1110,27 @@ pub fn load_image(path: &Path) -> anyhow::Result<RgbaImage> {
             .with_context(|| format!("cannot open project {}", path.display()))?;
         return Ok(snaptern_render::export(&doc));
     }
-    Ok(image::open(path)
-        .with_context(|| format!("cannot open image {}", path.display()))?
-        .into_rgba8())
+    snaptern_media::image_codec::open_image(path)
+        .with_context(|| format!("cannot open image {}", path.display()))
 }
 
-/// Saves by extension: .png (default when there is none), .jpg/.jpeg (`quality`,
-/// default 90; transparency flattened onto white) or .webp (lossless).
+/// Saves by extension: .png (default when there is none; lossless), .jpg/.jpeg (quality
+/// default 90; transparency flattened onto white), .webp (lossless), .avif (default 50),
+/// .heic (default 50; flattened onto white) or .jxl (default 100 = lossless).
 pub fn save_image(image: &RgbaImage, path: &Path, quality: Option<u8>) -> anyhow::Result<()> {
-    use image::ImageEncoder;
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_else(|| "png".into());
+    let Some(format) = ImageFormat::from_extension(&ext) else {
+        bail!("unsupported output format .{ext} (png, jpg, webp, avif, heic or jxl)");
+    };
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
-    let file =
-        std::fs::File::create(path).with_context(|| format!("cannot create {}", path.display()))?;
-    let mut out = std::io::BufWriter::new(file);
-    let (w, h) = image.dimensions();
-    match ext.as_str() {
-        "png" => image::codecs::png::PngEncoder::new(&mut out).write_image(
-            image.as_raw(),
-            w,
-            h,
-            image::ExtendedColorType::Rgba8,
-        )?,
-        "jpg" | "jpeg" => {
-            let mut rgb = image::RgbImage::new(w, h);
-            for (dst, src) in rgb.pixels_mut().zip(image.pixels()) {
-                let a = u16::from(src[3]);
-                for i in 0..3 {
-                    dst[i] = ((u16::from(src[i]) * a + 255 * (255 - a) + 127) / 255) as u8;
-                }
-            }
-            image::codecs::jpeg::JpegEncoder::new_with_quality(
-                &mut out,
-                quality.unwrap_or(90).clamp(1, 100),
-            )
-            .write_image(rgb.as_raw(), w, h, image::ExtendedColorType::Rgb8)?
-        }
-        "webp" => image::codecs::webp::WebPEncoder::new_lossless(&mut out).write_image(
-            image.as_raw(),
-            w,
-            h,
-            image::ExtendedColorType::Rgba8,
-        )?,
-        other => {
-            drop(out);
-            let _ = std::fs::remove_file(path);
-            bail!("unsupported output format .{other} (png, jpg or webp)");
-        }
-    }
-    std::io::Write::flush(&mut out)?;
-    Ok(())
+    let quality = quality.unwrap_or(format.default_quality()).clamp(1, 100);
+    snaptern_media::image_codec::write_image(image, format, quality, path)
+        .with_context(|| format!("cannot write {}", path.display()))
 }
 
 /// Saves `image` to `output` (or a new file named after `stem`) and describes it.

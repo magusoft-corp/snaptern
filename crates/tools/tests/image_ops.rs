@@ -453,6 +453,7 @@ fn convert_round_trip() {
         output: project.clone(),
         quality: None,
         max_size: None,
+        format: None,
     })
     .unwrap();
     assert_eq!((r.width, r.height), (320, 200));
@@ -476,6 +477,7 @@ fn convert_round_trip() {
         output: back.clone(),
         quality: None,
         max_size: None,
+        format: None,
     })
     .unwrap();
     let back = image::open(&back).unwrap().into_rgba8();
@@ -489,6 +491,7 @@ fn convert_round_trip() {
             output: out.clone(),
             quality: Some(80),
             max_size: max,
+            format: None,
         })
         .unwrap();
         let img = image::open(&out).unwrap();
@@ -503,6 +506,7 @@ fn convert_round_trip() {
             output: dir.path().join("x.bmp"),
             quality: None,
             max_size: None,
+            format: None,
         })
         .is_err()
     );

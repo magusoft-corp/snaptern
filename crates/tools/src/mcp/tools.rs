@@ -216,7 +216,7 @@ pub static TOOLS: &[Tool] = &[
         name: "take_screenshot",
         title: "Take screenshot",
         description: "Captures the screen, all displays, one window or a region and saves it \
-            as PNG/JPG/WebP. An optional `spec` (same format as annotate_image) is applied \
+            as PNG/JPG/WebP/AVIF/HEIC/JPEG XL. An optional `spec` (same format as annotate_image) is applied \
             before saving. Needs a graphical session.",
         read_only: false,
         open_world: false,
@@ -361,7 +361,8 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "convert_image",
         title: "Convert image",
-        description: "Converts between PNG, JPG and WebP (optional quality and max size), \
+        description: "Converts between PNG, JPG, WebP, AVIF, HEIC and JPEG XL (also reads \
+            BMP, GIF, TIFF; optional quality, max size and format), \
             renders a .snaptern project to an image, or saves an image as an editable \
             .snaptern project; the output extension picks the format.",
         read_only: false,

@@ -523,15 +523,11 @@ fn release_later() {
 
 pub(crate) fn pick_file(app: &Rc<App>) {
     let app = app.clone();
+    let mut extensions = snaptern_media::image_codec::OPEN_EXTENSIONS.to_vec();
+    extensions.extend(["snaptern", "mp4", "mov", "webm", "mkv", "m4v"]);
     let dialog = rfd::AsyncFileDialog::new()
         .set_title("Open")
-        .add_filter(
-            "Images, projects and videos",
-            &[
-                "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "snaptern", "mp4",
-                "mov", "webm", "mkv", "m4v",
-            ],
-        )
+        .add_filter("Images, projects and videos", &extensions)
         .add_filter("All files", &["*"])
         .set_directory(app.settings.borrow().save_dir.clone());
     let _ = slint::spawn_local(async move {

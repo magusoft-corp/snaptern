@@ -1816,6 +1816,17 @@ impl Editor {
         self.saved = (self.doc.state.clone(), self.doc.base.clone());
     }
 
+    /// The document as it is now, for [`Self::mark_saved_as`] once a background save of
+    /// it finishes (edits made meanwhile stay unsaved).
+    pub fn save_snapshot(&self) -> (DocState, Arc<RgbaImage>) {
+        (self.doc.state.clone(), self.doc.base.clone())
+    }
+
+    pub fn mark_saved_as(&mut self, path: PathBuf, snapshot: (DocState, Arc<RgbaImage>)) {
+        self.path = Some(path);
+        self.saved = snapshot;
+    }
+
     /// Whether the document differs from how it was opened or last saved. Text being
     /// typed counts; an edit that was undone does not.
     pub fn is_modified(&self) -> bool {

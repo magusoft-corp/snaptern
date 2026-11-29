@@ -765,3 +765,54 @@ fn edit_video_with_timed_overlays() {
     let r: Value = serde_json::from_str(&stdout(&out)).unwrap();
     assert!((r["duration"].as_f64().unwrap() - 5.0).abs() < 0.3, "{r}");
 }
+
+/// `snaptern-cli convert` to and from every save format; AVIF/HEIC/JPEG XL are skipped when
+/// the ffmpeg in use has no encoder for them.
+#[test]
+fn cli_converts_every_image_format() {
+    use snaptern_core::settings::ImageFormat;
+    let dir = tempfile::tempdir().unwrap();
+    let src = image::RgbaImage::from_fn(301, 207, |x, y| {
+        image::Rgba([(x % 256) as u8, (y % 256) as u8, ((x ^ y) % 256) as u8, 255])
+    });
+    let png = dir.path().join("in.png");
+    src.save(&png).unwrap();
+    for format in ImageFormat::ALL {
+        if !snaptern_media::image_codec::can_encode(format) {
+            eprintln!("skipped {}: no encoder", format.label());
+            continue;
+        }
+        // --format adds the extension to an output without one.
+        let stem = dir.path().join(format!("out-{}", format.extension()));
+        let out = cli(&[
+            "--json",
+            "convert",
+            png.to_str().unwrap(),
+            stem.to_str().unwrap(),
+            "--format",
+            format.extension(),
+        ]);
+        assert!(out.status.success(), "{format:?}: {}", stderr(&out));
+        let encoded = stem.with_extension(format.extension());
+        let r: Value = serde_json::from_str(&stdout(&out)).unwrap();
+        assert_eq!(r["path"].as_str(), encoded.to_str());
+
+        let back = dir.path().join(format!("back-{}.png", format.extension()));
+        let out = cli(&["convert", encoded.to_str().unwrap(), back.to_str().unwrap()]);
+        assert!(out.status.success(), "{format:?}: {}", stderr(&out));
+        let back = image::open(&back).unwrap().into_rgba8();
+        assert_eq!(back.dimensions(), src.dimensions(), "{format:?}");
+        if !format.has_quality() || format == ImageFormat::Jxl {
+            assert_eq!(back, src, "{format:?} is lossless");
+        }
+    }
+    let out = cli(&[
+        "convert",
+        png.to_str().unwrap(),
+        dir.path().join("x.png").to_str().unwrap(),
+        "--format",
+        "avif",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("doesn't match"), "{}", stderr(&out));
+}

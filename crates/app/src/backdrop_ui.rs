@@ -361,12 +361,7 @@ pub struct PictureSource {
 }
 
 fn is_picture(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-        matches!(
-            e.to_ascii_lowercase().as_str(),
-            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "tif" | "tiff"
-        )
-    })
+    snaptern_media::image_codec::is_image_path(path)
 }
 
 /// Pictures in the backdrops folder, newest first (at most 15).

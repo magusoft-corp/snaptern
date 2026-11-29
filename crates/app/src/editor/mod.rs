@@ -11,6 +11,7 @@
 
 mod backdrop;
 mod demo;
+mod export;
 mod gallery;
 mod livetext;
 mod model;
@@ -25,6 +26,7 @@ use crate::{
 };
 use model::{Capabilities, Editor, Mods, Outcome, SaveTarget, Tool};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use snaptern_core::settings::ImageFormat;
 use snaptern_core::{Annotation, Color, Document, Point, Rect, Shape};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -203,9 +205,33 @@ fn save_in_place(app: &Rc<App>, ed: &mut Editor) -> anyhow::Result<PathBuf> {
             path
         }
         SaveTarget::Image(path) => {
-            let quality = app.settings.borrow().jpeg_quality;
-            save_image_over(&snaptern_render::export(&ed.doc), &path, quality)?;
-            app.add_recent(path.clone());
+            let settings = app.settings.borrow().clone();
+            let img = snaptern_render::export(&ed.doc);
+            match ImageFormat::from_path(&path).filter(|f| !crate::image_save::is_quick(*f)) {
+                // The window is closing: finish on a worker (quitting waits for it).
+                Some(format) => {
+                    let quality = settings.quality_for(format);
+                    let weak = Rc::downgrade(app);
+                    let written = path.clone();
+                    crate::image_save::write_soon(img, format, quality, path.clone(), move |r| {
+                        match r {
+                            Ok(()) => {
+                                if let Some(app) = weak.upgrade() {
+                                    app.add_recent(written);
+                                }
+                            }
+                            Err(e) => crate::toast::show_error(&format!(
+                                "Couldn't save {}: {e:#}",
+                                file_name(&written)
+                            )),
+                        }
+                    });
+                }
+                None => {
+                    save_image_over(&img, &path, &settings)?;
+                    app.add_recent(path.clone());
+                }
+            }
             path
         }
         SaveTarget::New => crate::capture_flow::save_image(app, &snaptern_render::export(&ed.doc))?,
@@ -309,6 +335,7 @@ struct EditorWin {
     toast_serial: Cell<u64>,
     was_editing: Cell<bool>,
     backdrop: backdrop::State,
+    export: export::State,
     // ----- viewer mode -----
     gallery: RefCell<gallery::Gallery>,
     /// Edited images the user stepped away from, by gallery path.
@@ -375,6 +402,7 @@ impl EditorWin {
             toast_serial: Cell::new(0),
             was_editing: Cell::new(false),
             backdrop: backdrop::State::default(),
+            export: export::State::default(),
             gallery: RefCell::new(gallery::Gallery::default()),
             parked: RefCell::new(HashMap::new()),
             doc_serial: Cell::new(0),
@@ -391,6 +419,7 @@ impl EditorWin {
         });
         win.init_static();
         win.install_callbacks();
+        win.install_export_callbacks();
         EDITORS.with(|e| e.borrow_mut().push(win.clone()));
         Some(win)
     }
@@ -1958,13 +1987,38 @@ impl EditorWin {
     /// ⌘S: writes over the open image (in its own format) or project. A capture that
     /// was never saved gets a new file in the screenshots folder, and later saves
     /// update that same file.
-    fn save(&self) {
+    fn save(self: &Rc<Self>) {
         let target = self.ed.borrow().save_target();
         let result = match &target {
             SaveTarget::Image(path) => {
                 let img = self.export();
-                save_image_over(&img, path, self.app.settings.borrow().jpeg_quality)
-                    .map(|()| path.clone())
+                if let Some(format) =
+                    ImageFormat::from_path(path).filter(|f| !crate::image_save::is_quick(*f))
+                {
+                    // AVIF, HEIC, JPEG XL: encode on a worker, keep editing meanwhile.
+                    let snapshot = self.ed.borrow().save_snapshot();
+                    let id = self.id;
+                    let saved_path = path.clone();
+                    self.write_image_soon(img, format, path.clone(), "Saving…", move |result| {
+                        let Some(this) = EditorWin::find(id) else {
+                            return;
+                        };
+                        match result {
+                            Ok(()) => {
+                                this.app.add_recent(saved_path.clone());
+                                this.ed
+                                    .borrow_mut()
+                                    .mark_saved_as(saved_path.clone(), snapshot);
+                                this.toast(&format!("Saved {}", file_name(&saved_path)));
+                                this.sync();
+                            }
+                            Err(e) => this.toast(&format!("Couldn't save: {e:#}")),
+                        }
+                    });
+                    return;
+                }
+                let settings = self.app.settings.borrow().clone();
+                save_image_over(&img, path, &settings).map(|()| path.clone())
             }
             SaveTarget::Project(path) => {
                 let doc = {
@@ -2030,54 +2084,10 @@ impl EditorWin {
         }
     }
 
-    fn export_as(&self) {
-        let stem = self.default_file_stem();
-        let dir = self.app.settings.borrow().save_dir.clone();
-        let Some(mut path) = rfd::FileDialog::new()
-            .set_title("Export As")
-            .set_directory(&dir)
-            .set_file_name(format!("{stem}.png"))
-            .add_filter("PNG", &["png"])
-            .add_filter("JPEG", &["jpg", "jpeg"])
-            .add_filter("WebP", &["webp"])
-            .save_file()
-        else {
-            return;
-        };
-        if path.extension().is_none() {
-            path.set_extension("png");
-        }
-        let img = self.export();
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("png")
-            .to_ascii_lowercase();
-        let result = if ext == "jpg" || ext == "jpeg" {
-            image::DynamicImage::ImageRgba8(img).to_rgb8().save(&path)
-        } else {
-            img.save(&path)
-        };
-        // An export is a copy: the window keeps its document, file and unsaved state.
-        match result {
-            Ok(()) => {
-                self.app.add_recent(path.clone());
-                self.toast(&format!(
-                    "Exported {}",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                ));
-            }
-            Err(e) => self.toast(&format!("Couldn't export: {e}")),
-        }
-    }
-
     fn insert_image_dialog(self: &Rc<Self>) {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Insert Image")
-            .add_filter(
-                "Images",
-                &["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"],
-            )
+            .add_filter("Images", snaptern_media::image_codec::OPEN_EXTENSIONS)
             .pick_file()
         else {
             return;
@@ -2450,39 +2460,44 @@ impl EditorWin {
     }
 }
 
-/// Encodes `img` over `path` in the format its extension names. Writes a temporary
-/// file next to it first, so a failed save never leaves a half-written image.
-fn save_image_over(img: &image::RgbaImage, path: &Path, jpeg_quality: u8) -> anyhow::Result<()> {
-    use snaptern_core::settings::ImageFormat;
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Encodes `img` over `path` in the format its extension names, with the quality from
+/// `settings`. Writes a temporary file next to it first, so a failed save never leaves a
+/// half-written image.
+fn save_image_over(
+    img: &image::RgbaImage,
+    path: &Path,
+    settings: &snaptern_core::settings::Settings,
+) -> anyhow::Result<()> {
+    if let Some(format) = ImageFormat::from_path(path) {
+        return crate::capture_flow::encode(img, format, settings.quality_for(format), path);
+    }
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{file_name}.snaptern-saving"));
-    let written = match ext.as_str() {
-        "png" => crate::capture_flow::encode(img, ImageFormat::Png, jpeg_quality, &tmp),
-        "jpg" | "jpeg" => crate::capture_flow::encode(img, ImageFormat::Jpeg, jpeg_quality, &tmp),
-        "webp" => crate::capture_flow::encode(img, ImageFormat::Webp, jpeg_quality, &tmp),
-        _ => image::ImageFormat::from_extension(&ext)
-            .ok_or_else(|| anyhow::anyhow!("can't write .{ext} files"))
-            .and_then(|format| {
-                let rgb = matches!(format, image::ImageFormat::Bmp);
-                let dynamic = image::DynamicImage::ImageRgba8(img.clone());
-                let dynamic = if rgb {
-                    image::DynamicImage::ImageRgb8(dynamic.to_rgb8())
-                } else {
-                    dynamic
-                };
+    let tmp = path.with_file_name(format!(".{}.snaptern-saving", file_name(path)));
+    // BMP, GIF, TIFF: the `image` crate's own encoders.
+    let written = image::ImageFormat::from_extension(&ext)
+        .ok_or_else(|| anyhow::anyhow!("can't write .{ext} files"))
+        .and_then(|format| {
+            let rgb = matches!(format, image::ImageFormat::Bmp);
+            let dynamic = image::DynamicImage::ImageRgba8(img.clone());
+            let dynamic = if rgb {
+                image::DynamicImage::ImageRgb8(dynamic.to_rgb8())
+            } else {
                 dynamic
-                    .save_with_format(&tmp, format)
-                    .map_err(anyhow::Error::from)
-            }),
-    };
+            };
+            dynamic
+                .save_with_format(&tmp, format)
+                .map_err(anyhow::Error::from)
+        });
     if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path).map_err(Into::into)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
@@ -2572,14 +2587,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("snaptern-save-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let img = image::RgbaImage::from_pixel(8, 6, image::Rgba([10, 200, 30, 255]));
+        let settings = snaptern_core::settings::Settings::default();
         for name in ["a.png", "b.jpg", "c.bmp", "d.webp"] {
             let path = dir.join(name);
             std::fs::write(&path, b"old").unwrap();
-            save_image_over(&img, &path, 90).unwrap();
+            save_image_over(&img, &path, &settings).unwrap();
             let back = image::open(&path).unwrap();
             assert_eq!((back.width(), back.height()), (8, 6), "{name}");
         }
-        assert!(save_image_over(&img, &dir.join("e.xyz"), 90).is_err());
+        assert!(save_image_over(&img, &dir.join("e.xyz"), &settings).is_err());
         let left: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok())

@@ -23,6 +23,11 @@
 //! * [`export`] for unstyled projects (stream copy or one filter graph with markups).
 //! * [`export_composed`] for styled projects (`VideoProject::is_styled`): every output frame
 //!   is produced by a [`ComposeFn`] (the app passes `snaptern_render::Compositor`).
+//! * [`image_codec`]: still images in every format (`open_image`, `decode_image`,
+//!   `encode_image`, `write_image`, `can_encode`, `register_image_hooks`, `OPEN_EXTENSIONS`).
+//!   AVIF and HEIC go through ffmpeg (encoders: libaom-av1 or libsvtav1, libx265; decoders:
+//!   libdav1d, hevc; muxer: avif; demuxer: mov with HEIF stream groups, FFmpeg ≥ 7.1), JPEG XL
+//!   through ffmpeg's libjxl or, with the `libjxl` feature, a statically linked libjxl.
 
 use image::RgbaImage;
 use snaptern_core::video::{ExportOptions, VideoProject};
@@ -33,6 +38,10 @@ mod compose_export;
 pub mod encoders;
 mod export;
 mod frames;
+mod heif;
+pub mod image_codec;
+#[cfg(feature = "libjxl")]
+mod jxl_native;
 mod probe;
 pub mod process;
 
@@ -53,6 +62,9 @@ pub enum MediaError {
     Io(#[from] std::io::Error),
     #[error("cancelled")]
     Cancelled,
+    /// A still image could not be decoded or encoded.
+    #[error("{0}")]
+    Image(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

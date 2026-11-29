@@ -25,6 +25,7 @@ mod video;
 mod capture_flow;
 mod clipboard;
 mod hotkeys;
+mod image_save;
 mod tray;
 // Capture UX helpers (capture-ux agent).
 mod countdown;
@@ -59,6 +60,8 @@ fn main() -> anyhow::Result<()> {
         return probe::run(started);
     }
     logging::init();
+    // AVIF, HEIC and JPEG XL for every `image::open` (clipboard, backdrops, thumbnails…).
+    snaptern_media::image_codec::register_image_hooks();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Release builds on Windows have no console: borrow the terminal that started us, so
     // --help, --version and argument errors are visible there.

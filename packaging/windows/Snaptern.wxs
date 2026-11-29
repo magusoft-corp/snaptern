@@ -50,6 +50,18 @@
                     <RegistryValue Root="HKLM" Key="Software\Classes\.tiff\OpenWithProgids" Name="Snaptern.Image" Value="" Type="string" />
                     <RegistryValue Root="HKLM" Key="Software\Classes\Applications\snaptern.exe\SupportedTypes" Name=".tiff" Value="" Type="string" />
                     <RegistryValue Root="HKLM" Key="Software\Magusoft\Snaptern\Capabilities\FileAssociations" Name=".tiff" Value="Snaptern.Image" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\.avif\OpenWithProgids" Name="Snaptern.Image" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\Applications\snaptern.exe\SupportedTypes" Name=".avif" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Magusoft\Snaptern\Capabilities\FileAssociations" Name=".avif" Value="Snaptern.Image" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\.heic\OpenWithProgids" Name="Snaptern.Image" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\Applications\snaptern.exe\SupportedTypes" Name=".heic" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Magusoft\Snaptern\Capabilities\FileAssociations" Name=".heic" Value="Snaptern.Image" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\.heif\OpenWithProgids" Name="Snaptern.Image" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\Applications\snaptern.exe\SupportedTypes" Name=".heif" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Magusoft\Snaptern\Capabilities\FileAssociations" Name=".heif" Value="Snaptern.Image" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\.jxl\OpenWithProgids" Name="Snaptern.Image" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Classes\Applications\snaptern.exe\SupportedTypes" Name=".jxl" Value="" Type="string" />
+                    <RegistryValue Root="HKLM" Key="Software\Magusoft\Snaptern\Capabilities\FileAssociations" Name=".jxl" Value="Snaptern.Image" Type="string" />
                 </Component>
             </Directory>
         </StandardDirectory>

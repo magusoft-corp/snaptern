@@ -52,6 +52,8 @@ wayland-sys = { version = "0.31", features = ["client"] }
 x11rb = { version = "0.13", features = ["xfixes"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The macOS FFmpeg build has no libjxl: JPEG XL goes through a linked libjxl there.
+snaptern-media = { workspace = true, features = ["libjxl"] }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSURL", "NSThread"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSPasteboard", "NSResponder", "NSScreen", "NSWorkspace"] }

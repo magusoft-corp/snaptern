@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
 /// Extensions the viewer steps through (GIFs show their first frame).
-pub const IMAGE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"];
+pub const IMAGE_EXTENSIONS: &[&str] = snaptern_media::image_codec::OPEN_EXTENSIONS;
 
 pub fn is_image(path: &Path) -> bool {
     path.extension()

@@ -108,7 +108,7 @@ Everything else (web pages, annotation, OCR, video editing) works headless, also
 | `remove_background` | Transparent PNG of the main subject |
 | `decode_qr` | QR code contents |
 | `color_contrast` | WCAG ratio (AA/AAA) and APCA Lc of two colors |
-| `convert_image` | PNG/JPG/WebP conversion, `.snaptern` projects |
+| `convert_image` | PNG/JPG/WebP/AVIF/HEIC/JPEG XL conversion (`format`, `quality`), `.snaptern` projects |
 | `record_screen` | MP4 of the screen, a window or a region for a fixed duration; `cursor: "editable"` saves a cursor track for styling |
 | `video_info` | Duration, size, fps, codec, audio |
 | `edit_video` | Trim, cut, timed overlays, resize, export MP4/WebM/GIF; [styling](#styled-video-backdrop-zoom-cursor): crop, backdrop, zooms, auto zoom, styled cursor, motion blur, speed |
