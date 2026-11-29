@@ -23,6 +23,10 @@
       {
         "kind": "Fixed",
         "text": "AirDrop note says when the Wi-Fi card can't support it"
+      },
+      {
+        "kind": "Fixed",
+        "text": "macOS: the capture overlay opens in place instead of switching to a new Space, and the menu bar and Dock stay visible afterwards"
       }
     ]
   },
