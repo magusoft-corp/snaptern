@@ -7,7 +7,7 @@ Fast, private screenshots and screen recordings with a built-in editor — on ma
 Snaptern combines Shottr-level image markup, Snipping-Tool-style video trimming and OCR in one native app.
 Everything runs offline on your device; the only network request is an optional daily update check. It is free and open source under the GNU GPL v3.
 
-**[Download the latest release](https://github.com/magusoft-corp/snaptern/releases/latest)** · **[User guide (1 page)](docs/USER_GUIDE.md)** ([PDF](docs/USER_GUIDE.pdf))
+**[Download the latest release](https://github.com/magusoft-corp/snaptern/releases/latest)** · **[User guide (1 page)](docs/USER_GUIDE.md)** ([PDF](docs/USER_GUIDE.pdf)) · **[Website and docs](website/)**
 
 ## Features
 
@@ -25,6 +25,9 @@ Everything runs offline on your device; the only network request is an optional 
 - **Pin** screenshots as floating always-on-top windows.
 - **Record** the screen, a window or an area with microphone and system audio, pause and resume.
 - **Edit video**: lossless trims, cuts, timed markups, and export to MP4, WebM or GIF.
+- **Modern formats**: open and save JPEG XL, HEIC/HEIF and AVIF next to PNG, JPEG and WebP; AVIF and HEIC screenshots are often 80–95% smaller than PNG.
+- **Nearby sharing**: send to and receive from Android phones, Chromebooks and Windows PCs with Quick Share over your Wi-Fi; AirDrop on macOS.
+- **AI agents**: one click in Settings › AI Agents lets Claude Code, Claude Desktop, Codex, Gemini CLI, Grok CLI, Cursor, VS Code and more use Snaptern through its MCP server.
 - **Projects** (`.snaptern`) keep every annotation editable.
 - **Update notice** when a new release is out (Download / Skip this version; can be turned off), never an automatic install.
 - Global shortcuts (Alt+Shift+4 area, +3 screen, +5 record), a menu-bar/tray icon and a command line (`snaptern area`, `snaptern record`).
