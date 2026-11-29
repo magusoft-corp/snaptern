@@ -817,6 +817,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn appimage_is_replaced_in_place() {
         let tmp = tempfile::tempdir().unwrap();

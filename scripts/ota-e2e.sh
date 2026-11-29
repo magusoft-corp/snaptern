@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# `pass` always succeeds, so `check && pass … || fail …` is a safe if/else here.
+# shellcheck disable=SC2015
 # End-to-end test of in-app updates on Linux against a local fake release feed: a real
 # release is republished as version 9.9.9 and the build under test, installed as a
 # tar.gz folder and as an AppImage, updates itself to it with `snaptern update`.
@@ -23,6 +25,7 @@ pass() { echo "PASS $*"; }
 fail() { echo "FAIL $*"; fails=$((fails + 1)); }
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 pids=()
+# shellcheck disable=SC2329  # called by the EXIT trap
 cleanup() {
     pkill -f "^$W/" 2>/dev/null
     kill "${pids[@]}" 2>/dev/null
@@ -93,7 +96,8 @@ out=$(run "$INSTALL/snaptern" update 2>&1)
 code=$?
 [ $code -ne 0 ] && echo "$out" | grep -q "checksum" && pass "checksum mismatch refused" || fail "mismatch: $code $out"
 [ "$(sha "$INSTALL/snaptern")" = "$BEFORE" ] && pass "old version untouched" || fail "binary changed"
-ls -A "$W/apps" | grep -q snaptern-update && fail "staging left behind: $(ls -A "$W/apps")" || pass "no staging left behind"
+leftover=$(find "$W/apps" -maxdepth 1 -name '*snaptern-update*' -print -quit)
+[ -n "$leftover" ] && fail "staging left behind: $leftover" || pass "no staging left behind"
 cp "$W/good-sums.txt" "$W/feed/Snaptern-$NEW-SHA256SUMS.txt"
 
 # The real update, then Snaptern opens again (the new version's window, on Xvfb).
@@ -130,7 +134,8 @@ echo "$out" | sed 's/^/    /' | tail -3
 [ $code -eq 0 ] && pass "AppImage update finished" || fail "AppImage update exit $code"
 [ "$(sha "$APPIMAGE_FILE")" = "$(sha "$W/feed/$PKG.AppImage")" ] && pass "AppImage replaced at the same path" || fail "AppImage not replaced"
 [ -x "$APPIMAGE_FILE" ] && pass "AppImage is executable" || fail "AppImage not executable"
-ls -A "$W/apps2" | grep -q snaptern-update && fail "AppImage staging left: $(ls -A "$W/apps2")" || pass "nothing else in the AppImage folder"
+leftover=$(find "$W/apps2" -maxdepth 1 -name '*snaptern-update*' -print -quit)
+[ -n "$leftover" ] && fail "AppImage staging left: $leftover" || pass "nothing else in the AppImage folder"
 pid=$(running "My Snaptern.AppImage" "$APPIMAGE_FILE") \
     && pass "relaunched the AppImage (pid $pid)" || fail "AppImage not relaunched"
 
