@@ -1,5 +1,32 @@
 [
   {
+    "version": "0.7.0",
+    "tag": "v0.7.0",
+    "date": "2026-11-29T19:53:53+01:00",
+    "changes": [
+      {
+        "kind": "New",
+        "text": "Share with any phone, iPhone or Mac by scanning a QR code"
+      },
+      {
+        "kind": "New",
+        "text": "Receive photos and files from an iPhone or any phone with a QR code"
+      },
+      {
+        "kind": "New",
+        "text": "Nearby Android phones appear without opening Quick Share on them (Linux, over Bluetooth)"
+      },
+      {
+        "kind": "New",
+        "text": "Share Nearby explains when a phone is hidden and how to make it visible"
+      },
+      {
+        "kind": "Fixed",
+        "text": "AirDrop note says when the Wi-Fi card can't support it"
+      }
+    ]
+  },
+  {
     "version": "0.6.1",
     "tag": "v0.6.1",
     "date": "2026-11-29T16:42:10+01:00",
