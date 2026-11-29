@@ -73,8 +73,15 @@ Nothing goes through the internet and no account is needed.
 **Send.** Click **Share Nearby** in the editor toolbar, **Share…** after a video export, or the share button on a recent capture in Home.
 Devices appear as they are found.
 Click one, check that both screens show the same PIN, and wait for the other person to accept.
-The other device must be on the same Wi-Fi network and visible: on Android, open Quick Share (swipe down, Quick Share, or choose Quick Share in any share menu) and set it to *Everyone*.
-Snaptern can't wake a phone over Bluetooth yet, so a phone whose Quick Share screen is closed may not appear.
+The other device must be on the same Wi-Fi network and visible to *Everyone* (on Android: Quick Share settings › Who can share with you › Everyone).
+On Linux with Bluetooth on, Snaptern sends Quick Share's Bluetooth signal while the window is open, so nearby Android phones set to Everyone appear without anyone opening Quick Share on them; elsewhere, open Quick Share on the phone.
+If a phone nearby answers but is set to *Contacts* or *Your devices*, the window says so: those modes need a Google account, so switch the phone to Everyone.
+
+**Any phone, iPhone or Mac (QR code).** Click **QR Code** in the Share Nearby window and scan the code with the other device's camera.
+It opens a page on this computer where the file can be saved; it works in any browser on the same Wi-Fi and stops when the window closes.
+To receive from an iPhone or any phone, choose **Receive with QR Code…** in the tray menu or in Settings › Sharing, scan the code and pick photos, videos or files on the page.
+They are saved like Quick Share files and open in Snaptern if **Open received images and videos** is on.
+The address contains a random code, so only someone who sees the QR code can use it.
 
 **Receive.** Turn on **Receive from Nearby Devices** in the tray menu, or choose **10 Minutes** or **Always** in Settings › Sharing.
 "10 Minutes" turns itself off after 10 minutes without incoming files; "Always" stays on while Snaptern runs.
@@ -86,7 +93,8 @@ Only people on your network can see this computer, and nobody can send anything 
 **AirDrop.**
 On a Mac, **AirDrop…** in the Share Nearby window opens the system's AirDrop window; files sent to your Mac arrive in Downloads as usual.
 On Linux, AirDrop needs [OpenDrop](https://github.com/seemoo-lab/opendrop) and the OWL driver on a Wi-Fi card that supports monitor mode and frame injection; when both are running, Apple devices appear in the Share Nearby list.
-On Windows AirDrop isn't possible.
+Most laptop Wi-Fi cards can't do this, and no software can work around it, so Settings › Sharing says when yours can't; use the QR code instead.
+On Windows AirDrop isn't possible; use the QR code.
 
 ## Updating
 

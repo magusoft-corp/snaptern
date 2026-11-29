@@ -26,7 +26,7 @@ Everything runs offline on your device; the only network request is an optional 
 - **Record** the screen, a window or an area with microphone and system audio, pause and resume.
 - **Edit video**: lossless trims, cuts, timed markups, and export to MP4, WebM or GIF.
 - **Modern formats**: open and save JPEG XL, HEIC/HEIF and AVIF next to PNG, JPEG and WebP; AVIF and HEIC screenshots are often 80–95% smaller than PNG.
-- **Nearby sharing**: send to and receive from Android phones, Chromebooks and Windows PCs with Quick Share over your Wi-Fi; AirDrop on macOS.
+- **Nearby sharing**: send to and receive from Android phones, Chromebooks and Windows PCs with Quick Share over your Wi-Fi (nearby phones are woken over Bluetooth on Linux); any phone, iPhone or Mac by QR code; AirDrop on macOS.
 - **AI agents**: one click in Settings › AI Agents lets Claude Code, Claude Desktop, Codex, Gemini CLI, Grok CLI, Cursor, VS Code and more use Snaptern through its MCP server.
 - **Projects** (`.snaptern`) keep every annotation editable.
 - **In-app updates**: a daily check, then Update Now → verified download → Restart to Update (AppImage, tar.gz/zip folders, macOS app, Windows MSI; Flatpak and read-only installs get the download page). Never restarts on its own; can be turned off.

@@ -79,7 +79,8 @@ Both sides send KEEP_ALIVE every 10 seconds of silence; Android drops quiet conn
 |---|---|---|---|
 | Send to Quick Share devices | ✓ | ✓ | ✓ |
 | Receive from Quick Share devices (Off / 10 minutes / Always) | ✓ | ✓ | ✓ |
-| Wake Android over Bluetooth | — | — | — (not built, see 7) |
+| Wake Android over Bluetooth | — | — | ✓ (BlueZ) |
+| Send / receive by QR code (browser page on the LAN) | ✓ | ✓ | ✓ |
 | AirDrop send | System window | — | OpenDrop + OWL only |
 | AirDrop receive | By macOS | — | — |
 
@@ -133,7 +134,8 @@ A test process with the receiver on used 3.6 MB RSS in total with 3 threads; wit
 
 ## 7. Open issues
 
-* **BLE wake-up** is not built. On Linux it could use BlueZ's `LEAdvertisingManager1` over the `zbus` connection the app already links (no size cost); macOS has no public API for service data; Windows has `BluetoothLEAdvertisementPublisher`. Until then Android must have its Quick Share screen open to be found.
+* **BLE wake-up** is built on Linux (`crates/share/src/ble.rs`, BlueZ `LEAdvertisingManager1` over zbus, broadcast with service UUID `FE2C` and the 24-byte "sharing" service data). Tested with two Samsung phones (November 2026): both announced themselves over mDNS within seconds, as hidden because they were set to Contacts, which the share window now explains. macOS has no public API for service data; Windows has `BluetoothLEAdvertisementPublisher` (not built).
+* **No AirDrop on most Linux laptops.** AWDL needs monitor mode and frame injection (OWL); cards such as Qualcomm QCNFA765 (`ath11k`) only offer managed/AP/P2P, so no bundled software can provide AirDrop there. The QR-code page (`crates/share/src/web.rs`) is the replacement for Apple devices in both directions.
 * Android sometimes withdraws its mDNS record while visible; devices may disappear and reappear in the list.
 * Quick Share's QR-code flow and "Your devices" / contacts visibility need Google account certificates and are out of scope.
 * Received text and links are declined rather than saved.
