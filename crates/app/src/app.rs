@@ -95,6 +95,7 @@ impl App {
             crate::wl_clipboard::start_early(move || app.dispatch(command));
             slint::run_event_loop_until_quit()?;
             crate::image_save::wait_pending();
+            crate::nearby::on_exit();
             crate::update::on_exit();
             return Ok(());
         }
@@ -112,6 +113,7 @@ impl App {
         }
         slint::run_event_loop_until_quit()?;
         crate::image_save::wait_pending();
+        crate::nearby::on_exit();
         crate::update::on_exit();
         Ok(())
     }

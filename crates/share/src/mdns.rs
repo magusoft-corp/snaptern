@@ -234,6 +234,8 @@ impl Advertiser {
         port: u16,
         ipv6: bool,
     ) -> Result<Self, Error> {
+        // The same name may still be saying goodbye from the last time.
+        wait_for_teardowns(Duration::from_secs(3));
         let daemon = new_daemon()?;
         if !ipv6 && let Err(e) = daemon.disable_interface(IfKind::IPv6) {
             log::debug!("mDNS: can't skip IPv6: {e}");
@@ -296,23 +298,56 @@ fn reannounce_delay(elapsed: Duration) -> Duration {
     }
 }
 
+/// Advertisers still withdrawing on a background thread.
+static TEARDOWNS: (std::sync::Mutex<usize>, std::sync::Condvar) =
+    (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+/// Waits (up to a second) for withdrawn receivers to finish saying goodbye; call before
+/// the process exits.
+pub fn finish_goodbyes() {
+    wait_for_teardowns(Duration::from_secs(1));
+}
+
+fn wait_for_teardowns(limit: Duration) {
+    let (count, done) = &TEARDOWNS;
+    let guard = count.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = done.wait_timeout_while(guard, limit, |n| *n > 0);
+}
+
 impl Drop for Advertiser {
+    /// Stops announcing at once and says goodbye on a background thread (about a third of
+    /// a second), so turning receiving off never blocks the caller. Starting again waits
+    /// for it.
     fn drop(&mut self) {
         self.stop.take();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
-        if let Ok(done) = self.daemon.unregister(&self.fullname) {
-            // Let the goodbye packets go out before the daemon stops.
-            let _ = done.recv_timeout(Duration::from_secs(1));
-            // mdns-sd sends the goodbye twice; the second one is scheduled 120 ms after
-            // the acknowledgment, so give it time before shutting down.
-            std::thread::sleep(Duration::from_millis(250));
-        }
-        // Wait for the daemon to stop, so a receiver started right after this one (same
-        // name) is never followed by this one's late goodbye.
-        if let Ok(stopped) = self.daemon.shutdown() {
-            let _ = stopped.recv_timeout(Duration::from_secs(1));
+        let daemon = self.daemon.clone();
+        let fullname = std::mem::take(&mut self.fullname);
+        let (count, done) = &TEARDOWNS;
+        *count.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        let goodbye = move || {
+            if let Ok(acked) = daemon.unregister(&fullname) {
+                // Let the goodbye packets go out before the daemon stops.
+                let _ = acked.recv_timeout(Duration::from_secs(1));
+                // mdns-sd sends the goodbye twice; the second one is scheduled 120 ms
+                // after the acknowledgment.
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            if let Ok(stopped) = daemon.shutdown() {
+                let _ = stopped.recv_timeout(Duration::from_secs(1));
+            }
+            *count.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+            done.notify_all();
+        };
+        if let Err(e) = std::thread::Builder::new()
+            .name("nearby-goodbye".into())
+            .spawn(goodbye)
+        {
+            log::debug!("mDNS: no goodbye thread ({e})");
+            *count.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+            done.notify_all();
         }
     }
 }

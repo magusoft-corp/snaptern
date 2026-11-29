@@ -205,6 +205,15 @@ pub fn install(app: &Rc<App>) {
     }
 }
 
+/// At quit: withdraw this computer from the network so phones drop it now instead of
+/// minutes later, and stop the share pages and Bluetooth signal.
+pub fn on_exit() {
+    stop_receiving();
+    close_sheet();
+    close_receive_qr();
+    share::finish_goodbyes();
+}
+
 pub fn is_receiving() -> bool {
     RECEIVING.with(|r| r.borrow().is_some())
 }

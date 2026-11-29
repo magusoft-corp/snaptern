@@ -40,7 +40,7 @@ mod web;
 
 pub use ble::{Wake, wake_nearby_devices};
 pub use endpoint::{DeviceInfo, DeviceKind};
-pub use mdns::{Discovery, DiscoveryEvent, Peer, discover};
+pub use mdns::{Discovery, DiscoveryEvent, Peer, discover, finish_goodbyes};
 pub use receive::{
     DEFAULT_PORT, IncomingFile, IncomingRequest, ReceiveEvent, Receiver, ReceiverConfig,
 };
