@@ -1,5 +1,44 @@
 [
   {
+    "version": "0.5.0",
+    "tag": "v0.5.0",
+    "date": "2026-11-29T13:03:29+01:00",
+    "changes": [
+      {
+        "kind": "New",
+        "text": "AVIF, HEIC and JPEG XL in settings, export sheet, CLI and file associations"
+      },
+      {
+        "kind": "New",
+        "text": "Open and save AVIF, HEIC and JPEG XL"
+      },
+      {
+        "kind": "New",
+        "text": "Settings › AI Agents, welcome step and Home suggestion"
+      },
+      {
+        "kind": "New",
+        "text": "Register snaptern-mcp with local AI agents"
+      },
+      {
+        "kind": "New",
+        "text": "Share Nearby sheet, incoming-request panel and Sharing settings"
+      },
+      {
+        "kind": "New",
+        "text": "Quick Share send/receive and AirDrop hand-off crate"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Put HEIC grid tiles together when FFmpeg returns only the first one"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Shortcut sheet lists Delete and Return for zooms and speed sections"
+      }
+    ]
+  },
+  {
     "version": "0.4.0",
     "tag": "v0.4.0",
     "date": "2026-11-29T07:40:43+01:00",

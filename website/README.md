@@ -90,4 +90,4 @@ Write internal links in components from the root (`/docs/`) and wrap them in `u(
 ## CI
 
 `.github/workflows/website.yml` builds the site on pushes and pull requests that touch `website/**` or `docs/**`.
-It does not deploy.
+Pull requests only build; pushes to `master` also deploy to GitHub Pages.
