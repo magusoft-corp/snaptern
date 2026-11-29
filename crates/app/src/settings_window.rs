@@ -50,7 +50,7 @@ const SHORTCUT_TITLES: [&str; 7] = [
     "Pick a color",
 ];
 
-const LICENSES: [(&str, &str); 17] = [
+const LICENSES: [(&str, &str); 21] = [
     ("Slint", "GPL-3.0"),
     ("FFmpeg", "LGPL-2.1 / GPL"),
     ("ONNX Runtime", "MIT"),
@@ -67,6 +67,13 @@ const LICENSES: [(&str, &str); 17] = [
     ("rfd, open, auto-launch, zip", "MIT"),
     ("chrono, serde", "MIT / Apache-2.0"),
     ("interprocess", "0BSD / Apache-2.0"),
+    (
+        "NearDrop, rquickshare (Quick Share protocol)",
+        "Unlicense, GPL-3.0",
+    ),
+    ("mdns-sd, if-addrs, aes", "MIT / Apache-2.0"),
+    ("libjxl, jpegxl-rs (macOS)", "BSD-3-Clause, GPL-3.0"),
+    ("toml_edit", "MIT / Apache-2.0"),
     (
         "ureq, rustls, ring, webpki-roots",
         "MIT / Apache-2.0, ISC, CDLA-Permissive-2.0",
