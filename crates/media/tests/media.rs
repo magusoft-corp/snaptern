@@ -212,6 +212,61 @@ fn frames_and_thumbnails() {
 }
 
 #[test]
+fn keyframe_is_the_one_at_or_before_the_time() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("rgb.mp4");
+    // One second each of red, green and blue, with a keyframe at the start of each colour.
+    let colour = |name: &str| format!("color=c={name}:s=320x180:r=30:d=1");
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        &colour("red"),
+        "-f",
+        "lavfi",
+        "-i",
+        &colour("lime"),
+        "-f",
+        "lavfi",
+        "-i",
+        &colour("blue"),
+        "-filter_complex",
+        "[0][1][2]concat=n=3:v=1",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-g",
+        "30",
+        "-pix_fmt",
+        "yuv420p",
+        src.to_str().unwrap(),
+    ]);
+    let k = keyframes(&src).unwrap();
+    assert_eq!(k.len(), 3, "{k:?}");
+    let brightest = |time: f64| {
+        let frame = snaptern_media::extract_keyframe(&src, time, 0).unwrap();
+        let pixel = frame.get_pixel(160, 90).0;
+        (0..3).max_by_key(|&channel| pixel[channel]).unwrap()
+    };
+    for (time, channel) in [
+        (0.0, 0),
+        (0.5, 0),
+        (0.97, 0),
+        (1.0, 1),
+        (1.5, 1),
+        (1.97, 1),
+        (2.5, 2),
+        (2.97, 2),
+    ] {
+        assert_eq!(brightest(time), channel, "keyframe for {time} s");
+    }
+}
+
+#[test]
 fn frame_reader_streams_at_fixed_rate() {
     if !have_ffmpeg() {
         return;

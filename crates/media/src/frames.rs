@@ -125,12 +125,26 @@ fn decode_all(args: Vec<String>) -> Result<Vec<RgbaImage>, MediaError> {
     Ok(frames)
 }
 
-fn single_frame_args(path: &Path, time: f64, max_width: u32, keyframe_only: bool) -> Vec<String> {
-    let mut a = Vec::new();
-    if keyframe_only {
-        a.extend([s("-noaccurate_seek"), s("-skip_frame"), s("nokey")]);
-    }
+/// Input and output arguments that decode only the keyframe at or before `time`.
+///
+/// `-copyts` keeps that keyframe: its timestamp is before the seek target, so without it ffmpeg
+/// drops the frame and waits for the next keyframe, or returns nothing in the last GOP.
+/// Slice threads decode a single frame without the start-up delay of frame threads.
+fn keyframe_args(path: &Path, time: f64) -> Vec<String> {
+    let decode = ["-thread_type", "slice", "-skip_frame", "nokey"];
+    let mut a: Vec<String> = decode.map(s).into();
+    a.push(s("-noaccurate_seek"));
     a.extend(input_args(path, time));
+    a.push(s("-copyts"));
+    a
+}
+
+fn single_frame_args(path: &Path, time: f64, max_width: u32, keyframe_only: bool) -> Vec<String> {
+    let mut a = if keyframe_only {
+        keyframe_args(path, time)
+    } else {
+        input_args(path, time)
+    };
     a.extend([s("-frames:v"), s("1")]);
     a.extend([
         "-vf".into(),
@@ -206,9 +220,10 @@ pub fn thumbnails(path: &Path, count: usize, height: u32) -> Result<Vec<RgbaImag
                     }
                     let mut a = vec![s("-threads"), s("2")];
                     if keyframe_only {
-                        a.extend([s("-noaccurate_seek"), s("-skip_frame"), s("nokey")]);
+                        a.extend(keyframe_args(path, times[i]));
+                    } else {
+                        a.extend(input_args(path, times[i]));
                     }
-                    a.extend(input_args(path, times[i]));
                     a.extend([s("-frames:v"), s("1"), s("-vf"), filter.clone()]);
                     a.extend(pam_out());
                     let r = decode_all(a).and_then(|mut f| {
