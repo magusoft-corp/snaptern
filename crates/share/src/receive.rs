@@ -95,11 +95,8 @@ type Callback = Arc<dyn Fn(ReceiveEvent) + Send + Sync>;
 
 struct Shared {
     save_dir: Mutex<PathBuf>,
-    /// Address that wakes the blocking `accept()`.
-    wake: SocketAddr,
     on_event: Callback,
     stop: AtomicBool,
-    next_id: AtomicU64,
     sessions: Mutex<HashMap<u64, Arc<Session>>>,
 }
 
@@ -148,22 +145,19 @@ impl Receiver {
         let listener = listen(config.bind, config.port)?;
         let local = listener.local_addr()?;
         let port = local.port();
-        let wake_ip = match local.ip() {
-            IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
-            IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
-            ip => ip,
-        };
+        // Polled, so stopping never depends on waking a blocked accept().
+        listener.set_nonblocking(true)?;
         let shared = Arc::new(Shared {
             save_dir: Mutex::new(config.save_dir),
-            wake: SocketAddr::new(wake_ip, port),
             on_event: Arc::new(on_event),
             stop: AtomicBool::new(false),
-            next_id: AtomicU64::new(1),
             sessions: Mutex::new(HashMap::new()),
         });
         let endpoint_id = endpoint::session_endpoint_id();
         let advertiser = if config.advertise {
-            Some(Advertiser::start(endpoint_id, &config.device, port)?)
+            // An IPv4-only listener must not be announced on IPv6 addresses.
+            let ipv6 = local.is_ipv6();
+            Some(Advertiser::start(endpoint_id, &config.device, port, ipv6)?)
         } else {
             None
         };
@@ -182,17 +176,16 @@ impl Receiver {
         })
     }
 
-    /// Withdraws the announcement and stops taking new senders; transfers that already
-    /// started (and their requests) can still be answered and finish.
+    /// Withdraws the announcement and stops taking new senders; requests already reported
+    /// can still be answered and their transfers finish. Senders that had connected but
+    /// not yet asked are declined.
     pub fn retire(&self) {
-        lock(&self.advertiser).take();
-        let Some(thread) = lock(&self.listener).take() else {
-            return;
-        };
+        let mut listener = lock(&self.listener);
         self.shared.stop.store(true, Ordering::Relaxed);
-        // Wake the blocking accept().
-        let _ = TcpStream::connect_timeout(&self.shared.wake, Duration::from_millis(300));
-        let _ = thread.join();
+        if let Some(thread) = listener.take() {
+            let _ = thread.join();
+        }
+        lock(&self.advertiser).take();
     }
 
     pub fn port(&self) -> u16 {
@@ -276,6 +269,11 @@ fn listen(ip: IpAddr, port: u16) -> std::io::Result<TcpListener> {
     for port in ports {
         let attempt = if ip == IpAddr::V6(Ipv6Addr::UNSPECIFIED) {
             dual_stack(port).or_else(|e| {
+                // A port taken on IPv6 must not be shared with another program on IPv4:
+                // IPv6 senders would reach that program.
+                if e.kind() == std::io::ErrorKind::AddrInUse {
+                    return Err(e);
+                }
                 log::debug!("nearby: no IPv6 listener ({e}), using IPv4 only");
                 TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
             })
@@ -310,24 +308,32 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Request IDs, unique in the process so requests of a receiver that was turned off and
+/// one started after it never share an ID.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
 fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
-    for stream in listener.incoming() {
-        if shared.stop.load(Ordering::Relaxed) {
-            break;
-        }
-        let stream = match stream {
-            Ok(s) => s,
+    while !shared.stop.load(Ordering::Relaxed) {
+        let stream = match listener.accept() {
+            Ok((s, _)) => s,
             Err(e) => {
-                log::debug!("accept failed: {e}");
-                std::thread::sleep(Duration::from_millis(100));
+                if e.kind() != std::io::ErrorKind::WouldBlock {
+                    log::debug!("accept failed: {e}");
+                }
+                std::thread::sleep(Duration::from_millis(50));
                 continue;
             }
         };
+        // Accepted sockets inherit non-blocking mode on Windows and macOS.
+        if let Err(e) = stream.set_nonblocking(false) {
+            log::debug!("can't make the connection blocking: {e}");
+            continue;
+        }
         let shared = shared.clone();
         let spawned = std::thread::Builder::new()
             .name("nearby-receive".into())
             .spawn(move || {
-                let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
+                let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
                 let peer = stream.peer_addr().ok();
                 if let Err(e) = handle(stream, id, &shared) {
                     log::info!("nearby transfer from {peer:?} ended: {e}");
@@ -355,6 +361,13 @@ fn handle(stream: TcpStream, id: u64, shared: &Arc<Shared>) -> Result<(), Error>
             .send_sharing(&SharingFrame::Response(Consent::UnsupportedType))?;
         c.writer.disconnect();
         return Ok(());
+    }
+    if shared.stop.load(Ordering::Relaxed) {
+        // Turned off while this sender was connecting.
+        c.writer
+            .send_sharing(&SharingFrame::Response(Consent::Reject))?;
+        c.writer.disconnect();
+        return Err(Error::Declined);
     }
     let session = Arc::new(Session {
         writer: c.writer.clone(),

@@ -434,3 +434,44 @@ fn advertised_receiver_stays_discoverable() {
         });
     }
 }
+
+#[test]
+fn request_ids_differ_between_receivers() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let (_a, a_events, a_addr) = start_receiver(a_dir.path().to_path_buf());
+    let (_b, b_events, b_addr) = start_receiver(b_dir.path().to_path_buf());
+    let src = tempfile::tempdir().unwrap();
+    let file = src.path().join("x.png");
+    std::fs::write(&file, b"x").unwrap();
+    let (_ta, _) = send(a_addr, vec![file.clone()]);
+    let (_tb, _) = send(b_addr, vec![file]);
+    let id = |rx: &Rx<ReceiveEvent>| {
+        wait_for(rx, |e| match e {
+            ReceiveEvent::Request(r) => Some(r.id),
+            _ => None,
+        })
+    };
+    // The app tells panels apart by ID, also across receivers turned off and on.
+    assert_ne!(id(&a_events), id(&b_events));
+}
+
+#[test]
+fn port_taken_on_ipv6_is_not_shared_on_ipv4() {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let other = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP)).unwrap();
+    other.set_only_v6(true).unwrap();
+    if other
+        .bind(&SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), 0).into())
+        .is_err()
+    {
+        return; // No IPv6 here.
+    }
+    other.listen(1).unwrap();
+    let port = other.local_addr().unwrap().as_socket().unwrap().port();
+    let dst = tempfile::tempdir().unwrap();
+    let mut config = quiet_config(dst.path());
+    config.port = port;
+    let receiver = Receiver::start(config, |_| {}).unwrap();
+    assert_ne!(receiver.port(), port);
+}

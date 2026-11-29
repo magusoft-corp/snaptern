@@ -19,6 +19,10 @@ use std::time::{Duration, Instant};
 thread_local! {
     static APP: RefCell<Weak<App>> = const { RefCell::new(Weak::new()) };
     static RECEIVING: RefCell<Option<Receiving>> = const { RefCell::new(None) };
+    /// Receivers turned off, by generation: a request they reported just before is
+    /// declined on them. Only the last few are kept; they hold no socket.
+    static RETIRED: RefCell<Vec<(u64, Rc<share::Receiver>)>> = const { RefCell::new(Vec::new()) };
+    static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static INCOMING: RefCell<Vec<Incoming>> = const { RefCell::new(Vec::new()) };
     static SHEET: RefCell<Option<Rc<Sheet>>> = const { RefCell::new(None) };
     static SETTINGS_TIMER: slint::Timer = slint::Timer::default();
@@ -32,6 +36,8 @@ fn app() -> Option<Rc<App>> {
 
 struct Receiving {
     receiver: Rc<share::Receiver>,
+    /// Tags this receiver's events.
+    generation: u64,
     name: String,
     dir: PathBuf,
     /// When "10 Minutes" turns itself off.
@@ -137,8 +143,12 @@ fn expire() {
 
 fn start_receiving(app: &Rc<App>, name: String, dir: PathBuf) {
     let config = share::ReceiverConfig::new(share::this_device(&name), dir.clone());
-    let started = share::Receiver::start(config, |event| {
-        let _ = slint::invoke_from_event_loop(move || on_receive_event(event));
+    let generation = GENERATION.with(|g| {
+        g.set(g.get() + 1);
+        g.get()
+    });
+    let started = share::Receiver::start(config, move |event| {
+        let _ = slint::invoke_from_event_loop(move || on_receive_event(generation, event));
     });
     match started {
         Ok(receiver) => {
@@ -150,6 +160,7 @@ fn start_receiving(app: &Rc<App>, name: String, dir: PathBuf) {
             RECEIVING.with(|r| {
                 *r.borrow_mut() = Some(Receiving {
                     receiver: Rc::new(receiver),
+                    generation,
                     name,
                     dir,
                     until: None,
@@ -171,6 +182,13 @@ fn stop_receiving() {
     // still be answered and finish.
     if let Some(r) = RECEIVING.with(|r| r.borrow_mut().take()) {
         r.receiver.retire();
+        RETIRED.with(|list| {
+            let mut list = list.borrow_mut();
+            list.push((r.generation, r.receiver));
+            if list.len() > 4 {
+                list.remove(0);
+            }
+        });
     }
 }
 
@@ -221,9 +239,27 @@ fn close_incoming(id: u64) {
     }
 }
 
-fn on_receive_event(event: share::ReceiveEvent) {
+fn on_receive_event(generation: u64, event: share::ReceiveEvent) {
     match event {
         share::ReceiveEvent::Request(request) => {
+            let current = RECEIVING.with(|r| {
+                r.borrow()
+                    .as_ref()
+                    .is_some_and(|r| r.generation == generation)
+            });
+            if !current {
+                // Receiving was turned off after this sender asked.
+                let old = RETIRED.with(|l| {
+                    l.borrow()
+                        .iter()
+                        .find(|(g, _)| *g == generation)
+                        .map(|(_, r)| r.clone())
+                });
+                if let Some(old) = old {
+                    old.respond(request.id, false);
+                }
+                return;
+            }
             extend_visibility();
             show_request(request);
         }

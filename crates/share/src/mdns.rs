@@ -212,48 +212,62 @@ pub struct Advertiser {
 }
 
 impl Advertiser {
-    pub fn start(endpoint_id: [u8; 4], device: &DeviceInfo, port: u16) -> Result<Self, Error> {
+    /// Announces `port`; `ipv6` says whether the listener takes IPv6 connections (if not,
+    /// only IPv4 addresses are announced).
+    pub fn start(
+        endpoint_id: [u8; 4],
+        device: &DeviceInfo,
+        port: u16,
+        ipv6: bool,
+    ) -> Result<Self, Error> {
         let daemon = new_daemon()?;
+        if !ipv6 && let Err(e) = daemon.disable_interface(IfKind::IPv6) {
+            log::debug!("mDNS: can't skip IPv6: {e}");
+        }
         let id = String::from_utf8_lossy(&endpoint_id).into_owned();
         let instance = endpoint::instance_name(&endpoint_id);
         let host = format!("snaptern-{}.local.", id.to_ascii_lowercase());
         let info = endpoint::base64url_encode(&endpoint::encode_info(device));
-        let service = ServiceInfo::new(
+        let service = match ServiceInfo::new(
             SERVICE_TYPE,
             &instance,
             &host,
             "",
             port,
             &[("n", info.as_str())][..],
-        )
-        .map_err(|e| Error::Mdns(e.to_string()))?
-        .enable_addr_auto();
-        let fullname = service.get_fullname().to_string();
+        ) {
+            Ok(s) => s.enable_addr_auto(),
+            Err(e) => {
+                let _ = daemon.shutdown();
+                return Err(Error::Mdns(e.to_string()));
+            }
+        };
+        let mut advertiser = Self {
+            daemon: daemon.clone(),
+            fullname: service.get_fullname().to_string(),
+            stop: None,
+            thread: None,
+        };
+        // From here on, dropping `advertiser` on an error withdraws the service.
         daemon
             .register(service.clone())
             .map_err(|e| Error::Mdns(e.to_string()))?;
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
         let thread = std::thread::Builder::new()
             .name("nearby-announce".into())
-            .spawn({
-                let daemon = daemon.clone();
-                move || {
-                    let started = std::time::Instant::now();
-                    let delay = || reannounce_delay(started.elapsed());
-                    while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(delay()) {
-                        // Registering the same service again announces it right away.
-                        if let Err(e) = daemon.register(service.clone()) {
-                            log::debug!("mDNS: announcing again failed: {e}");
-                        }
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let delay = || reannounce_delay(started.elapsed());
+                while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(delay()) {
+                    // Registering the same service again announces it right away.
+                    if let Err(e) = daemon.register(service.clone()) {
+                        log::debug!("mDNS: announcing again failed: {e}");
                     }
                 }
             })?;
-        Ok(Self {
-            daemon,
-            fullname,
-            stop: Some(stop),
-            thread: Some(thread),
-        })
+        advertiser.stop = Some(stop);
+        advertiser.thread = Some(thread);
+        Ok(advertiser)
     }
 }
 
@@ -277,11 +291,15 @@ impl Drop for Advertiser {
         if let Ok(done) = self.daemon.unregister(&self.fullname) {
             // Let the goodbye packets go out before the daemon stops.
             let _ = done.recv_timeout(Duration::from_secs(1));
-            // mdns-sd sends the goodbye twice; the second one is scheduled after the
-            // acknowledgment, so give it time before shutting down.
+            // mdns-sd sends the goodbye twice; the second one is scheduled 120 ms after
+            // the acknowledgment, so give it time before shutting down.
             std::thread::sleep(Duration::from_millis(250));
         }
-        let _ = self.daemon.shutdown();
+        // Wait for the daemon to stop, so a receiver started right after this one (same
+        // name) is never followed by this one's late goodbye.
+        if let Ok(stopped) = self.daemon.shutdown() {
+            let _ = stopped.recv_timeout(Duration::from_secs(1));
+        }
     }
 }
 
