@@ -21,9 +21,12 @@
 //!   [`Receiver::respond`]; files land in `ReceiverConfig::save_dir`.
 //!   [`Receiver::retire`] stops announcing and taking new senders while answered
 //!   requests finish.
+//! * [`wake_nearby_devices`] → [`Wake`] (drop to stop): Bluetooth signal that makes
+//!   nearby Android devices visible while this computer wants to send (Linux).
 //! * [`airdrop`]: [`airdrop::availability`] and [`airdrop::send`].
 
 pub mod airdrop;
+mod ble;
 mod conn;
 mod crypto;
 mod endpoint;
@@ -32,6 +35,7 @@ mod proto;
 mod receive;
 mod send;
 
+pub use ble::{Wake, wake_nearby_devices};
 pub use endpoint::{DeviceInfo, DeviceKind};
 pub use mdns::{Discovery, DiscoveryEvent, Peer, discover};
 pub use receive::{
@@ -54,6 +58,8 @@ pub enum Error {
     Cancelled,
     #[error("network discovery failed: {0}")]
     Mdns(String),
+    #[error("{0}")]
+    Bluetooth(String),
 }
 
 /// The name other devices see for this computer when none is set: the host name, cleaned

@@ -189,6 +189,11 @@ export component NearbyWindow inherits Window {
     in property <[NearbyDevice]> devices;
     // A one-line problem with the network (mDNS couldn't start), shown instead of the list.
     in property <string> problem;
+    // Under "Looking for nearby devices…": what to do on the other device.
+    in property <string> hint: "Open Quick Share on the phone or computer you want to send to. It must be on the same Wi-Fi network and visible to everyone.";
+    // Devices that answered but are hidden ("Contacts" visibility); shown while the list is
+    // empty and as a line under it otherwise.
+    in property <string> hidden-note;
     // AirDrop: 0 unavailable (note + link), 1 system window (macOS), 2 OpenDrop (in the list).
     in property <int> airdrop-mode;
     in property <string> airdrop-note;
@@ -262,7 +267,17 @@ export component NearbyWindow inherits Window {
             property <int> columns: max(1, floor((self.width - 24px) / 108px));
 
             if root.devices.length > 0: Flickable {
-                content-height: ceil(root.devices.length / list.columns) * 136px + 24px;
+                content-height: ceil(root.devices.length / list.columns) * 136px + 24px + (root.hidden-note != "" ? 44px : 0px);
+                if root.hidden-note != "": Text {
+                    x: 20px;
+                    y: 12px + ceil(root.devices.length / list.columns) * 136px;
+                    width: list.width - 40px;
+                    text: root.hidden-note;
+                    font-size: Theme.font-small + 1px;
+                    color: Theme.text-secondary;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
                 for device[i] in root.devices: DeviceTile {
                     x: 12px + mod(i, list.columns) * 108px + (list.width - 24px - list.columns * 108px) / 2;
                     y: 12px + floor(i / list.columns) * 136px;
@@ -295,7 +310,7 @@ export component NearbyWindow inherits Window {
                     wrap: word-wrap;
                 }
                 Text {
-                    text: "Open Quick Share on the phone or computer you want to send to. It must be on the same Wi-Fi network and visible to everyone.";
+                    text: root.hidden-note != "" ? root.hidden-note : root.hint;
                     font-size: Theme.font-small + 1px;
                     color: Theme.text-secondary;
                     horizontal-alignment: center;

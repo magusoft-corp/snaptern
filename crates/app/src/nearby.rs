@@ -674,6 +674,10 @@ struct Sheet {
     devices: Rc<VecModel<NearbyDevice>>,
     entries: RefCell<Vec<Entry>>,
     discovery: RefCell<Option<share::Discovery>>,
+    /// Bluetooth signal that makes nearby Android devices visible, while the sheet is open.
+    wake: RefCell<Option<share::Wake>>,
+    /// Quick Share devices nearby that are hidden from this computer.
+    hidden: RefCell<std::collections::HashSet<String>>,
     #[cfg(unix)]
     airdrop_finder: RefCell<Option<share::airdrop::Finder>>,
 }
@@ -756,6 +760,8 @@ fn new_sheet(app: &Rc<App>) -> Rc<Sheet> {
         devices,
         entries: RefCell::new(Vec::new()),
         discovery: RefCell::new(None),
+        wake: RefCell::new(None),
+        hidden: RefCell::new(Default::default()),
         #[cfg(unix)]
         airdrop_finder: RefCell::new(None),
     });
@@ -848,7 +854,56 @@ fn load_preview(path: PathBuf) {
     });
 }
 
+/// Sends the Bluetooth wake-up off the UI thread (D-Bus calls) and keeps it with the sheet.
+fn start_wake(sheet: &Rc<Sheet>) {
+    let window = sheet.window.as_weak();
+    std::thread::Builder::new()
+        .name("nearby-wake".into())
+        .spawn(move || {
+            let wake = match share::wake_nearby_devices() {
+                Ok(w) => w,
+                Err(e) => return log::info!("nearby: no Bluetooth wake-up: {e}"),
+            };
+            log::info!("nearby: Bluetooth wake-up on {}", wake.adapter());
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(sheet) = SHEET.with(|s| s.borrow().clone()) else {
+                    return;
+                };
+                if window.upgrade().is_none() {
+                    return;
+                }
+                sheet.window.set_hint(WAKE_HINT.into());
+                *sheet.wake.borrow_mut() = Some(wake);
+            });
+        })
+        .ok();
+}
+
+/// The empty-list hint while Bluetooth wakes devices up.
+const WAKE_HINT: &str = "Nearby Android phones and tablets appear by themselves when their Quick Share is visible to everyone. Others: open Quick Share on the device you want to send to.";
+
+fn hidden_note(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => "A device nearby is hidden. On it, open Quick Share and set who can share with it to Everyone.".into(),
+        n => format!("{n} devices nearby are hidden. On the one you want, open Quick Share and set who can share with it to Everyone."),
+    }
+}
+
+fn set_hidden(sheet: &Sheet, id: String, hidden: bool) {
+    let mut set = sheet.hidden.borrow_mut();
+    let changed = if hidden {
+        set.insert(id)
+    } else {
+        set.remove(&id)
+    };
+    if changed {
+        sheet.window.set_hidden_note(hidden_note(set.len()).into());
+    }
+}
+
 fn start_discovery(sheet: &Rc<Sheet>) {
+    start_wake(sheet);
     match share::discover(|event| {
         let _ = slint::invoke_from_event_loop(move || on_discovery(event));
     }) {
@@ -889,6 +944,10 @@ fn on_discovery(event: share::DiscoveryEvent) {
             if Some(&peer.id) == own.as_ref() {
                 return;
             }
+            if let Some(sheet) = SHEET.with(|s| s.borrow().clone()) {
+                // It switched to visible.
+                set_hidden(&sheet, peer.id.clone(), false);
+            }
             let name = peer.device.name.clone();
             let kind = kind_code(peer.device.kind);
             add_device(
@@ -899,10 +958,30 @@ fn on_discovery(event: share::DiscoveryEvent) {
                 false,
             );
         }
+        share::DiscoveryEvent::Hidden(id) => {
+            if Some(&id) == own.as_ref() {
+                return;
+            }
+            let Some(sheet) = SHEET.with(|s| s.borrow().clone()) else {
+                return;
+            };
+            // Visible before, hidden now: it can't receive any more.
+            let pos = sheet
+                .entries
+                .borrow()
+                .iter()
+                .position(|e| e.key == id && e.state == 0);
+            if let Some(i) = pos {
+                sheet.entries.borrow_mut().remove(i);
+                sheet.devices.remove(i);
+            }
+            set_hidden(&sheet, id, true);
+        }
         share::DiscoveryEvent::Lost(id) => {
             let Some(sheet) = SHEET.with(|s| s.borrow().clone()) else {
                 return;
             };
+            set_hidden(&sheet, id.clone(), false);
             let pos = sheet
                 .entries
                 .borrow()
@@ -1157,6 +1236,10 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     let devices = Rc::new(VecModel::<NearbyDevice>::default());
     w.set_devices(ModelRc::from(devices.clone()));
     shot("nearby-searching", w.window(), 480, 400);
+    w.set_hint(WAKE_HINT.into());
+    shot("nearby-searching-bluetooth", w.window(), 480, 400);
+    w.set_hidden_note(hidden_note(1).into());
+    shot("nearby-searching-hidden", w.window(), 480, 400);
 
     let row = |name: &str, kind: i32, state: i32, status: &str, progress: f32| NearbyDevice {
         name: name.into(),
@@ -1175,7 +1258,11 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
         row("Anna’s Phone", 1, 5, "Declined", 0.0),
         row("Chromebook", 3, 0, "", 0.0),
     ]);
+    w.set_hidden_note(SharedString::new());
     shot("nearby-devices", w.window(), 480, 400);
+    w.set_hidden_note(hidden_note(2).into());
+    shot("nearby-devices-hidden", w.window(), 480, 520);
+    w.set_hidden_note(SharedString::new());
     w.set_airdrop_mode(1);
     w.set_airdrop_note(SharedString::new());
     w.global::<crate::Theme>().invoke_set_appearance(2);

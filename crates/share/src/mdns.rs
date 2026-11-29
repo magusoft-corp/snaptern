@@ -29,7 +29,10 @@ pub struct Peer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiscoveryEvent {
     Found(Peer),
-    /// The device with this endpoint ID stopped accepting files.
+    /// A Quick Share device with this endpoint ID is nearby but hidden: its visibility is
+    /// "Contacts" or "Your devices", which need a Google account to send to.
+    Hidden(String),
+    /// The device with this endpoint ID stopped accepting files (or left, if hidden).
     Lost(String),
 }
 
@@ -65,17 +68,20 @@ pub fn discover(
                     };
                     match event {
                         ServiceEvent::ServiceResolved(info) => {
-                            let Some(peer) = peer_from(
+                            let txt_n = info.get_property_val_str("n");
+                            if let Some(peer) = peer_from(
                                 &info.fullname,
-                                info.get_property_val_str("n"),
+                                txt_n,
                                 info.addresses.iter().map(|a| a.to_ip_addr()),
                                 info.port,
                                 &local,
-                            ) else {
-                                continue;
-                            };
-                            known.insert(info.fullname.clone(), peer.id.clone());
-                            on_event(DiscoveryEvent::Found(peer));
+                            ) {
+                                known.insert(info.fullname.clone(), peer.id.clone());
+                                on_event(DiscoveryEvent::Found(peer));
+                            } else if let Some(id) = hidden_id(&info.fullname, txt_n) {
+                                known.insert(info.fullname.clone(), id.clone());
+                                on_event(DiscoveryEvent::Hidden(id));
+                            }
                         }
                         ServiceEvent::ServiceRemoved(_, fullname) => {
                             if let Some(id) = known.remove(&fullname) {
@@ -134,6 +140,16 @@ fn peer_from(
             .map(|ip| SocketAddr::new(ip, port))
             .collect(),
     })
+}
+
+/// The endpoint ID of a Quick Share service whose device info says it is hidden.
+fn hidden_id(fullname: &str, txt_n: Option<&str>) -> Option<String> {
+    let id = endpoint::endpoint_id_of(fullname.split('.').next()?)?;
+    let visible = txt_n
+        .and_then(endpoint::base64url_decode)
+        .and_then(|info| endpoint::decode_info(&info))
+        .is_some();
+    (!visible).then_some(id)
 }
 
 /// IPv4 address and netmask of each non-virtual interface of this computer.
@@ -346,6 +362,12 @@ mod tests {
         let one = || [v4].into_iter();
         assert!(peer_from("printer._ipp._tcp.local.", Some(&n), one(), 1, &lan).is_none());
         assert!(peer_from(&fullname, None, one(), 1, &lan).is_none());
+        // A phone set to "Contacts" announces itself without a name.
+        let hidden = endpoint::base64url_encode(&[0x32; 17]);
+        assert!(peer_from(&fullname, Some(&hidden), one(), 1, &lan).is_none());
+        assert_eq!(hidden_id(&fullname, Some(&hidden)).as_deref(), Some("Zx91"));
+        assert_eq!(hidden_id(&fullname, Some(&n)), None);
+        assert_eq!(hidden_id("printer._ipp._tcp.local.", None), None);
         assert!(peer_from(&fullname, Some(&n), std::iter::empty(), 1, &lan).is_none());
     }
 
