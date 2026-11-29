@@ -3,6 +3,7 @@
 //! stdout carries only protocol messages; logs go to stderr.
 
 fn main() {
+    snaptern_media::image_codec::register_image_hooks();
     snaptern_tools::mcp::run_worker_if_requested();
     if let Some(arg) = std::env::args().nth(1) {
         match arg.as_str() {

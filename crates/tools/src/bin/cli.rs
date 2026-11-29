@@ -162,16 +162,21 @@ enum Cmd {
         foreground: String,
         background: String,
     },
-    /// Convert images (PNG/JPG/WebP) and .snaptern projects; the extension picks the format.
+    /// Convert images (PNG/JPG/WebP/AVIF/HEIC/JPEG XL; BMP/GIF/TIFF in) and .snaptern
+    /// projects; the output extension picks the format.
     Convert {
         input: PathBuf,
         output: PathBuf,
-        /// JPG/WebP quality 1-100.
+        /// Quality 1-100: jpg (default 90), avif and heic (default 50), jxl (default 100 =
+        /// lossless). PNG and WebP are always lossless.
         #[arg(long)]
         quality: Option<u8>,
         /// Longest side in px.
         #[arg(long)]
         max_size: Option<u32>,
+        /// png, jpg, webp, avif, heic or jxl (adds the extension when OUTPUT has none).
+        #[arg(long)]
+        format: Option<String>,
     },
     /// Record the screen, a window or a region for a fixed duration (MP4).
     Record {
@@ -443,6 +448,7 @@ impl VideoStyleArgs {
 }
 
 fn main() {
+    snaptern_media::image_codec::register_image_hooks();
     snaptern_tools::mcp::run_worker_if_requested();
     std::panic::set_hook(Box::new(|info| {
         let message = info.payload_as_str().unwrap_or("panic");
@@ -680,12 +686,14 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             output,
             quality,
             max_size,
+            format,
         } => {
             let params = image_ops::ConvertParams {
                 input,
                 output,
                 quality,
                 max_size,
+                format,
             };
             emit_image(json, &image_ops::convert(&params)?)
         }

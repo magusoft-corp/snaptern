@@ -92,6 +92,7 @@ impl App {
             let app = self.clone();
             crate::wl_clipboard::start_early(move || app.dispatch(command));
             slint::run_event_loop_until_quit()?;
+            crate::image_save::wait_pending();
             return Ok(());
         }
         if cfg!(target_os = "macos") && command == Command::Home {
@@ -107,6 +108,7 @@ impl App {
             self.dispatch(command);
         }
         slint::run_event_loop_until_quit()?;
+        crate::image_save::wait_pending();
         Ok(())
     }
 

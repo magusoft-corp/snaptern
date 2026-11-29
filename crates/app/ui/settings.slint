@@ -1,5 +1,5 @@
 import { Theme, PillButton, Segmented, GroupBox, FormRow, Sheet, Toggle } from "theme.slint";
-import { ScrollView, Slider, CheckBox } from "std-widgets.slint";
+import { ScrollView, Slider, CheckBox, ComboBox } from "std-widgets.slint";
 
 export struct ShortcutRow {
     id: string,
@@ -425,7 +425,12 @@ export component SettingsWindow inherits Window {
     in property <string> filename-preview;
     in property <[string]> template-tokens;
     in-out property <int> image-format;
-    in-out property <float> jpeg-quality: 90;
+    // Labels of the save formats, the hint for the chosen one, and its quality.
+    in property <[string]> image-formats: ["PNG", "JPEG", "WebP", "AVIF", "HEIC", "JPEG XL"];
+    in property <string> image-format-hint;
+    in property <bool> format-has-quality;
+    in property <bool> format-lossless-at-max;
+    in-out property <float> format-quality: 90;
 
     // Capture
     in-out property <int> delay-index;
@@ -764,36 +769,44 @@ export component SettingsWindow inherits Window {
 
                         RowSeparator { }
 
-                        SegmentedRow {
+                        FormRow {
                             label: "Image format";
-                            items: ["PNG", "JPEG", "WebP"];
-                            current <=> root.image-format;
-                            changed(i) => { root.set-int("image-format", i); }
+                            detail: root.image-format-hint;
+                            min-height: 52px;
+                            VerticalLayout {
+                                alignment: center;
+                                ComboBox {
+                                    width: 140px;
+                                    model: root.image-formats;
+                                    current-index <=> root.image-format;
+                                    selected => { root.set-int("image-format", self.current-index); }
+                                }
+                            }
                         }
 
                         RowSeparator { }
 
                         FormRow {
-                            label: "JPEG quality";
-                            opacity: root.image-format == 1 ? 1 : 0.45;
+                            label: "Quality";
+                            opacity: root.format-has-quality ? 1 : 0.45;
                             HorizontalLayout {
                                 spacing: 10px;
                                 VerticalLayout {
                                     alignment: center;
                                     Slider {
                                         width: 180px;
-                                        enabled: root.image-format == 1;
-                                        minimum: 10;
+                                        enabled: root.format-has-quality;
+                                        minimum: 1;
                                         maximum: 100;
                                         step: 1;
-                                        value <=> root.jpeg-quality;
-                                        changed(v) => { root.set-int("jpeg-quality", round(v)); }
+                                        value <=> root.format-quality;
+                                        changed(v) => { root.set-int("format-quality", round(v)); }
                                     }
                                 }
 
                                 Text {
-                                    width: 30px;
-                                    text: round(root.jpeg-quality);
+                                    width: 58px;
+                                    text: !root.format-has-quality || (root.format-lossless-at-max && root.format-quality >= 100) ? "Lossless" : "\{round(root.format-quality)}";
                                     font-size: Theme.font-body;
                                     color: Theme.text-secondary;
                                     horizontal-alignment: right;

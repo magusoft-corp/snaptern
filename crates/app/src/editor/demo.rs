@@ -522,4 +522,21 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     win.window.invoke_set_dark(false);
     win.save_prompt_answered(2);
     win.ed.borrow_mut().path = None;
+
+    // Export sheet: AVIF with its quality and file size, then JPEG XL lossless (dark).
+    win.export_sheet_demo(
+        snaptern_core::settings::ImageFormat::Avif,
+        "File size: about 84 KB",
+    );
+    prepare(&win);
+    shot("editor-export-avif", win.window.window(), W, H);
+    win.export_sheet_demo(
+        snaptern_core::settings::ImageFormat::Jxl,
+        "File size: about 284 KB",
+    );
+    win.window.invoke_set_dark(true);
+    prepare(&win);
+    shot("editor-export-jxl-dark", win.window.window(), W, H);
+    win.window.invoke_set_dark(false);
+    win.window.set_export_open(false);
 }

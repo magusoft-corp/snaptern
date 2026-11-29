@@ -9,6 +9,7 @@ pub fn to_slint(img: &RgbaImage) -> Image {
     Image::from_rgba8(buffer)
 }
 
+/// Opens any supported image (PNG, JPEG, WebP, AVIF, HEIC/HEIF, JPEG XL, BMP, GIF, TIFF).
 pub fn load(path: &std::path::Path) -> anyhow::Result<RgbaImage> {
-    Ok(image::open(path)?.into_rgba8())
+    Ok(snaptern_media::image_codec::open_image(path)?)
 }

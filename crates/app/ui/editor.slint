@@ -9,6 +9,7 @@ import {
 import { Inspector } from "editor-inspector.slint";
 import { BackdropModel, BackdropTile } from "backdrop-panel.slint";
 import { OcrSheet } from "editor-ocr.slint";
+import { ExportSheet } from "editor-export.slint";
 
 export component EditorWindow inherits Window {
     title: root.doc-title + (root.modified ? " — Edited" : "");
@@ -111,6 +112,20 @@ export component EditorWindow inherits Window {
     // ----- save changes sheet (closing with unsaved edits) -----
     in property <bool> save-prompt-open;
     in property <string> save-prompt-title;
+
+    // ----- export sheet (format and quality before the save dialog) -----
+    in property <bool> export-open;
+    in property <[string]> export-formats;
+    in-out property <int> export-format;
+    in property <string> export-hint;
+    in property <bool> export-has-quality;
+    in property <bool> export-lossless-at-max;
+    in-out property <float> export-quality: 90;
+    in property <string> export-size;
+    callback export-format-changed(int);
+    callback export-quality-changed(float);
+    // true = Export…, false = Cancel.
+    callback export-answered(bool);
 
     callback tool-clicked(int);
     callback action(string);
@@ -1063,6 +1078,24 @@ export component EditorWindow inherits Window {
             frame: root.tip-frame;
             window-width: root.width;
             window-height: root.height;
+        }
+
+        // ================= Export sheet (modal) =================
+        ExportSheet {
+            width: root.width;
+            height: root.height;
+            open: root.export-open;
+            formats: root.export-formats;
+            format <=> root.export-format;
+            hint: root.export-hint;
+            has-quality: root.export-has-quality;
+            lossless-at-max: root.export-lossless-at-max;
+            quality <=> root.export-quality;
+            size-text: root.export-size;
+            format-changed(i) => { root.export-format-changed(i); }
+            quality-changed(q) => { root.export-quality-changed(q); }
+            export => { root.export-answered(true); }
+            cancel => { root.export-answered(false); }
         }
 
         // ================= Save changes sheet (modal, above everything) =================

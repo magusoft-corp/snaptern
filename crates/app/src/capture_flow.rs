@@ -389,10 +389,28 @@ pub fn save_image_taken(
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    encode(image, settings.image_format, settings.jpeg_quality, &path)?;
+    let format = settings.image_format;
+    let quality = settings.quality_for(format);
+    if crate::image_save::is_quick(format) {
+        encode(image, format, quality, &path)?;
+        app.add_recent(path.clone());
+    } else {
+        // AVIF, HEIC and JPEG XL take up to a second: the file appears shortly after,
+        // and a failure is reported then.
+        let weak = Rc::downgrade(app);
+        let written = path.clone();
+        crate::image_save::write_soon(image.clone(), format, quality, path.clone(), move |r| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            match r {
+                Ok(()) => app.add_recent(written),
+                Err(e) => crate::toast::show_error(&save_failed(&app, &e)),
+            }
+        });
+    }
     app.settings.borrow_mut().counter = settings.counter + 1;
     app.save_settings();
-    app.add_recent(path.clone());
     Ok(path)
 }
 
@@ -424,47 +442,28 @@ pub fn save_path(
 }
 
 fn unique_path(dir: &Path, name: &str, ext: &str) -> PathBuf {
+    let free = |p: &PathBuf| !p.exists() && !crate::image_save::is_pending(p);
     let first = dir.join(format!("{name}.{ext}"));
-    if !first.exists() {
+    if free(&first) {
         return first;
     }
     (2..)
         .map(|i| dir.join(format!("{name} ({i}).{ext}")))
-        .find(|p| !p.exists())
+        .find(free)
         .unwrap_or(first)
 }
 
+/// Encodes `image` into `path` in `format` on this thread (`quality` 1–100 for JPEG, AVIF,
+/// HEIC and JPEG XL). Never leaves a half-written file.
 pub fn encode(
     image: &image::RgbaImage,
     format: ImageFormat,
-    jpeg_quality: u8,
+    quality: u8,
     path: &Path,
 ) -> anyhow::Result<()> {
-    use image::ImageEncoder;
-    let file = std::fs::File::create(path)?;
-    let mut out = std::io::BufWriter::new(file);
-    let (w, h) = image.dimensions();
-    match format {
-        ImageFormat::Png => image::codecs::png::PngEncoder::new_with_quality(
-            &mut out,
-            image::codecs::png::CompressionType::Fast,
-            image::codecs::png::FilterType::Adaptive,
-        )
-        .write_image(image.as_raw(), w, h, image::ExtendedColorType::Rgba8)?,
-        ImageFormat::Jpeg => {
-            let rgb = image::DynamicImage::ImageRgba8(image.clone()).to_rgb8();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, jpeg_quality.clamp(1, 100))
-                .write_image(rgb.as_raw(), w, h, image::ExtendedColorType::Rgb8)?
-        }
-        ImageFormat::Webp => image::codecs::webp::WebPEncoder::new_lossless(&mut out).write_image(
-            image.as_raw(),
-            w,
-            h,
-            image::ExtendedColorType::Rgba8,
-        )?,
-    }
-    std::io::Write::flush(&mut out)?;
-    Ok(())
+    Ok(snaptern_media::image_codec::write_image(
+        image, format, quality, path,
+    )?)
 }
 
 // -------------------------------------------------------------- recording
@@ -604,10 +603,13 @@ mod tests {
     fn encodes_every_format() {
         let dir = tempfile_dir();
         let img = image::RgbaImage::from_pixel(8, 6, image::Rgba([10, 20, 30, 255]));
-        for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Webp] {
+        for format in ImageFormat::ALL
+            .into_iter()
+            .filter(|f| snaptern_media::image_codec::can_encode(*f))
+        {
             let path = dir.join(format!("x.{}", format.extension()));
             encode(&img, format, 80, &path).unwrap();
-            let back = image::open(&path).unwrap();
+            let back = crate::imaging::load(&path).unwrap();
             assert_eq!((back.width(), back.height()), (8, 6));
         }
         let _ = std::fs::remove_dir_all(dir);

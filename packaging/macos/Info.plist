@@ -47,6 +47,10 @@
                 <string>com.microsoft.bmp</string>
                 <string>com.compuserve.gif</string>
                 <string>public.tiff</string>
+                <string>public.avif</string>
+                <string>public.heic</string>
+                <string>public.heif</string>
+                <string>public.jpeg-xl</string>
             </array>
         </dict>
     </array>

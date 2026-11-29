@@ -58,7 +58,7 @@ pub fn entry_text(exec: &Path) -> String {
          Icon={APP_ID}\n\
          Terminal=false\n\
          NoDisplay=true\n\
-         MimeType=image/png;image/jpeg;image/webp;image/bmp;image/gif;image/tiff;\n\
+         MimeType=image/png;image/jpeg;image/webp;image/bmp;image/gif;image/tiff;image/avif;image/heic;image/heif;image/jxl;\n\
          Categories=Graphics;2DGraphics;RasterGraphics;\n\
          X-Snaptern-Generated=true\n",
         quote(exec)

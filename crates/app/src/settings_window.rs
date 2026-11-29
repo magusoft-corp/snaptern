@@ -365,12 +365,9 @@ fn populate(app: &Rc<App>, ui: &SettingsUi, live: bool) {
     w.set_filename_preview(filename_preview(&s).into());
     let tokens: Vec<SharedString> = template::TOKENS.iter().map(|t| (*t).into()).collect();
     w.set_template_tokens(ModelRc::from(tokens.as_slice()));
-    w.set_image_format(match s.image_format {
-        ImageFormat::Png => 0,
-        ImageFormat::Jpeg => 1,
-        ImageFormat::Webp => 2,
-    });
-    w.set_jpeg_quality(f32::from(s.jpeg_quality));
+    let labels: Vec<SharedString> = ImageFormat::ALL.iter().map(|f| f.label().into()).collect();
+    w.set_image_formats(ModelRc::from(labels.as_slice()));
+    show_image_format(w, &s);
 
     w.set_delay_index(
         DELAYS
@@ -507,14 +504,14 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
                         }
                     }
                     "image-format" => {
-                        s.image_format = match value {
-                            1 => ImageFormat::Jpeg,
-                            2 => ImageFormat::Webp,
-                            _ => ImageFormat::Png,
-                        }
+                        s.image_format = usize::try_from(value)
+                            .ok()
+                            .and_then(|i| ImageFormat::ALL.get(i).copied())
+                            .unwrap_or_default();
                     }
-                    "jpeg-quality" => {
-                        s.jpeg_quality = value.clamp(1, 100) as u8;
+                    "format-quality" => {
+                        let format = s.image_format;
+                        s.set_quality_for(format, value.clamp(1, 100) as u8);
                         later = true;
                     }
                     "delay-index" => s.delay_seconds = DELAYS[value.clamp(0, 3) as usize],
@@ -526,9 +523,11 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
             }
             match key.as_str() {
                 "appearance" => apply_appearance(app.settings.borrow().theme),
-                "image-format" => ui
-                    .window
-                    .set_filename_preview(filename_preview(&app.settings.borrow()).into()),
+                "image-format" => {
+                    let s = app.settings.borrow();
+                    ui.window.set_filename_preview(filename_preview(&s).into());
+                    show_image_format(&ui.window, &s);
+                }
                 _ => {}
             }
             if later {
@@ -1099,6 +1098,29 @@ fn insert_at(text: &str, cursor: usize, token: &str) -> (String, usize) {
     (out, at + token.len())
 }
 
+/// The default image format, its one-line hint and its quality.
+fn show_image_format(w: &SettingsWindow, s: &Settings) {
+    let format = s.image_format;
+    let index = ImageFormat::ALL
+        .iter()
+        .position(|f| *f == format)
+        .unwrap_or(0);
+    w.set_image_format(index as i32);
+    let hint =
+        if crate::image_save::is_quick(format) || snaptern_media::image_codec::can_encode(format) {
+            format.hint().to_string()
+        } else {
+            format!(
+                "This installation can't save {} files: its FFmpeg lacks the encoder.",
+                format.label()
+            )
+        };
+    w.set_image_format_hint(hint.into());
+    w.set_format_has_quality(format.has_quality());
+    w.set_format_lossless_at_max(format == ImageFormat::Jxl);
+    w.set_format_quality(f32::from(s.quality_for(format)));
+}
+
 fn filename_preview(s: &Settings) -> String {
     let name = template::render(
         &s.filename_template,
@@ -1528,6 +1550,19 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     for (section, name) in names.iter().enumerate() {
         w.set_section(section as i32);
         shot(name, w.window(), 760, 560);
+    }
+
+    // AVIF as the default format: its hint and quality slider.
+    w.set_section(0);
+    {
+        let mut s = app.settings.borrow().clone();
+        s.image_format = ImageFormat::Avif;
+        show_image_format(w, &s);
+        shot("settings-general-avif", w.window(), 760, 1040);
+        s.image_format = ImageFormat::Jxl;
+        show_image_format(w, &s);
+        shot("settings-general-jxl", w.window(), 760, 1040);
+        show_image_format(w, &app.settings.borrow());
     }
 
     // Extra states: recording a shortcut on Wayland, the licenses sheet and dark mode.

@@ -267,10 +267,7 @@ impl EditorWin {
     fn backdrop_choose_image(self: &Rc<Self>) {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Choose Backdrop Picture")
-            .add_filter(
-                "Images",
-                &["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"],
-            )
+            .add_filter("Images", snaptern_media::image_codec::OPEN_EXTENSIONS)
             .pick_file()
         else {
             return;

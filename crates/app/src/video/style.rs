@@ -1507,10 +1507,7 @@ impl Editor {
     fn backdrop_choose_image(self: &Rc<Self>) {
         let dialog = rfd::AsyncFileDialog::new()
             .set_title("Choose a background picture")
-            .add_filter(
-                "Images",
-                &["png", "jpg", "jpeg", "webp", "bmp", "tiff", "gif"],
-            );
+            .add_filter("Images", snaptern_media::image_codec::OPEN_EXTENSIONS);
         let weak = Rc::downgrade(self);
         let _ = slint::spawn_local(async move {
             let Some(file) = dialog.pick_file().await else {

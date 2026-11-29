@@ -1,0 +1,161 @@
+// "Export As…" sheet: file format, quality and the resulting file size, before the save
+// dialog picks the location (like Preview's Export sheet).
+import { Theme, PillButton, Sheet } from "theme.slint";
+import { ComboBox, Slider } from "std-widgets.slint";
+
+export component ExportSheet inherits Rectangle {
+    in property <bool> open;
+    in property <[string]> formats;
+    in-out property <int> format;
+    in property <string> hint;
+    in property <bool> has-quality;
+    // Quality 100 means lossless (JPEG XL).
+    in property <bool> lossless-at-max;
+    in-out property <float> quality: 90;
+    // "About 84 KB", "Estimating…" or empty.
+    in property <string> size-text;
+    in property <length> top: Theme.toolbar-height;
+    callback format-changed(int);
+    callback quality-changed(float);
+    callback export();
+    callback cancel();
+
+    visible: open || sheet.visible;
+
+    changed open => {
+        if (open) {
+            keys.focus();
+        }
+    }
+
+    sheet := Sheet {
+        width: 100%;
+        height: 100%;
+        open: root.open;
+        sheet-width: 440px;
+        top: root.top;
+        dismissed => { root.cancel(); }
+
+        keys := FocusScope {
+            enabled: root.open;
+            key-pressed(ev) => {
+                if (ev.text == Key.Return || ev.text == "\n") {
+                    root.export();
+                } else if (ev.text == Key.Escape) {
+                    root.cancel();
+                }
+                accept
+            }
+
+            VerticalLayout {
+                padding: 20px;
+                padding-top: 18px;
+                padding-bottom: 16px;
+                spacing: 12px;
+
+                Text {
+                    text: "Export";
+                    font-size: Theme.font-body;
+                    font-weight: 700;
+                    color: Theme.text;
+                    accessible-role: text;
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text {
+                        width: 64px;
+                        text: "Format";
+                        font-size: Theme.font-body;
+                        color: Theme.text;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+
+                    ComboBox {
+                        width: 160px;
+                        model: root.formats;
+                        current-index <=> root.format;
+                        selected => { root.format-changed(self.current-index); }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 76px;
+                    Text {
+                        text: root.hint;
+                        font-size: Theme.font-small;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    opacity: root.has-quality ? 1 : 0.45;
+                    Text {
+                        width: 64px;
+                        text: "Quality";
+                        font-size: Theme.font-body;
+                        color: Theme.text;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Slider {
+                            width: 220px;
+                            enabled: root.has-quality;
+                            minimum: 1;
+                            maximum: 100;
+                            step: 1;
+                            value <=> root.quality;
+                            changed(v) => { root.quality-changed(round(v)); }
+                        }
+                    }
+
+                    Text {
+                        min-width: 60px;
+                        text: !root.has-quality || (root.lossless-at-max && root.quality >= 100) ? "Lossless" : "\{round(root.quality)}";
+                        font-size: Theme.font-body;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 76px;
+                    Text {
+                        text: root.size-text;
+                        font-size: Theme.font-small;
+                        color: Theme.text-secondary;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    padding-top: 6px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+
+                    PillButton {
+                        text: "Cancel";
+                        clicked => { root.cancel(); }
+                    }
+
+                    PillButton {
+                        text: "Export…";
+                        primary: true;
+                        clicked => { root.export(); }
+                    }
+                }
+            }
+        }
+    }
+}
