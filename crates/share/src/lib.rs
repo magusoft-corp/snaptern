@@ -19,6 +19,8 @@
 //! * [`Receiver::start`] with [`ReceiverConfig`] → [`Receiver`] (drop to stop):
 //!   [`ReceiveEvent::Request`] carries an [`IncomingRequest`] to answer with
 //!   [`Receiver::respond`]; files land in `ReceiverConfig::save_dir`.
+//!   [`Receiver::retire`] stops announcing and taking new senders while answered
+//!   requests finish.
 //! * [`airdrop`]: [`airdrop::availability`] and [`airdrop::send`].
 
 pub mod airdrop;
@@ -32,7 +34,9 @@ mod send;
 
 pub use endpoint::{DeviceInfo, DeviceKind};
 pub use mdns::{Discovery, DiscoveryEvent, Peer, discover};
-pub use receive::{IncomingFile, IncomingRequest, ReceiveEvent, Receiver, ReceiverConfig};
+pub use receive::{
+    DEFAULT_PORT, IncomingFile, IncomingRequest, ReceiveEvent, Receiver, ReceiverConfig,
+};
 pub use send::{SendEvent, Transfer, send_files};
 
 /// Why a transfer or the receiver failed.

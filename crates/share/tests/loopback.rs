@@ -23,6 +23,7 @@ fn start_receiver(dir: PathBuf) -> (Receiver, Rx<ReceiveEvent>, SocketAddr) {
     let mut config = ReceiverConfig::new(device("Desk PC", DeviceKind::Laptop), dir);
     config.advertise = false;
     config.bind = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    config.port = 0;
     let receiver = Receiver::start(config, move |e| {
         let _ = tx.send(e);
     })
@@ -255,4 +256,181 @@ fn discovery_finds_an_advertised_receiver() {
     });
     assert_eq!(peer.device.name, "Snaptern mDNS test");
     assert_eq!(peer.addrs[0].port(), receiver.port());
+}
+
+/// Accepts one transfer of `name` into `receiver` and waits until both sides finish.
+fn transfer_once(receiver: &Receiver, events: &Rx<ReceiveEvent>, addr: SocketAddr, name: &str) {
+    let src = tempfile::tempdir().unwrap();
+    let file = src.path().join(name);
+    std::fs::write(&file, name.as_bytes()).unwrap();
+    let (_t, sent) = send(addr, vec![file]);
+    let request = wait_for(events, |e| match e {
+        ReceiveEvent::Request(r) => Some(r),
+        _ => None,
+    });
+    receiver.respond(request.id, true);
+    let paths = wait_for(events, |e| match e {
+        ReceiveEvent::Received { paths, .. } => Some(paths),
+        ReceiveEvent::Failed { error, .. } => panic!("receive failed: {error}"),
+        _ => None,
+    });
+    assert_eq!(std::fs::read(&paths[0]).unwrap(), name.as_bytes());
+    let end = wait_for(&sent, |e| match e {
+        SendEvent::Sending { .. } | SendEvent::Connecting | SendEvent::WaitingForAccept { .. } => {
+            None
+        }
+        other => Some(other),
+    });
+    assert_eq!(end, SendEvent::Sent);
+}
+
+#[test]
+fn one_receiver_takes_transfer_after_transfer() {
+    let dst = tempfile::tempdir().unwrap();
+    let (receiver, events, addr) = start_receiver(dst.path().to_path_buf());
+    for name in ["first.png", "second.png", "third.png"] {
+        transfer_once(&receiver, &events, addr, name);
+    }
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn quiet_config(dir: &std::path::Path) -> ReceiverConfig {
+    let mut config = ReceiverConfig::new(device("Desk PC", DeviceKind::Laptop), dir.into());
+    config.advertise = false;
+    config
+}
+
+#[test]
+fn default_listener_takes_ipv4_and_ipv6() {
+    let dst = tempfile::tempdir().unwrap();
+    let mut config = quiet_config(dst.path());
+    config.port = 0;
+    let receiver = Receiver::start(config, |_| {}).unwrap();
+    let port = receiver.port();
+    std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("IPv4");
+    // mDNS announces IPv6 addresses too, so they must reach the listener.
+    if std::net::TcpListener::bind("[::1]:0").is_ok() {
+        std::net::TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port)).expect("IPv6");
+    }
+}
+
+#[test]
+fn restarting_keeps_port_and_identity() {
+    let dst = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let mut config = quiet_config(dst.path());
+    config.port = port;
+    let first = Receiver::start(config.clone(), |_| {}).unwrap();
+    let id = first.endpoint_id();
+    assert_eq!(first.port(), port);
+    drop(first);
+    // Turned off and on again: a firewall rule for the port and devices that saw this
+    // computer before still match.
+    let second = Receiver::start(config.clone(), |_| {}).unwrap();
+    assert_eq!(second.port(), port);
+    assert_eq!(second.endpoint_id(), id);
+    // A taken port is not fatal: another one is picked.
+    let third = Receiver::start(config, |_| {}).unwrap();
+    assert_ne!(third.port(), port);
+}
+
+#[test]
+fn retired_receiver_refuses_new_senders_but_finishes_answered_ones() {
+    let dst = tempfile::tempdir().unwrap();
+    let (receiver, events, addr) = start_receiver(dst.path().to_path_buf());
+    let src = tempfile::tempdir().unwrap();
+    let file = src.path().join("late.png");
+    std::fs::write(&file, b"late").unwrap();
+    let (_t, sent) = send(addr, vec![file]);
+    let request = wait_for(&events, |e| match e {
+        ReceiveEvent::Request(r) => Some(r),
+        _ => None,
+    });
+    receiver.retire();
+    assert!(std::net::TcpStream::connect(addr).is_err());
+    receiver.respond(request.id, true);
+    wait_for(&events, |e| match e {
+        ReceiveEvent::Received { .. } => Some(()),
+        ReceiveEvent::Failed { error, .. } => panic!("receive failed: {error}"),
+        _ => None,
+    });
+    let end = wait_for(&sent, |e| match e {
+        SendEvent::Sending { .. } | SendEvent::Connecting | SendEvent::WaitingForAccept { .. } => {
+            None
+        }
+        other => Some(other),
+    });
+    assert_eq!(end, SendEvent::Sent);
+}
+
+/// A receiver keeps announcing itself instead of once, and a fresh search still finds it
+/// after transfers. Needs multicast: run with `cargo test -- --ignored`.
+#[test]
+#[ignore]
+fn advertised_receiver_stays_discoverable() {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let group = Ipv4Addr::new(224, 0, 0, 251);
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).unwrap();
+    socket.set_reuse_address(true).unwrap();
+    #[cfg(unix)]
+    socket.set_reuse_port(true).unwrap();
+    socket
+        .bind(&SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 5353).into())
+        .unwrap();
+    socket
+        .join_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED)
+        .unwrap();
+    let socket: std::net::UdpSocket = socket.into();
+    socket
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+
+    let dst = tempfile::tempdir().unwrap();
+    let (tx, events) = channel();
+    let mut config = ReceiverConfig::new(
+        device("Snaptern mDNS test", DeviceKind::Laptop),
+        dst.path().to_path_buf(),
+    );
+    config.port = 0;
+    let receiver = Receiver::start(config, move |e| {
+        let _ = tx.send(e);
+    })
+    .unwrap();
+    let host = format!("snaptern-{}", receiver.endpoint_id().to_ascii_lowercase());
+    let started = std::time::Instant::now();
+    let mut announcements = 0;
+    let mut buf = [0u8; 9000];
+    while started.elapsed() < Duration::from_secs(7) {
+        let Ok(n) = socket.recv(&mut buf) else {
+            continue;
+        };
+        let packet = &buf[..n];
+        let response = n > 2 && packet[2] & 0x80 != 0;
+        if response && packet.windows(host.len()).any(|w| w == host.as_bytes()) {
+            announcements += 1;
+        }
+    }
+    assert!(announcements >= 3, "only {announcements} announcements");
+
+    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), receiver.port());
+    for name in ["one.png", "two.png"] {
+        transfer_once(&receiver, &events, addr, name);
+        let (found_tx, found) = channel();
+        let own = receiver.endpoint_id();
+        let _discovery = snaptern_share::discover(move |e| {
+            let _ = found_tx.send(e);
+        })
+        .unwrap();
+        wait_for(&found, |e| match e {
+            snaptern_share::DiscoveryEvent::Found(p) if p.id == own => Some(()),
+            _ => None,
+        });
+    }
 }

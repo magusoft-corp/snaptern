@@ -9,7 +9,7 @@ use crate::send::sanitize_name;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,9 +25,15 @@ pub struct ReceiverConfig {
     pub save_dir: PathBuf,
     /// Announce this computer over mDNS (tests connect directly and skip it).
     pub advertise: bool,
-    /// Address to listen on; all interfaces by default.
+    /// Address to listen on; all interfaces, IPv6 and IPv4, by default.
     pub bind: IpAddr,
+    /// Port to listen on; another one is picked when it is taken. `0` picks any. The
+    /// default stays the same across restarts, so a firewall rule for it keeps working.
+    pub port: u16,
 }
+
+/// The port a receiver listens on unless it is taken.
+pub const DEFAULT_PORT: u16 = 47_823;
 
 impl ReceiverConfig {
     pub fn new(device: DeviceInfo, save_dir: PathBuf) -> Self {
@@ -35,7 +41,8 @@ impl ReceiverConfig {
             device,
             save_dir,
             advertise: true,
-            bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            bind: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            port: DEFAULT_PORT,
         }
     }
 }
@@ -88,6 +95,8 @@ type Callback = Arc<dyn Fn(ReceiveEvent) + Send + Sync>;
 
 struct Shared {
     save_dir: Mutex<PathBuf>,
+    /// Address that wakes the blocking `accept()`.
+    wake: SocketAddr,
     on_event: Callback,
     stop: AtomicBool,
     next_id: AtomicU64,
@@ -119,14 +128,14 @@ struct Sink {
     done: bool,
 }
 
-/// A listening receiver; stops listening and withdraws the announcement when dropped.
-/// Transfers already running finish.
+/// A listening receiver; stops listening and withdraws the announcement when dropped or
+/// [retired](Receiver::retire). Transfers already running finish.
 pub struct Receiver {
     shared: Arc<Shared>,
     port: u16,
     endpoint_id: [u8; 4],
-    _advertiser: Option<Advertiser>,
-    listener: Option<JoinHandle<()>>,
+    advertiser: Mutex<Option<Advertiser>>,
+    listener: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Receiver {
@@ -136,16 +145,23 @@ impl Receiver {
         config: ReceiverConfig,
         on_event: impl Fn(ReceiveEvent) + Send + Sync + 'static,
     ) -> Result<Self, Error> {
-        let listener = TcpListener::bind(SocketAddr::new(config.bind, 0))?;
-        let port = listener.local_addr()?.port();
+        let listener = listen(config.bind, config.port)?;
+        let local = listener.local_addr()?;
+        let port = local.port();
+        let wake_ip = match local.ip() {
+            IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            ip => ip,
+        };
         let shared = Arc::new(Shared {
             save_dir: Mutex::new(config.save_dir),
+            wake: SocketAddr::new(wake_ip, port),
             on_event: Arc::new(on_event),
             stop: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
             sessions: Mutex::new(HashMap::new()),
         });
-        let endpoint_id = endpoint::new_endpoint_id();
+        let endpoint_id = endpoint::session_endpoint_id();
         let advertiser = if config.advertise {
             Some(Advertiser::start(endpoint_id, &config.device, port)?)
         } else {
@@ -161,9 +177,22 @@ impl Receiver {
             shared,
             port,
             endpoint_id,
-            _advertiser: advertiser,
-            listener: Some(thread),
+            advertiser: Mutex::new(advertiser),
+            listener: Mutex::new(Some(thread)),
         })
+    }
+
+    /// Withdraws the announcement and stops taking new senders; transfers that already
+    /// started (and their requests) can still be answered and finish.
+    pub fn retire(&self) {
+        lock(&self.advertiser).take();
+        let Some(thread) = lock(&self.listener).take() else {
+            return;
+        };
+        self.shared.stop.store(true, Ordering::Relaxed);
+        // Wake the blocking accept().
+        let _ = TcpStream::connect_timeout(&self.shared.wake, Duration::from_millis(300));
+        let _ = thread.join();
     }
 
     pub fn port(&self) -> u16 {
@@ -234,16 +263,47 @@ impl Receiver {
 
 impl Drop for Receiver {
     fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Relaxed);
-        // Wake the blocking accept().
-        let _ = TcpStream::connect_timeout(
-            &SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.port),
-            Duration::from_millis(300),
-        );
-        if let Some(t) = self.listener.take() {
-            let _ = t.join();
+        self.retire();
+    }
+}
+
+/// Listens on `ip`:`port`, or on any free port when that one is taken. The IPv6 wildcard
+/// also takes IPv4 connections, since mDNS announces this computer's IPv6 addresses too;
+/// where IPv6 is unavailable it falls back to the IPv4 wildcard.
+fn listen(ip: IpAddr, port: u16) -> std::io::Result<TcpListener> {
+    let ports = if port == 0 { vec![0] } else { vec![port, 0] };
+    let mut last = None;
+    for port in ports {
+        let attempt = if ip == IpAddr::V6(Ipv6Addr::UNSPECIFIED) {
+            dual_stack(port).or_else(|e| {
+                log::debug!("nearby: no IPv6 listener ({e}), using IPv4 only");
+                TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
+            })
+        } else {
+            TcpListener::bind((ip, port))
+        };
+        match attempt {
+            Ok(l) => return Ok(l),
+            Err(e) => {
+                if port != 0 {
+                    log::info!("nearby: port {port} is taken ({e}), picking another");
+                }
+                last = Some(e);
+            }
         }
     }
+    Err(last.unwrap_or_else(|| std::io::Error::other("no port")))
+}
+
+fn dual_stack(port: u16) -> std::io::Result<TcpListener> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
+    socket.set_only_v6(false)?;
+    #[cfg(not(windows))]
+    socket.set_reuse_address(true)?;
+    socket.bind(&SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), port).into())?;
+    socket.listen(16)?;
+    Ok(socket.into())
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

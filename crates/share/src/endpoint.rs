@@ -52,6 +52,13 @@ pub fn new_endpoint_id() -> [u8; 4] {
     random_bytes::<4>().map(|b| ALPHABET[usize::from(b) % ALPHABET.len()])
 }
 
+/// This process's endpoint ID: a receiver turned off and on again keeps its identity, so
+/// devices that saw it before recognize it.
+pub fn session_endpoint_id() -> [u8; 4] {
+    static ID: std::sync::OnceLock<[u8; 4]> = std::sync::OnceLock::new();
+    *ID.get_or_init(new_endpoint_id)
+}
+
 /// Endpoint info: a bit field (version 0, visible, device type), 16 random bytes standing
 /// in for Google's encrypted certificate metadata, then the name with a length byte.
 pub fn encode_info(info: &DeviceInfo) -> Vec<u8> {

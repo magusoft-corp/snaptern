@@ -10,13 +10,14 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// A device that accepts files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Peer {
-    /// Endpoint ID (four characters, new each time the device starts sharing). A
+    /// Endpoint ID (four characters, new each time the device starts). A
     /// [`crate::Receiver`] in this process shows up too; compare with its
     /// [`crate::Receiver::endpoint_id`] to hide it.
     pub id: String,
@@ -198,9 +199,16 @@ fn new_daemon() -> Result<ServiceDaemon, Error> {
 }
 
 /// This computer's mDNS announcement; withdrawn when dropped.
+///
+/// The service is announced again on a schedule ([`reannounce_delay`]), not only once:
+/// phones cache answers briefly and often miss a single announcement (and `mdns-sd` 0.22
+/// skips its own second announcement for mixed-case names such as Quick Share's), so
+/// without this a computer that was found once can stay invisible to the next search.
 pub struct Advertiser {
     daemon: ServiceDaemon,
     fullname: String,
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Advertiser {
@@ -222,17 +230,56 @@ impl Advertiser {
         .enable_addr_auto();
         let fullname = service.get_fullname().to_string();
         daemon
-            .register(service)
+            .register(service.clone())
             .map_err(|e| Error::Mdns(e.to_string()))?;
-        Ok(Self { daemon, fullname })
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::Builder::new()
+            .name("nearby-announce".into())
+            .spawn({
+                let daemon = daemon.clone();
+                move || {
+                    let started = std::time::Instant::now();
+                    let delay = || reannounce_delay(started.elapsed());
+                    while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(delay()) {
+                        // Registering the same service again announces it right away.
+                        if let Err(e) = daemon.register(service.clone()) {
+                            log::debug!("mDNS: announcing again failed: {e}");
+                        }
+                    }
+                }
+            })?;
+        Ok(Self {
+            daemon,
+            fullname,
+            stop: Some(stop),
+            thread: Some(thread),
+        })
+    }
+}
+
+/// How long to wait before announcing again, `elapsed` after the first announcement:
+/// often while a phone that just opened its share sheet is most likely searching, then at
+/// a steady pace well inside the records' lifetime.
+fn reannounce_delay(elapsed: Duration) -> Duration {
+    if elapsed < Duration::from_secs(30) {
+        Duration::from_secs(2)
+    } else {
+        Duration::from_secs(5)
     }
 }
 
 impl Drop for Advertiser {
     fn drop(&mut self) {
+        self.stop.take();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
         if let Ok(done) = self.daemon.unregister(&self.fullname) {
             // Let the goodbye packets go out before the daemon stops.
             let _ = done.recv_timeout(Duration::from_secs(1));
+            // mdns-sd sends the goodbye twice; the second one is scheduled after the
+            // acknowledgment, so give it time before shutting down.
+            std::thread::sleep(Duration::from_millis(250));
         }
         let _ = self.daemon.shutdown();
     }

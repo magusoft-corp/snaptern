@@ -19,6 +19,8 @@ aes = "0.8"
 mdns-sd = { version = "0.22", default-features = false, features = ["logging"] }
 # Interface list (already pulled in by mdns-sd): skip virtual networks, prefer the LAN.
 if-addrs = "0.15"
+# Dual-stack (IPv6 + IPv4) listening socket; already in the tree through mdns-sd.
+socket2 = "0.6"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -30,3 +32,4 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 
 [dev-dependencies]
 tempfile = "3"
+socket2 = { version = "0.6", features = ["all"] }
