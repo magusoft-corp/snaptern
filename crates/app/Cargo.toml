@@ -14,6 +14,8 @@ name = "snaptern"
 path = "src/main.rs"
 
 [dependencies]
+# QR code for the Share Nearby download link (already in the tree via snaptern-ml tests).
+qrcode = { version = "0.14", default-features = false }
 snaptern-core.workspace = true
 snaptern-render.workspace = true
 snaptern-ml.workspace = true

@@ -6,7 +6,9 @@
 //! the receiver only while receiving is on.
 
 use crate::app::App;
-use crate::{IncomingFileRow, IncomingWindow, NearbyDevice, NearbyWindow, SettingsWindow};
+use crate::{
+    IncomingFileRow, IncomingWindow, NearbyDevice, NearbyWindow, ReceiveQrWindow, SettingsWindow,
+};
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use snaptern_core::sharing::{ReceiveMode, TEMPORARY_RECEIVE_SECS};
@@ -26,10 +28,152 @@ thread_local! {
     static INCOMING: RefCell<Vec<Incoming>> = const { RefCell::new(Vec::new()) };
     static SHEET: RefCell<Option<Rc<Sheet>>> = const { RefCell::new(None) };
     static SETTINGS_TIMER: slint::Timer = slint::Timer::default();
+    static RECEIVE_QR: RefCell<Option<ReceiveQr>> = const { RefCell::new(None) };
 }
 
 fn app() -> Option<Rc<App>> {
     APP.with(|a| a.borrow().upgrade())
+}
+
+// ----- receiving with a QR code --------------------------------------------------------------
+
+/// The "Receive with QR Code" window and its upload page.
+struct ReceiveQr {
+    window: ReceiveQrWindow,
+    _web: share::WebShare,
+    received: Vec<PathBuf>,
+    /// Received media wait here briefly, so a batch of photos opens together.
+    to_open: Vec<PathBuf>,
+    open_timer: slint::Timer,
+}
+
+/// Opens the "Receive with QR Code" window (or brings it to the front).
+pub fn open_receive_qr(app: &Rc<App>) {
+    APP.with(|a| *a.borrow_mut() = Rc::downgrade(app));
+    let open = RECEIVE_QR.with(|r| r.borrow().as_ref().map(|r| r.window.as_weak()));
+    if let Some(w) = open.and_then(|w| w.upgrade()) {
+        let _ = w.show();
+        return;
+    }
+    let dir = app.settings.borrow().sharing.receive_dir();
+    let web = match share::receive_files(dir, |event| {
+        let _ = slint::invoke_from_event_loop(move || on_receive_qr_event(event));
+    }) {
+        Ok(w) => w,
+        Err(e) => {
+            log::warn!("nearby: no upload page: {e}");
+            crate::toast::show_error(&format!("Couldn't start receiving by QR code: {e}"));
+            return;
+        }
+    };
+    log::info!("nearby: upload page at {}", web.url());
+    let Ok(w) = ReceiveQrWindow::new() else {
+        return;
+    };
+    crate::settings_window::track_appearance(app, &w);
+    w.set_qr_image(qr_image(web.url()));
+    w.set_url(web.url().into());
+    w.set_reveal_label(crate::settings_window::reveal_label().into());
+    w.on_copy_url({
+        let url = web.url().to_string();
+        move || match crate::clipboard::copy_text(&url) {
+            Ok(()) => crate::toast::show_info("Link copied"),
+            Err(e) => crate::toast::show_error(&format!("Couldn't copy the link: {e}")),
+        }
+    });
+    w.on_reveal(|| {
+        let last =
+            RECEIVE_QR.with(|r| r.borrow().as_ref().and_then(|r| r.received.last().cloned()));
+        if let Some(p) = last {
+            crate::settings_window::reveal_in_folder(&p);
+        }
+    });
+    w.on_dismiss(close_receive_qr);
+    w.window().on_close_requested(|| {
+        close_receive_qr();
+        slint::CloseRequestResponse::HideWindow
+    });
+    let _ = w.show();
+    RECEIVE_QR.with(|r| {
+        *r.borrow_mut() = Some(ReceiveQr {
+            window: w,
+            _web: web,
+            received: Vec::new(),
+            to_open: Vec::new(),
+            open_timer: slint::Timer::default(),
+        })
+    });
+}
+
+fn close_receive_qr() {
+    if let Some(r) = RECEIVE_QR.with(|r| r.borrow_mut().take()) {
+        let _ = r.window.hide();
+        if !r.to_open.is_empty()
+            && let Some(app) = app()
+        {
+            open_received(&app, &r.to_open, false);
+        }
+    }
+}
+
+fn on_receive_qr_event(event: share::WebEvent) {
+    let Some(app) = app() else { return };
+    let auto_open = app.settings.borrow().sharing.open_received;
+    RECEIVE_QR.with(|r| {
+        let mut r = r.borrow_mut();
+        let Some(r) = r.as_mut() else { return };
+        match event {
+            share::WebEvent::Opened { .. } => {
+                if r.received.is_empty() {
+                    r.window
+                        .set_status("Page opened. Choose files on the phone…".into());
+                }
+            }
+            share::WebEvent::Received { path, .. } => {
+                if auto_open && is_media(&path) {
+                    r.to_open.push(path.clone());
+                    r.open_timer.start(
+                        slint::TimerMode::SingleShot,
+                        Duration::from_millis(1500),
+                        open_queued_qr_files,
+                    );
+                } else {
+                    app.add_recent(path.clone());
+                }
+                r.received.push(path);
+                let n = r.received.len();
+                let folder = r
+                    .received
+                    .last()
+                    .and_then(|p| p.parent())
+                    .map(crate::settings_window::display_path)
+                    .unwrap_or_default();
+                r.window.set_received_any(true);
+                r.window.set_status(
+                    if n == 1 {
+                        format!("Received 1 file, saved to {folder}")
+                    } else {
+                        format!("Received {n} files, saved to {folder}")
+                    }
+                    .into(),
+                );
+            }
+            share::WebEvent::Downloaded { .. } => {}
+        }
+    });
+}
+
+fn open_queued_qr_files() {
+    let Some(app) = app() else { return };
+    let paths = RECEIVE_QR.with(|r| {
+        r.borrow_mut()
+            .as_mut()
+            .map(|r| std::mem::take(&mut r.to_open))
+            .unwrap_or_default()
+    });
+    if !paths.is_empty() {
+        open_received(&app, &paths, false);
+    }
 }
 
 // ----- receiving ----------------------------------------------------------------------------
@@ -561,6 +705,10 @@ pub fn connect_settings(app: &Rc<App>, w: &SettingsWindow) {
             });
         }
     });
+    w.on_receive_qr({
+        let app = app.clone();
+        move || open_receive_qr(&app)
+    });
     w.on_reveal_receive_dir({
         let app = app.clone();
         move || {
@@ -644,7 +792,7 @@ fn airdrop_status() -> (bool, String) {
 }
 
 /// The sheet's footer has room for one short line; Settings › Sharing explains why.
-const AIRDROP_SHORT_NOTE: &str = "AirDrop isn't available on this computer.";
+const AIRDROP_SHORT_NOTE: &str = "iPhone or Mac? Use the QR code.";
 
 fn learn_more() {
     if let Err(e) = open::that_detached(share::airdrop::DOCS_URL) {
@@ -676,6 +824,8 @@ struct Sheet {
     discovery: RefCell<Option<share::Discovery>>,
     /// Bluetooth signal that makes nearby Android devices visible, while the sheet is open.
     wake: RefCell<Option<share::Wake>>,
+    /// Download page for devices without Quick Share, started on "QR Code".
+    web: RefCell<Option<share::WebShare>>,
     /// Quick Share devices nearby that are hidden from this computer.
     hidden: RefCell<std::collections::HashSet<String>>,
     #[cfg(unix)]
@@ -761,6 +911,7 @@ fn new_sheet(app: &Rc<App>) -> Rc<Sheet> {
         entries: RefCell::new(Vec::new()),
         discovery: RefCell::new(None),
         wake: RefCell::new(None),
+        web: RefCell::new(None),
         hidden: RefCell::new(Default::default()),
         #[cfg(unix)]
         airdrop_finder: RefCell::new(None),
@@ -786,6 +937,17 @@ fn new_sheet(app: &Rc<App>) -> Rc<Sheet> {
         }
     });
     w.on_learn_more(learn_more);
+    w.on_show_qr(show_qr);
+    w.on_copy_url(|| {
+        let Some(sheet) = SHEET.with(|s| s.borrow().clone()) else {
+            return;
+        };
+        let url = sheet.window.get_qr_url();
+        match crate::clipboard::copy_text(&url) {
+            Ok(()) => crate::toast::show_info("Link copied"),
+            Err(e) => crate::toast::show_error(&format!("Couldn't copy the link: {e}")),
+        }
+    });
     w.on_dismiss(close_sheet);
     w.window().on_close_requested(|| {
         close_sheet();
@@ -830,7 +992,79 @@ fn set_files(sheet: &Sheet, files: Vec<PathBuf>) {
     if !video && is_media(first) {
         load_preview(first.clone());
     }
+    if let Some(web) = sheet.web.borrow().as_ref() {
+        web.set_files(files.clone());
+    }
     *sheet.files.borrow_mut() = files;
+}
+
+/// Shows the QR code of the download page, starting the page the first time.
+fn show_qr() {
+    let Some(sheet) = SHEET.with(|s| s.borrow().clone()) else {
+        return;
+    };
+    if sheet.web.borrow().is_none() {
+        let files = sheet.files.borrow().clone();
+        let started = share::serve_files(files, |event| {
+            let _ = slint::invoke_from_event_loop(move || on_web_event(event));
+        });
+        match started {
+            Ok(web) => {
+                log::info!("nearby: download page at {}", web.url());
+                sheet.window.set_qr_url(web.url().into());
+                sheet.window.set_qr_image(qr_image(web.url()));
+                sheet.window.set_qr_status(SharedString::new());
+                *sheet.web.borrow_mut() = Some(web);
+            }
+            Err(e) => {
+                log::warn!("nearby: no download page: {e}");
+                crate::toast::show_error(&format!("Couldn't share by QR code: {e}"));
+                return;
+            }
+        }
+    }
+    sheet.window.set_qr_open(true);
+}
+
+fn on_web_event(event: share::WebEvent) {
+    let Some(sheet) = SHEET.with(|s| s.borrow().clone()) else {
+        return;
+    };
+    let status = match event {
+        share::WebEvent::Opened { .. } => "Opened on a device. Waiting for the download…".into(),
+        share::WebEvent::Downloaded { name, .. } => format!("Downloaded “{name}”"),
+        share::WebEvent::Received { .. } => return,
+    };
+    sheet.window.set_qr_status(status.into());
+}
+
+/// Black-on-white QR code, one pixel per module plus a quiet zone; the window scales it
+/// up without smoothing.
+fn qr_image(text: &str) -> slint::Image {
+    let Ok(code) = qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::M) else {
+        return slint::Image::default();
+    };
+    let width = code.width();
+    let quiet = 2;
+    let size = (width + 2 * quiet) as u32;
+    let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(size, size);
+    let colors = code.to_colors();
+    for (i, px) in buf.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = (i % size as usize, i / size as usize);
+        let dark = x >= quiet
+            && y >= quiet
+            && x < quiet + width
+            && y < quiet + width
+            && colors[(y - quiet) * width + (x - quiet)] == qrcode::Color::Dark;
+        let v = if dark { 0 } else { 255 };
+        *px = slint::Rgba8Pixel {
+            r: v,
+            g: v,
+            b: v,
+            a: 255,
+        };
+    }
+    slint::Image::from_rgba8(buf)
 }
 
 /// Decodes a small preview off the UI thread.
@@ -1263,11 +1497,27 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     w.set_hidden_note(hidden_note(2).into());
     shot("nearby-devices-hidden", w.window(), 480, 520);
     w.set_hidden_note(SharedString::new());
+    w.set_qr_url("http://10.1.20.96:47824/Zm9vYmFyYmF6cXV4/".into());
+    w.set_qr_image(qr_image("http://10.1.20.96:47824/Zm9vYmFyYmF6cXV4/"));
+    w.set_qr_open(true);
+    shot("nearby-qr", w.window(), 480, 400);
+    w.set_qr_status("Downloaded “Screenshot 2026-11-29 at 10.42.07.png”".into());
+    shot("nearby-qr-downloaded", w.window(), 480, 400);
+    w.set_qr_open(false);
     w.set_airdrop_mode(1);
     w.set_airdrop_note(SharedString::new());
     w.global::<crate::Theme>().invoke_set_appearance(2);
     shot("nearby-devices-dark-macos", w.window(), 480, 400);
     w.global::<crate::Theme>().invoke_set_appearance(0);
+
+    let q = ReceiveQrWindow::new().expect("receive qr window");
+    crate::settings_window::track_appearance(app, &q);
+    q.set_qr_image(qr_image("http://10.1.20.96:47824/Zm9vYmFyYmF6cXV4/"));
+    q.set_url("http://10.1.20.96:47824/Zm9vYmFyYmF6cXV4/".into());
+    shot("nearby-receive-qr", q.window(), 400, 470);
+    q.set_status("Received 3 files, saved to ~/Downloads".into());
+    q.set_received_any(true);
+    shot("nearby-receive-qr-received", q.window(), 400, 470);
 
     let r = IncomingWindow::new().expect("incoming window");
     crate::settings_window::track_appearance(app, &r);
@@ -1309,9 +1559,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn qr_codes_scan_back_to_the_link() {
+        let url = "http://10.1.20.96:47824/Zm9vYmFyYmF6cXV4/";
+        let img = qr_image(url);
+        let px = img.to_rgba8().expect("pixel image");
+        let small =
+            image::RgbaImage::from_raw(px.width(), px.height(), px.as_bytes().to_vec()).unwrap();
+        let big = image::imageops::resize(
+            &small,
+            small.width() * 8,
+            small.height() * 8,
+            image::imageops::FilterType::Nearest,
+        );
+        let found = snaptern_ml::decode_qr(&big);
+        assert_eq!(found.first().map(|q| q.text.as_str()), Some(url));
+    }
+
+    #[test]
     fn settings_name_the_port_the_receiver_uses() {
         let ui = include_str!("../ui/settings.slint");
-        assert!(ui.contains(&format!("allow TCP port {}", share::DEFAULT_PORT)));
+        assert!(ui.contains(&format!(
+            "allow TCP ports {} and {}",
+            share::DEFAULT_PORT,
+            share::WEB_PORT
+        )));
     }
 
     #[test]

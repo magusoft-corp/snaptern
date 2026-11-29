@@ -263,7 +263,7 @@ impl Drop for Receiver {
 /// Listens on `ip`:`port`, or on any free port when that one is taken. The IPv6 wildcard
 /// also takes IPv4 connections, since mDNS announces this computer's IPv6 addresses too;
 /// where IPv6 is unavailable it falls back to the IPv4 wildcard.
-fn listen(ip: IpAddr, port: u16) -> std::io::Result<TcpListener> {
+pub(crate) fn listen(ip: IpAddr, port: u16) -> std::io::Result<TcpListener> {
     let ports = if port == 0 { vec![0] } else { vec![port, 0] };
     let mut last = None;
     for port in ports {
@@ -544,7 +544,7 @@ fn create_files(dir: &Path, files: &mut [Sink]) -> std::io::Result<()> {
 }
 
 /// Creates `dir/name`, or `name (2).ext`, `name (3).ext`… when taken.
-fn create_unique(dir: &Path, name: &str) -> std::io::Result<(File, PathBuf)> {
+pub(crate) fn create_unique(dir: &Path, name: &str) -> std::io::Result<(File, PathBuf)> {
     let path = Path::new(name);
     let stem = path
         .file_stem()

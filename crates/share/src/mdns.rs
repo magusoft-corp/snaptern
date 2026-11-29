@@ -174,7 +174,7 @@ fn same_subnet(ip: &IpAddr, local: &[(Ipv4Addr, Ipv4Addr)]) -> bool {
 }
 
 /// Container bridges, VM networks and VPN tunnels: other devices can't reach them.
-fn is_virtual(name: &str) -> bool {
+pub(crate) fn is_virtual(name: &str) -> bool {
     const PREFIXES: [&str; 17] = [
         "docker",
         "br-",

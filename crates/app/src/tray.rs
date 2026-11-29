@@ -122,6 +122,7 @@ fn build(app: &Rc<App>) -> anyhow::Result<()> {
         &item("paste", "Edit Clipboard Image", None),
         &item("open", "Open…", None),
         &nearby_item,
+        &item("receive-qr", "Receive with QR Code…", None),
         &item("home", "Show Home", None),
         &item("settings", "Settings…", None),
         &PredefinedMenuItem::separator(),
@@ -199,6 +200,7 @@ fn handle(id: &str) {
             crate::nearby::set_receiving(&app, !crate::nearby::is_receiving());
             return;
         }
+        "receive-qr" => return crate::nearby::open_receive_qr(&app),
         "home" => Command::Home,
         "settings" => Command::Settings,
         "quit" => return app.quit(),

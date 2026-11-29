@@ -78,7 +78,7 @@ Snaptern can't wake a phone over Bluetooth yet, so a phone whose Quick Share scr
 
 **Receive.** Turn on **Receive from Nearby Devices** in the tray menu, or choose **10 Minutes** or **Always** in Settings › Sharing.
 "10 Minutes" turns itself off after 10 minutes without incoming files; "Always" stays on while Snaptern runs.
-If a firewall is on (for example `ufw` on Ubuntu), allow TCP port 47823 and UDP port 5353, for example with `sudo ufw allow 47823/tcp` and `sudo ufw allow 5353/udp`.
+If a firewall is on (for example `ufw` on Ubuntu), allow TCP ports 47823 and 47824 and UDP port 5353, for example with `sudo ufw allow 47823:47824/tcp` and `sudo ufw allow 5353/udp`.
 When someone sends you files, a small window shows who it is, the file names and sizes, and a PIN to compare.
 Accepted files go to Downloads (or the folder set in Settings › Sharing), and images and videos open in Snaptern if **Open received images and videos** is on.
 Only people on your network can see this computer, and nobody can send anything without your Accept.

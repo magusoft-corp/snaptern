@@ -197,6 +197,13 @@ export component NearbyWindow inherits Window {
     // AirDrop: 0 unavailable (note + link), 1 system window (macOS), 2 OpenDrop (in the list).
     in property <int> airdrop-mode;
     in property <string> airdrop-note;
+    // The download page for devices without Quick Share (iPhone, Mac…).
+    in-out property <bool> qr-open;
+    in property <image> qr-image;
+    in property <string> qr-url;
+    in property <string> qr-status;
+    callback show-qr();
+    callback copy-url();
     callback pick(index: int);
     callback cancel(index: int);
     callback airdrop();
@@ -317,6 +324,62 @@ export component NearbyWindow inherits Window {
                     wrap: word-wrap;
                 }
             }
+
+            if root.qr-open: Rectangle {
+                background: Theme.content-bg;
+                TouchArea { }
+                VerticalLayout {
+                    alignment: center;
+                    padding: 20px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: min(176px, list.height - 150px);
+                            height: self.width;
+                            background: white;
+                            border-radius: Theme.radius;
+                            Image {
+                                width: parent.width - 12px;
+                                height: parent.height - 12px;
+                                source: root.qr-image;
+                                image-rendering: pixelated;
+                            }
+                        }
+                    }
+                    Text {
+                        text: root.qr-status != "" ? root.qr-status : "Scan with the camera of any phone or tablet";
+                        font-size: Theme.font-body;
+                        font-weight: 600;
+                        color: Theme.text;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "iPhone, iPad, Android or a computer: it opens a page to download the file. It must be on the same Wi-Fi network.";
+                        font-size: Theme.font-small + 1px;
+                        color: Theme.text-secondary;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        Text {
+                            text: root.qr-url;
+                            font-size: Theme.font-small;
+                            color: Theme.text-tertiary;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        PillButton {
+                            icon: @image-url("icons/copy.svg");
+                            text: "Copy Link";
+                            clicked => { root.copy-url(); }
+                        }
+                    }
+                }
+            }
         }
 
         Separator { }
@@ -326,6 +389,17 @@ export component NearbyWindow inherits Window {
             padding: 12px;
             padding-left: 16px;
             spacing: 8px;
+            PillButton {
+                icon: root.qr-open ? @image-url("icons/chevron-left.svg") : @image-url("icons/qr-code.svg");
+                text: root.qr-open ? "Devices" : "QR Code";
+                clicked => {
+                    if root.qr-open {
+                        root.qr-open = false;
+                    } else {
+                        root.show-qr();
+                    }
+                }
+            }
             if root.airdrop-mode == 1: PillButton {
                 icon: @image-url("icons/wifi.svg");
                 text: "AirDrop…";
@@ -588,6 +662,102 @@ export component IncomingWindow inherits Window {
                 clicked => { root.open(); }
             }
             if root.state >= 2: PillButton {
+                text: "Done";
+                primary: true;
+                clicked => { root.dismiss(); }
+            }
+        }
+    }
+}
+
+// "Receive with QR Code": an upload page for phones and computers without Quick Share.
+export component ReceiveQrWindow inherits Window {
+    title: "Receive with QR Code";
+    icon: @image-url("../../../assets/icons/snaptern-64.png");
+    background: Theme.window-bg;
+    default-font-family: Theme.font-family;
+    preferred-width: 400px;
+    min-width: 360px;
+
+    in property <image> qr-image;
+    in property <string> url;
+    in property <string> status;
+    in property <bool> received-any;
+    in property <string> reveal-label: "Show in Folder";
+    callback copy-url();
+    callback reveal();
+    callback dismiss();
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape || ((event.modifiers.control || event.modifiers.meta) && event.text == "w") {
+                root.dismiss();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    VerticalLayout {
+        padding: 22px;
+        spacing: 12px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 196px;
+                height: 196px;
+                background: white;
+                border-radius: Theme.radius;
+                Image {
+                    width: parent.width - 14px;
+                    height: parent.height - 14px;
+                    source: root.qr-image;
+                    image-rendering: pixelated;
+                }
+            }
+        }
+        Text {
+            text: root.status != "" ? root.status : "Scan with the camera of an iPhone, iPad or any phone";
+            font-size: Theme.font-body;
+            font-weight: 600;
+            color: Theme.text;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "A page opens where you choose photos, videos or files to send to this computer. The phone must be on the same Wi-Fi network. Works while this window is open.";
+            font-size: Theme.font-small + 1px;
+            color: Theme.text-secondary;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            Text {
+                text: root.url;
+                font-size: Theme.font-small;
+                color: Theme.text-tertiary;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            PillButton {
+                icon: @image-url("icons/copy.svg");
+                text: "Copy Link";
+                clicked => { root.copy-url(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            padding-top: 4px;
+            if root.received-any: PillButton {
+                icon: @image-url("icons/folder-open.svg");
+                text: root.reveal-label;
+                clicked => { root.reveal(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            PillButton {
                 text: "Done";
                 primary: true;
                 clicked => { root.dismiss(); }

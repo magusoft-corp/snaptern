@@ -23,6 +23,8 @@
 //!   requests finish.
 //! * [`wake_nearby_devices`] → [`Wake`] (drop to stop): Bluetooth signal that makes
 //!   nearby Android devices visible while this computer wants to send (Linux).
+//! * [`serve_files`] → [`WebShare`] (drop to stop): a download page on the local network
+//!   for devices without Quick Share; [`WebShare::url`] goes into a QR code.
 //! * [`airdrop`]: [`airdrop::availability`] and [`airdrop::send`].
 
 pub mod airdrop;
@@ -34,6 +36,7 @@ mod mdns;
 mod proto;
 mod receive;
 mod send;
+mod web;
 
 pub use ble::{Wake, wake_nearby_devices};
 pub use endpoint::{DeviceInfo, DeviceKind};
@@ -42,6 +45,7 @@ pub use receive::{
     DEFAULT_PORT, IncomingFile, IncomingRequest, ReceiveEvent, Receiver, ReceiverConfig,
 };
 pub use send::{SendEvent, Transfer, send_files};
+pub use web::{WEB_PORT, WebEvent, WebShare, lan_address, receive_files, serve_files};
 
 /// Why a transfer or the receiver failed.
 #[derive(Debug, thiserror::Error)]

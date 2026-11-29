@@ -35,9 +35,16 @@ pub fn availability() -> Availability {
             "AirDrop isn't available on Windows: it needs Apple's own Wi-Fi link.".into(),
         );
     }
+    if wifi_monitor_mode() == Some(false) {
+        return Availability::Unavailable(
+            "This computer's Wi-Fi card can't run Apple's AirDrop link. Use the QR code for iPhone and Mac."
+                .into(),
+        );
+    }
     if opendrop_binary().is_none() {
         return Availability::Unavailable(
-            "AirDrop on Linux needs OpenDrop and a Wi-Fi card that supports OWL.".into(),
+            "AirDrop on Linux needs OpenDrop and a Wi-Fi card that supports OWL. Use the QR code for iPhone and Mac."
+                .into(),
         );
     }
     if !std::path::Path::new("/sys/class/net/awdl0").exists() {
@@ -47,6 +54,40 @@ pub fn availability() -> Availability {
         );
     }
     Availability::OpenDrop
+}
+
+/// Linux: whether any Wi-Fi card offers monitor mode, which AirDrop's AWDL link (OWL)
+/// needs; `None` when it can't be told (no `iw`). Asked once per run.
+fn wifi_monitor_mode() -> Option<bool> {
+    static CACHE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(|| {
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
+        let out = std::process::Command::new("iw").arg("list").output().ok()?;
+        if !out.status.success() || out.stdout.is_empty() {
+            return None;
+        }
+        Some(supports_monitor(&String::from_utf8_lossy(&out.stdout)))
+    })
+}
+
+/// Whether `iw list` output lists monitor among the supported interface modes.
+fn supports_monitor(iw_list: &str) -> bool {
+    let mut in_modes = false;
+    for line in iw_list.lines() {
+        let t = line.trim();
+        if t.starts_with("Supported interface modes") {
+            in_modes = true;
+        } else if in_modes {
+            match t.strip_prefix("* ") {
+                Some(mode) if mode.eq_ignore_ascii_case("monitor") => return true,
+                Some(_) => {}
+                None => in_modes = false,
+            }
+        }
+    }
+    false
 }
 
 fn opendrop_binary() -> Option<PathBuf> {
@@ -236,6 +277,15 @@ pub use opendrop::{Finder, find, send as send_with_opendrop};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_mode_is_read_from_iw() {
+        let ath11k = "Wiphy phy0\n\tSupported interface modes:\n\t\t * managed\n\t\t * AP\n\t\t * P2P-client\n\tBand 1:\n\t\t * monitor-ish\n";
+        assert!(!super::supports_monitor(ath11k));
+        let mt76 =
+            "Wiphy phy1\n\tSupported interface modes:\n\t\t * managed\n\t\t * monitor\n\tBand 1:\n";
+        assert!(super::supports_monitor(mt76));
+    }
 
     #[test]
     fn find_output_is_parsed() {

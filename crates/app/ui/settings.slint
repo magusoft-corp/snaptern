@@ -522,6 +522,7 @@ export component SettingsWindow inherits Window {
     in property <string> airdrop-status;
     callback choose-receive-dir();
     callback reveal-receive-dir();
+    callback receive-qr();
     callback sharing-learn-more();
 
     // About
@@ -1482,9 +1483,24 @@ export component SettingsWindow inherits Window {
                     }
 
                     GroupBox {
-                        title: "AirDrop";
+                        title: "iPhone, iPad and Mac";
                         FormRow {
-                            label: root.airdrop-ok ? "Send to Apple devices" : "Not available";
+                            label: "Receive with a QR code";
+                            detail: "Scan it with any phone to send photos and files here.";
+                            VerticalLayout {
+                                alignment: center;
+                                PillButton {
+                                    icon: @image-url("icons/qr-code.svg");
+                                    text: "Show QR Code…";
+                                    clicked => { root.receive-qr(); }
+                                }
+                            }
+                        }
+
+                        RowSeparator { }
+
+                        FormRow {
+                            label: root.airdrop-ok ? "AirDrop" : "AirDrop isn't available";
                             detail: root.airdrop-status;
                             VerticalLayout {
                                 alignment: center;
@@ -1497,7 +1513,7 @@ export component SettingsWindow inherits Window {
                     }
 
                     Footnote {
-                        text: "Android phones show up while their Quick Share screen is open. To send from a phone, choose Quick Share in its share menu while this computer is visible. If a firewall is on, allow TCP port 47823 and UDP port 5353.";
+                        text: "When you share, Android phones set to Everyone show up by themselves if Bluetooth is on; others while their Quick Share screen is open. To send from a phone, choose Quick Share in its share menu while this computer is visible. If a firewall is on, allow TCP ports 47823 and 47824 and UDP port 5353.";
                     }
 
                     HorizontalLayout {

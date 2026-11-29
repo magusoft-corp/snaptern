@@ -475,3 +475,137 @@ fn port_taken_on_ipv6_is_not_shared_on_ipv4() {
     let receiver = Receiver::start(config, |_| {}).unwrap();
     assert_ne!(receiver.port(), port);
 }
+
+fn http_get(port: u16, path: &str, extra: &str) -> (String, Vec<u8>) {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\n{extra}\r\n").unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).unwrap();
+    let split = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&out[..split]).into_owned();
+    (head, out[split + 4..].to_vec())
+}
+
+#[test]
+fn browsers_can_download_shared_files() {
+    if snaptern_share::lan_address().is_none() {
+        return; // No network here.
+    }
+    let src = tempfile::tempdir().unwrap();
+    let file = src.path().join("Screenshot 1.png");
+    let data = pseudo_random(200_000, 9);
+    std::fs::write(&file, &data).unwrap();
+    let (tx, events) = channel();
+    let web = snaptern_share::serve_files(vec![file], move |e| {
+        let _ = tx.send(e);
+    })
+    .unwrap();
+    let url = web.url().to_string();
+    let rest = url.strip_prefix("http://").unwrap();
+    let (host, path) = rest.split_once('/').unwrap();
+    let port: u16 = host.rsplit_once(':').unwrap().1.parse().unwrap();
+    let base = format!("/{path}");
+
+    let (head, page) = http_get(port, &base, "");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let page = String::from_utf8(page).unwrap();
+    assert!(page.contains("Screenshot 1.png"));
+    assert!(page.contains("f/0/Screenshot%201.png"));
+
+    let (head, body) = http_get(port, &format!("{base}f/0/x"), "");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(head.contains("Content-Type: image/png"));
+    assert_eq!(body, data);
+    let by = wait_for(&events, |e| match e {
+        snaptern_share::WebEvent::Downloaded { name, by } => Some((name, by)),
+        _ => None,
+    });
+    assert_eq!(by.0, "Screenshot 1.png");
+
+    // Videos are streamed in parts.
+    let (head, body) = http_get(port, &format!("{base}f/0/x"), "Range: bytes=10-19\r\n");
+    assert!(head.starts_with("HTTP/1.1 206"), "{head}");
+    assert!(head.contains("Content-Range: bytes 10-19/200000"));
+    assert_eq!(body, &data[10..20]);
+
+    // Without the secret part of the address there is nothing.
+    let (head, _) = http_get(port, "/f/0/x", "");
+    assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+    let (head, _) = http_get(port, &format!("{base}f/7/x"), "");
+    assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+}
+
+#[test]
+fn browsers_can_upload_files() {
+    use std::io::{Read, Write};
+    if snaptern_share::lan_address().is_none() {
+        return;
+    }
+    let dst = tempfile::tempdir().unwrap();
+    std::fs::write(dst.path().join("IMG 0001.HEIC"), b"old").unwrap();
+    let (tx, events) = channel();
+    let web = snaptern_share::receive_files(dst.path().to_path_buf(), move |e| {
+        let _ = tx.send(e);
+    })
+    .unwrap();
+    let url = web.url().to_string();
+    let rest = url.strip_prefix("http://").unwrap();
+    let (host, path) = rest.split_once('/').unwrap();
+    let port: u16 = host.rsplit_once(':').unwrap().1.parse().unwrap();
+
+    let (head, page) = http_get(port, &format!("/{path}"), "");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(String::from_utf8_lossy(&page).contains("Choose Files"));
+
+    let data = pseudo_random(300_000, 4);
+    let mut s = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    write!(
+        s,
+        "POST /{path}up?name=..%2F..%2FIMG%200001.HEIC HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n",
+        data.len()
+    )
+    .unwrap();
+    s.write_all(&data).unwrap();
+    let mut reply = String::new();
+    s.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    let saved = wait_for(&events, |e| match e {
+        snaptern_share::WebEvent::Received { path, .. } => Some(path),
+        _ => None,
+    });
+    // Folders in the name are dropped and a taken name gets a number.
+    assert_eq!(saved, dst.path().join("IMG 0001 (2).HEIC"));
+    assert_eq!(std::fs::read(&saved).unwrap(), data);
+
+    // A download page doesn't take uploads.
+    let web2 = snaptern_share::serve_files(Vec::new(), |_| {}).unwrap();
+    let url2 = web2.url().to_string();
+    let path2 = url2
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once('/')
+        .unwrap()
+        .1
+        .to_string();
+    let port2: u16 = url2
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once('/')
+        .unwrap()
+        .0
+        .rsplit_once(':')
+        .unwrap()
+        .1
+        .parse()
+        .unwrap();
+    let mut s = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port2)).unwrap();
+    write!(
+        s,
+        "POST /{path2}up?name=a HTTP/1.1\r\nContent-Length: 1\r\n\r\nx"
+    )
+    .unwrap();
+    let mut reply = String::new();
+    s.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 404"), "{reply}");
+}
