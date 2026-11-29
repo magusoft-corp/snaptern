@@ -313,7 +313,15 @@ fn new_window(app: &Rc<App>, live: bool) -> Rc<SettingsUi> {
         save_timer: slint::Timer::default(),
     });
     populate(app, &ui, live);
+    crate::nearby::populate_settings(app, &ui.window);
     ui
+}
+
+/// Runs `f` with the Settings window if it is open (lets other modules refresh their pane).
+pub fn with_window(f: impl FnOnce(&SettingsWindow)) {
+    if let Some(ui) = SETTINGS.with(|s| s.borrow().clone()) {
+        f(&ui.window);
+    }
 }
 
 /// Copies the settings into the window. `live` also asks the OS for the login-item state.
@@ -444,6 +452,7 @@ fn populate(app: &Rc<App>, ui: &SettingsUi, live: bool) {
 
 fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
     let w = &ui.window;
+    crate::nearby::connect_settings(app, w);
 
     w.on_set_bool({
         let app = app.clone();
@@ -466,6 +475,7 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
                     "record-camera" => s.record_camera = value,
                     "record-keystrokes" => s.record_keystrokes = value,
                     "ocr-join-lines" => s.ocr_join_lines = value,
+                    "open-received" => s.sharing.open_received = value,
                     other => log::warn!("unknown setting {other}"),
                 }
             }
@@ -521,6 +531,13 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
                     "pixel-mode" => s.use_physical_pixels = value == 1,
                     "record-fps-index" => s.record_fps = if value == 1 { 60 } else { 30 },
                     "record-cursor-index" => s.record_cursor = record_cursor_from_index(value),
+                    "receive-mode" => {
+                        s.sharing.receive = match value {
+                            1 => snaptern_core::sharing::ReceiveMode::TenMinutes,
+                            2 => snaptern_core::sharing::ReceiveMode::Always,
+                            _ => snaptern_core::sharing::ReceiveMode::Off,
+                        }
+                    }
                     other => log::warn!("unknown setting {other}"),
                 }
             }
@@ -529,6 +546,7 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
                 "image-format" => ui
                     .window
                     .set_filename_preview(filename_preview(&app.settings.borrow()).into()),
+                "receive-mode" => crate::nearby::settings_changed(&app, "receive-mode"),
                 _ => {}
             }
             if later {
@@ -549,6 +567,10 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
                 ui.window
                     .set_filename_preview(filename_preview(&app.settings.borrow()).into());
                 save_soon(&app, &ui);
+            } else if key == "share-device-name" {
+                app.settings.borrow_mut().sharing.device_name = value.trim().to_string();
+                save_soon(&app, &ui);
+                crate::nearby::settings_changed(&app, "share-device-name");
             }
         }
     });
@@ -1506,6 +1528,7 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     w.set_video_dir("~/Videos/Screencasts".into());
     w.set_models_dir("~/.local/share/snaptern/models".into());
     w.set_wayland(false);
+    w.set_share_device_placeholder("Studio Laptop".into());
     let mut languages = language_rows(&app.settings.borrow().ocr_languages);
     for (i, language) in languages.iter_mut().enumerate() {
         language.installed = i < 2;
@@ -1523,6 +1546,7 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
         "settings-shortcuts",
         "settings-recording",
         "settings-text",
+        "settings-sharing",
         "settings-about",
     ];
     for (section, name) in names.iter().enumerate() {
@@ -1559,7 +1583,7 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     set_conflicts(&ui, vec![None; SHORTCUT_TITLES.len()]);
     w.set_gnome(false);
     w.set_wayland(false);
-    w.set_section(5);
+    w.set_section(6);
     w.set_licenses_open(true);
     shot("settings-licenses", w.window(), 760, 560);
     w.set_licenses_open(false);

@@ -2221,6 +2221,12 @@ fn connect(editor: &Rc<Editor>) {
             reveal_in_folder(path);
         }
     });
+    on!(on_export_share, |e| {
+        let path = e.state.borrow().exported.clone();
+        if let Some(path) = path {
+            crate::nearby::share_files(&e.app, vec![path]);
+        }
+    });
     on!(on_export_copy_path, |e| {
         let path = e.state.borrow().exported.clone();
         if let Some(path) = path {

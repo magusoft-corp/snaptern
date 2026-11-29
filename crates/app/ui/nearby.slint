@@ -1,0 +1,582 @@
+// Nearby sharing: the "Share Nearby" sheet (send) and the incoming-request panel (receive).
+// Owner: nearby-sharing package (nearby.rs).
+
+import { Theme, PillButton, Separator } from "theme.slint";
+
+export struct NearbyDevice {
+    name: string,
+    initial: string,
+    tint: color,
+    // 0 unknown, 1 phone, 2 tablet, 3 laptop
+    kind: int,
+    airdrop: bool,
+    // 0 idle, 1 connecting, 2 waiting for accept, 3 sending, 4 sent, 5 declined or failed
+    state: int,
+    status: string,
+    progress: float,
+}
+
+export struct IncomingFileRow {
+    name: string,
+    detail: string,
+    // 0 other, 1 image, 2 video
+    kind: int,
+}
+
+component DeviceAvatar inherits Rectangle {
+    in property <string> initial;
+    in property <color> tint;
+    in property <int> kind;
+    in property <bool> airdrop;
+    in property <length> size: 60px;
+    width: size;
+    height: size;
+
+    Rectangle {
+        border-radius: root.size / 2;
+        background: @linear-gradient(180deg, root.tint.brighter(0.28) 0%, root.tint 100%);
+        drop-shadow-blur: 6px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000030;
+        Text {
+            text: root.initial;
+            color: #ffffff;
+            font-size: root.size * 0.4;
+            font-weight: 600;
+        }
+    }
+
+    // Device class badge.
+    Rectangle {
+        x: parent.width - self.width + 2px;
+        y: parent.height - self.height + 2px;
+        width: root.size * 0.38;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.content-bg;
+        border-width: 0.5px;
+        border-color: Theme.border;
+        Image {
+            width: parent.width * 0.6;
+            height: self.width;
+            colorize: Theme.text;
+            source: root.airdrop ? @image-url("icons/wifi.svg")
+                : root.kind == 1 ? @image-url("icons/smartphone.svg")
+                : root.kind == 2 ? @image-url("icons/tablet.svg")
+                : root.kind == 3 ? @image-url("icons/laptop.svg")
+                : @image-url("icons/monitor.svg");
+        }
+    }
+}
+
+component DeviceTile inherits Rectangle {
+    in property <NearbyDevice> device;
+    callback clicked();
+    callback cancel();
+
+    property <bool> busy: device.state >= 1 && device.state <= 3;
+    width: 104px;
+    height: 132px;
+    border-radius: Theme.radius;
+    background: touch.pressed && !busy ? Theme.control-pressed : touch.has-hover && !busy ? Theme.selected-bg : transparent;
+    accessible-role: button;
+    accessible-label: device.name + ". " + device.status;
+    accessible-action-default => { self.clicked(); }
+
+    touch := TouchArea {
+        mouse-cursor: root.busy ? default : pointer;
+        clicked => {
+            if !root.busy {
+                root.clicked();
+            }
+        }
+    }
+
+    DeviceAvatar {
+        x: (parent.width - self.width) / 2;
+        y: 10px;
+        initial: device.initial;
+        tint: device.tint;
+        kind: device.kind;
+        airdrop: device.airdrop;
+        opacity: device.state == 5 ? 0.55 : 1;
+    }
+
+    // Progress while sending.
+    if device.state == 3: Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 76px;
+        width: 60px;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.dark ? #ffffff26 : #0000001a;
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(device.progress, 0, 1);
+            border-radius: 2px;
+            background: Theme.accent;
+        }
+    }
+
+    Text {
+        x: 4px;
+        y: 84px;
+        width: parent.width - 8px;
+        text: device.name;
+        font-size: Theme.font-small + 1px;
+        font-weight: 500;
+        color: Theme.text;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+
+    Text {
+        x: 4px;
+        y: 101px;
+        width: parent.width - 8px;
+        text: device.status;
+        font-size: Theme.font-small;
+        font-weight: device.state == 2 ? 600 : 400;
+        color: device.state == 4 ? Theme.green : device.state == 5 ? Theme.red : device.state == 2 ? Theme.accent : Theme.text-secondary;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+        overflow: elide;
+        height: 28px;
+    }
+
+    // Stop button on a running transfer.
+    if root.busy: Rectangle {
+        x: parent.width / 2 + 16px;
+        y: 6px;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: stop-touch.has-hover ? Theme.control-pressed : Theme.control-bg;
+        border-width: 0.5px;
+        border-color: Theme.border;
+        accessible-role: button;
+        accessible-label: "Stop sending";
+        accessible-action-default => { root.cancel(); }
+        Image {
+            source: @image-url("icons/x.svg");
+            width: 11px;
+            height: 11px;
+            colorize: Theme.text-secondary;
+        }
+        stop-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.cancel(); }
+        }
+    }
+}
+
+// "Share Nearby": lists Quick Share (and OpenDrop) devices as they appear.
+export component NearbyWindow inherits Window {
+    title: "Share Nearby";
+    icon: @image-url("../../../assets/icons/snaptern-64.png");
+    background: Theme.window-bg;
+    default-font-family: Theme.font-family;
+    preferred-width: 480px;
+    preferred-height: 400px;
+    min-width: 380px;
+    min-height: 340px;
+
+    in property <string> file-title;
+    in property <string> file-detail;
+    in property <image> preview;
+    in property <bool> has-preview;
+    in property <bool> video;
+    in property <[NearbyDevice]> devices;
+    // A one-line problem with the network (mDNS couldn't start), shown instead of the list.
+    in property <string> problem;
+    // AirDrop: 0 unavailable (note + link), 1 system window (macOS), 2 OpenDrop (in the list).
+    in property <int> airdrop-mode;
+    in property <string> airdrop-note;
+    callback pick(index: int);
+    callback cancel(index: int);
+    callback airdrop();
+    callback learn-more();
+    callback dismiss();
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape || ((event.modifiers.control || event.modifiers.meta) && event.text == "w") {
+                root.dismiss();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    VerticalLayout {
+        // What is being shared.
+        HorizontalLayout {
+            padding: 18px;
+            padding-bottom: 14px;
+            spacing: 12px;
+            Rectangle {
+                width: 52px;
+                height: 52px;
+                border-radius: Theme.radius;
+                background: Theme.dark ? #ffffff12 : #0000000f;
+                clip: true;
+                if root.has-preview: Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.preview;
+                    image-fit: cover;
+                }
+                if !root.has-preview: Image {
+                    width: 24px;
+                    height: 24px;
+                    source: root.video ? @image-url("icons/film.svg") : @image-url("icons/file.svg");
+                    colorize: Theme.text-tertiary;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: root.file-title;
+                    font-size: Theme.font-body;
+                    font-weight: 600;
+                    color: Theme.text;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.file-detail;
+                    font-size: Theme.font-small + 1px;
+                    color: Theme.text-secondary;
+                    overflow: elide;
+                }
+            }
+        }
+
+        Separator { }
+
+        // Devices.
+        list := Rectangle {
+            vertical-stretch: 1;
+            background: Theme.content-bg;
+            property <int> columns: max(1, floor((self.width - 24px) / 108px));
+
+            if root.devices.length > 0: Flickable {
+                content-height: ceil(root.devices.length / list.columns) * 136px + 24px;
+                for device[i] in root.devices: DeviceTile {
+                    x: 12px + mod(i, list.columns) * 108px + (list.width - 24px - list.columns * 108px) / 2;
+                    y: 12px + floor(i / list.columns) * 136px;
+                    device: device;
+                    clicked => { root.pick(i); }
+                    cancel => { root.cancel(i); }
+                }
+            }
+
+            if root.devices.length == 0: VerticalLayout {
+                alignment: center;
+                spacing: 10px;
+                padding: 28px;
+                HorizontalLayout {
+                    alignment: center;
+                    Image {
+                        source: root.problem != "" ? @image-url("icons/triangle-alert.svg") : @image-url("icons/radar.svg");
+                        width: 34px;
+                        height: 34px;
+                        colorize: root.problem != "" ? Theme.orange : Theme.accent;
+                        opacity: root.problem != "" ? 1 : 0.55 + 0.45 * Math.sin(animation-tick() / 1ms * 0.18deg);
+                    }
+                }
+                Text {
+                    text: root.problem != "" ? root.problem : "Looking for nearby devices…";
+                    font-size: Theme.font-body;
+                    font-weight: 600;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Open Quick Share on the phone or computer you want to send to. It must be on the same Wi-Fi network and visible to everyone.";
+                    font-size: Theme.font-small + 1px;
+                    color: Theme.text-secondary;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        Separator { }
+
+        // AirDrop and Done.
+        HorizontalLayout {
+            padding: 12px;
+            padding-left: 16px;
+            spacing: 8px;
+            if root.airdrop-mode == 1: PillButton {
+                icon: @image-url("icons/wifi.svg");
+                text: "AirDrop…";
+                clicked => { root.airdrop(); }
+            }
+            if root.airdrop-mode != 1: HorizontalLayout {
+                spacing: 6px;
+                horizontal-stretch: 1;
+                if root.airdrop-note != "": VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("icons/info.svg");
+                        width: 14px;
+                        height: 14px;
+                        colorize: Theme.text-tertiary;
+                    }
+                }
+                Text {
+                    text: root.airdrop-note;
+                    font-size: Theme.font-small;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.airdrop-note != "": Text {
+                    text: "Learn More";
+                    font-size: Theme.font-small;
+                    color: Theme.accent;
+                    vertical-alignment: center;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.learn-more(); }
+                    }
+                }
+            }
+            if root.airdrop-mode == 1: Rectangle {
+                horizontal-stretch: 1;
+            }
+            PillButton {
+                text: "Done";
+                primary: true;
+                clicked => { root.dismiss(); }
+            }
+        }
+    }
+}
+
+// Someone nearby wants to send files: who, what, the PIN, Accept / Decline; then progress.
+export component IncomingWindow inherits Window {
+    title: "Nearby Share";
+    icon: @image-url("../../../assets/icons/snaptern-64.png");
+    background: Theme.window-bg;
+    default-font-family: Theme.font-family;
+    always-on-top: true;
+    preferred-width: 400px;
+    min-width: 360px;
+
+    in property <string> sender;
+    in property <string> initial;
+    in property <color> tint;
+    in property <int> kind;
+    in property <string> summary;
+    in property <[IncomingFileRow]> files;
+    in property <string> more;
+    in property <string> pin;
+    // 0 asking, 1 receiving, 2 received, 3 failed
+    in property <int> state;
+    in property <float> progress;
+    in property <string> status;
+    in property <string> reveal-label: "Show in Folder";
+    callback accept-request();
+    callback decline();
+    callback cancel();
+    callback reveal();
+    callback open();
+    callback dismiss();
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                if root.state == 0 {
+                    root.decline();
+                } else if root.state == 1 {
+                    root.cancel();
+                } else {
+                    root.dismiss();
+                }
+                return accept;
+            }
+            if event.text == Key.Return && root.state == 0 {
+                root.accept-request();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    VerticalLayout {
+        padding: 20px;
+        padding-bottom: 16px;
+        spacing: 14px;
+
+        HorizontalLayout {
+            spacing: 14px;
+            DeviceAvatar {
+                size: 52px;
+                initial: root.initial;
+                tint: root.tint;
+                kind: root.kind;
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: root.sender;
+                    font-size: Theme.font-headline;
+                    font-weight: 700;
+                    color: Theme.text;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.summary;
+                    font-size: Theme.font-body;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        Rectangle {
+            background: Theme.dark ? #ffffff0d : #ffffff;
+            border-radius: Theme.radius;
+            border-width: 0.5px;
+            border-color: Theme.separator;
+            VerticalLayout {
+                padding: 6px;
+                padding-left: 10px;
+                padding-right: 10px;
+                for file in root.files: HorizontalLayout {
+                    height: 30px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            width: 16px;
+                            height: 16px;
+                            colorize: Theme.text-secondary;
+                            source: file.kind == 1 ? @image-url("icons/image.svg") : file.kind == 2 ? @image-url("icons/film.svg") : @image-url("icons/file.svg");
+                        }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: file.name;
+                        font-size: Theme.font-body;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: file.detail;
+                        font-size: Theme.font-small + 1px;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.more != "": Text {
+                    height: 24px;
+                    text: root.more;
+                    font-size: Theme.font-small + 1px;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Asking: the PIN both devices show.
+        if root.state == 0: HorizontalLayout {
+            spacing: 10px;
+            Rectangle {
+                width: pin-text.preferred-width + 20px;
+                height: 30px;
+                border-radius: 6px;
+                background: Theme.dark ? #ffffff14 : #0000000d;
+                pin-text := Text {
+                    text: root.pin;
+                    font-size: 17px;
+                    font-weight: 700;
+                    letter-spacing: 3px;
+                    color: Theme.text;
+                }
+            }
+            Text {
+                text: "Check that " + root.sender + " shows the same PIN.";
+                font-size: Theme.font-small + 1px;
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+
+        // Receiving / done / failed.
+        if root.state != 0: VerticalLayout {
+            spacing: 6px;
+            if root.state == 1: Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.dark ? #ffffff26 : #0000001a;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * clamp(root.progress, 0, 1);
+                    border-radius: 3px;
+                    background: Theme.accent;
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                if root.state >= 2: VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 16px;
+                        height: 16px;
+                        source: root.state == 2 ? @image-url("icons/circle-check.svg") : @image-url("icons/triangle-alert.svg");
+                        colorize: root.state == 2 ? Theme.green : Theme.orange;
+                    }
+                }
+                Text {
+                    text: root.status;
+                    font-size: Theme.font-small + 1px;
+                    color: root.state == 3 ? Theme.text : Theme.text-secondary;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            if root.state == 0: PillButton {
+                text: "Decline";
+                clicked => { root.decline(); }
+            }
+            if root.state == 0: PillButton {
+                text: "Accept";
+                primary: true;
+                clicked => { root.accept-request(); }
+            }
+            if root.state == 1: PillButton {
+                text: "Cancel";
+                clicked => { root.cancel(); }
+            }
+            if root.state == 2: PillButton {
+                icon: @image-url("icons/folder-open.svg");
+                text: root.reveal-label;
+                clicked => { root.reveal(); }
+            }
+            if root.state == 2: PillButton {
+                text: "Open";
+                clicked => { root.open(); }
+            }
+            if root.state >= 2: PillButton {
+                text: "Done";
+                primary: true;
+                clicked => { root.dismiss(); }
+            }
+        }
+    }
+}

@@ -328,6 +328,14 @@ export component EditorWindow inherits Window {
                             hover-changed(h) => { root.tip-hover("pin", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             clicked => { root.action("pin"); }
                         }
+                        ToolButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: @image-url("icons/share-2.svg");
+                            tooltip: "Share Nearby";
+                            external-tip: true;
+                            hover-changed(h) => { root.tip-hover("share-nearby", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                            clicked => { root.action("share-nearby"); }
+                        }
                         ToolbarPill {
                             y: (parent.height - self.height) / 2;
                             icon: @image-url("icons/copy.svg");

@@ -110,8 +110,9 @@ component RecentCard inherits Rectangle {
     callback reveal();
     callback save();
     callback remove();
+    callback share();
 
-    property <bool> hovered: touch.has-hover || copy-button.has-hover || reveal-button.has-hover || remove-button.has-hover;
+    property <bool> hovered: touch.has-hover || copy-button.has-hover || share-button.has-hover || reveal-button.has-hover || remove-button.has-hover;
     accessible-role: button;
     accessible-label: item.name;
     accessible-action-default => { self.open(); }
@@ -187,6 +188,12 @@ component RecentCard inherits Rectangle {
                 icon: @image-url("icons/copy.svg");
                 label: "Copy";
                 clicked => { root.copy(); }
+            }
+
+            share-button := ThumbAction {
+                icon: @image-url("icons/share-2.svg");
+                label: "Share Nearby";
+                clicked => { root.share(); }
             }
 
             reveal-button := ThumbAction {
@@ -293,6 +300,7 @@ export component HomeWindow inherits Window {
     callback reveal-recent(path: string);
     callback save-recent(path: string);
     callback remove-recent(path: string);
+    callback share-recent(path: string);
     callback reopen-last();
     // The last selected area can be captured again (Repeat Last Area).
     in property <bool> has-last-area;
@@ -638,6 +646,7 @@ export component HomeWindow inherits Window {
                         reveal => { root.reveal-recent(item.path); }
                         save => { root.save-recent(item.path); }
                         remove => { root.remove-recent(item.path); }
+                        share => { root.share-recent(item.path); }
                     }
                 }
             }

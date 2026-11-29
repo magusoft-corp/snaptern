@@ -1869,6 +1869,10 @@ impl EditorWin {
             "save-project" => self.save_project(),
             "export" => self.export_as(),
             "insert-image" => self.insert_image_dialog(),
+            "share-nearby" => {
+                let img = self.export();
+                crate::nearby::share_image(&self.app, &img, &self.default_file_stem());
+            }
             "pin" => {
                 let img = self.export();
                 crate::pin::pin_image(&self.app, img);

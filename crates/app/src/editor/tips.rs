@@ -137,6 +137,12 @@ pub fn info(key: &str) -> Option<TipInfo> {
             "Float this image above all windows while you work.",
             None,
         ),
+        "share-nearby" => (
+            "Share Nearby",
+            "",
+            "Send the image to a phone or computer nearby with Quick Share, or with AirDrop on a Mac.",
+            None,
+        ),
         "copy" => (
             "Copy",
             "cmd+c",

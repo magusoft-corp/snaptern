@@ -32,8 +32,10 @@ mod countdown;
 mod desktop_entry;
 mod ipc;
 mod logging;
+// Quick Share / AirDrop sheet, receiver and incoming-request panel (nearby-sharing package).
 #[cfg(target_os = "macos")]
 mod macos_open;
+mod nearby;
 mod notice;
 mod permission;
 mod pointer;
