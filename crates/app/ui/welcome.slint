@@ -75,6 +75,10 @@ export component WelcomeWindow inherits Window {
     in-out property <bool> launch-at-login: true;
     in property <[WelcomeShortcut]> shortcuts;
     in property <string> shortcuts-detail;
+    // AI agents were found: offer to set Snaptern up in them (done on Get Started).
+    in property <bool> agents-offer;
+    in property <string> agents-detail;
+    in-out property <bool> agents-enabled: true;
     callback request-screen();
     callback open-settings();
     callback relaunch();
@@ -229,6 +233,20 @@ export component WelcomeWindow inherits Window {
                         Toggle {
                             label: "Open at login";
                             checked <=> root.launch-at-login;
+                        }
+                    }
+                }
+                if root.agents-offer: Separator { }
+                if root.agents-offer: StepRow {
+                    icon: @image-url("icons/bot.svg");
+                    tint: #30b0c7;
+                    title: "Use Snaptern from your AI agents";
+                    detail: root.agents-detail;
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle {
+                            label: "Use Snaptern from your AI agents";
+                            checked <=> root.agents-enabled;
                         }
                     }
                 }

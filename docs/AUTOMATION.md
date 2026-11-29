@@ -19,11 +19,11 @@ The release packages contain both programs:
 | Windows `.msi` | `C:\Program Files\Snaptern\snaptern-cli.exe` and `snaptern-mcp.exe` |
 | Windows portable `.zip` | next to `snaptern.exe` |
 | Linux `.tar.gz` | next to `snaptern` in the extracted folder (recommended for automation) |
-| Linux `.AppImage` | inside the image under `usr/bin`; see below |
+| Linux `.AppImage` | `Snaptern.AppImage mcp` and `Snaptern.AppImage cli …`; see below |
 | Flatpak | `flatpak run --command=snaptern-mcp com.magusoft.snaptern` |
 
-An AppImage starts only its main program, so `Snaptern.AppImage snaptern-mcp` does not work.
-Use the `.tar.gz` for automation, or extract the AppImage once:
+Programs inside an AppImage exist only while it runs, so agents start the image itself: `Snaptern.AppImage mcp` runs the MCP server and `Snaptern.AppImage cli displays` runs `snaptern-cli displays`.
+To use the programs directly, extract the image once:
 
 ```bash
 ./Snaptern-*.AppImage --appimage-extract      # creates squashfs-root/
@@ -45,6 +45,49 @@ OCR needs ONNX Runtime (`scripts/fetch-onnxruntime.sh`, or `ORT_DYLIB_PATH`).
 Web page capture needs a local Chrome, Chromium or Edge.
 
 ## MCP setup
+
+### One click: Settings › AI Agents
+
+Snaptern finds the AI agents installed on your computer and adds itself to their MCP settings with one click.
+Open **Settings › AI Agents** and click **Set Up** next to an agent, or **Set Up All**.
+The first-run welcome offers the same for the agents it finds, and Home suggests it once when you install a new agent.
+Nothing is changed until you click.
+
+Snaptern edits each agent's own settings file and keeps everything else in it: other servers, comments and layout.
+Before it first changes a file it saves a copy next to it as `<file>.snaptern-backup`.
+A file it can't read is left alone and the pane says which one.
+When you move Snaptern or replace its AppImage, the agents you set up from the app are pointed at the new location the next time Snaptern starts.
+Restart an agent after setting it up.
+
+The same works from a terminal:
+
+```bash
+snaptern-cli agents list                       # agent, installed, registered, command
+snaptern-cli agents register --all             # every installed agent
+snaptern-cli agents register claude-code codex # just these
+snaptern-cli agents unregister cursor
+```
+
+| Agent | Id | Settings file |
+|---|---|---|
+| Claude Code | `claude-code` | `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json`) |
+| Claude Desktop | `claude-desktop` | `claude_desktop_config.json` in `~/Library/Application Support/Claude`, `%APPDATA%\Claude` or `~/.config/Claude` |
+| Codex | `codex` | `~/.codex/config.toml` (`$CODEX_HOME`) |
+| Gemini CLI | `gemini` | `~/.gemini/settings.json` |
+| Cursor | `cursor` | `~/.cursor/mcp.json` |
+| VS Code, VS Code Insiders | `vscode`, `vscode-insiders` | `Code/User/mcp.json` in the user settings folder |
+| GitHub Copilot CLI | `copilot` | `~/.copilot/mcp-config.json` (`$COPILOT_HOME`) |
+| Windsurf | `windsurf` | `~/.codeium/windsurf/mcp_config.json` |
+| Zed | `zed` | `~/.config/zed/settings.json` (`%APPDATA%\Zed` on Windows) |
+| opencode | `opencode` | `~/.config/opencode/opencode.json` |
+| Grok CLI | `grok` | `~/.grok/user-settings.json` |
+| Qwen Code | `qwen` | `~/.qwen/settings.json` |
+| Cline | `cline` | `~/.cline/data/settings/cline_mcp_settings.json` |
+| Kiro | `kiro` | `~/.kiro/settings/mcp.json` |
+| LM Studio | `lmstudio` | `~/.lmstudio/mcp.json` |
+
+The registered command is the `snaptern-mcp` next to the app (an absolute path), `Snaptern.AppImage mcp` for the AppImage, and `flatpak run --command=snaptern-mcp com.magusoft.snaptern` for the Flatpak.
+The Flatpak sandbox can't change other apps' settings, so there the pane shows the snippet to add by hand.
 
 ### Claude Code
 
@@ -154,6 +197,7 @@ Times accept seconds (`12.5`) or `[HH:]MM:SS` (`1:05.5`).
 | `frame IN --time T` | `snaptern-cli frame demo.mp4 --time 3.2 -o poster.png` (`--styled` for the composed frame) |
 | `schema [NAME]` | `snaptern-cli schema spec` |
 | `mcp` | `snaptern-cli mcp` (same as `snaptern-mcp`) |
+| `agents list\|register\|unregister` | `snaptern-cli agents register --all` ([one-click setup](#one-click-settings--ai-agents)) |
 
 Backdrop options for `beautify`, `compose`, `video-edit` and `frame`: `--preset`, `--colors c1,c2` (add `--mesh` and `--seed N` for a mesh), `--backdrop-image FILE`, `--backdrop-blur`, `--angle`, `--padding`, `--radius`, `--corners round|continuous`, `--inset`, `--inset-color`, `--border WIDTH[,#COLOR]`, `--aspect`, `--no-shadow`, `--shadow-opacity`, `--shadow-blur`, `--shadow-distance`.
 `video-edit` also takes `--format mp4|webm|gif`, `--size source|2160|1080|720|480` (output height), `--fps` and `--mute`.

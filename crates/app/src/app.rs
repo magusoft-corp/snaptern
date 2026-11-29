@@ -81,6 +81,7 @@ impl App {
         std::thread::spawn(snaptern_capture::warm_up);
         std::thread::spawn(crate::notice::cleanup_cache);
         crate::update::start(self);
+        crate::agents::start(self);
         slint::Timer::single_shot(
             std::time::Duration::from_millis(400),
             snaptern_render::warm_up,
