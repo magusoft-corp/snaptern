@@ -66,6 +66,7 @@ pub fn discover(
                         Err(mdns_sd::RecvTimeoutError::Timeout) => continue,
                         Err(_) => break,
                     };
+                    log::debug!("mDNS: {}", describe(&event));
                     match event {
                         ServiceEvent::ServiceResolved(info) => {
                             let txt_n = info.get_property_val_str("n");
@@ -108,6 +109,21 @@ impl Drop for Discovery {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+/// One log line about a discovery event.
+fn describe(event: &ServiceEvent) -> String {
+    match event {
+        ServiceEvent::ServiceResolved(info) => format!(
+            "resolved {} host={} port={} addrs={:?} n={:?}",
+            info.fullname,
+            info.host,
+            info.port,
+            info.addresses,
+            info.get_property_val_str("n")
+        ),
+        other => format!("{other:?}"),
     }
 }
 

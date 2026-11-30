@@ -28,6 +28,26 @@ const POLL: Duration = Duration::from_millis(500);
 /// Give up when the other side says nothing at all for this long.
 const SILENCE_LIMIT: Duration = Duration::from_secs(60);
 
+/// Log target of the frame-by-frame trace (`RUST_LOG=snaptern_share::wire=trace`).
+pub const WIRE: &str = "snaptern_share::wire";
+
+/// One line about a frame for the wire trace; file contents are left out.
+fn summary(frame: &OfflineFrame) -> String {
+    match frame {
+        OfflineFrame::PayloadTransfer(p) => format!(
+            "payload id={} type={} offset={} len={} total={} flags={}{}",
+            p.id,
+            p.payload_type,
+            p.offset,
+            p.body.len(),
+            p.total_size,
+            p.flags,
+            if p.control { " control" } else { "" }
+        ),
+        other => format!("{other:?}"),
+    }
+}
+
 /// Shared sending half of a connection.
 #[derive(Clone)]
 pub struct Writer(Arc<Mutex<WriterState>>);
@@ -52,6 +72,7 @@ impl Writer {
     }
 
     fn write_raw(&self, frame: &[u8]) -> Result<(), Error> {
+        log::trace!(target: WIRE, "send ukey2 {} bytes", frame.len());
         let mut w = self.lock();
         write_frame(&mut w.stream, frame)?;
         w.last_write = Instant::now();
@@ -62,6 +83,7 @@ impl Writer {
     pub fn send(&self, frame: &OfflineFrame) -> Result<(), Error> {
         let bytes = frame.encode();
         let mut w = self.lock();
+        log::trace!(target: WIRE, "send {}{}", summary(frame), if w.keys.is_some() { "" } else { " (plain)" });
         let wire = match w.keys.as_mut() {
             Some(keys) => keys.seal(&bytes),
             None => bytes,
@@ -74,6 +96,7 @@ impl Writer {
     /// Sends a sharing frame as a BYTES payload: the whole message, then an empty chunk
     /// flagged as the last one (what Android does).
     pub fn send_sharing(&self, frame: &SharingFrame) -> Result<(), Error> {
+        log::debug!(target: WIRE, "send sharing {frame:?}");
         let body = frame.encode();
         let id = crypto::random_i64();
         let total = body.len() as i64;
@@ -202,6 +225,9 @@ impl Reader {
         }
         let mut frame = vec![0u8; len];
         self.fill(&mut frame)?;
+        if self.keys.is_none() {
+            log::trace!(target: WIRE, "recv {len} bytes before encryption");
+        }
         Ok(frame)
     }
 
@@ -212,7 +238,9 @@ impl Reader {
             Some(keys) => keys.open(&raw)?,
             None => raw,
         };
-        OfflineFrame::decode(&plain)
+        let frame = OfflineFrame::decode(&plain)?;
+        log::trace!(target: WIRE, "recv {}", summary(&frame));
+        Ok(frame)
     }
 
     /// The next event of an established connection; answers keep-alives on the way.
@@ -221,7 +249,9 @@ impl Reader {
             match self.read_offline()? {
                 OfflineFrame::PayloadTransfer(p) if p.payload_type == offline::PAYLOAD_BYTES => {
                     if let Some(frame) = self.add_bytes_chunk(p)? {
-                        return Ok(Event::Sharing(SharingFrame::decode(&frame)?));
+                        let frame = SharingFrame::decode(&frame)?;
+                        log::debug!(target: WIRE, "recv sharing {frame:?}");
+                        return Ok(Event::Sharing(frame));
                     }
                 }
                 OfflineFrame::PayloadTransfer(p) => return Ok(Event::FileChunk(p)),

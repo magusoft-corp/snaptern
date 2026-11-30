@@ -274,10 +274,18 @@ fn connect(addrs: &[SocketAddr], cancel: &AtomicBool) -> Result<TcpStream, Error
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
+        log::debug!("nearby: connecting to {addr}");
+        let started = std::time::Instant::now();
         match TcpStream::connect_timeout(addr, CONNECT_TIMEOUT) {
-            Ok(s) => return Ok(s),
+            Ok(s) => {
+                log::debug!("nearby: connected to {addr} in {:?}", started.elapsed());
+                return Ok(s);
+            }
             Err(e) => {
-                log::debug!("nearby: {addr} unreachable: {e}");
+                log::info!(
+                    "nearby: {addr} unreachable after {:?}: {e}",
+                    started.elapsed()
+                );
                 last = e;
             }
         }

@@ -360,6 +360,7 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
             .spawn(move || {
                 let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
                 let peer = stream.peer_addr().ok();
+                log::info!("nearby: connection {id} from {peer:?}");
                 if let Err(e) = handle(stream, id, &shared) {
                     log::info!("nearby transfer from {peer:?} ended: {e}");
                 }

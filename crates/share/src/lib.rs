@@ -39,6 +39,17 @@ mod send;
 mod web;
 
 pub use ble::{Wake, wake_nearby_devices};
+pub use conn::WIRE;
+
+/// Building blocks for diagnostics tools (`tools/quickshare-lab`) that announce or wake
+/// devices in other ways than the app does. Not part of the contract.
+#[doc(hidden)]
+pub mod lab {
+    pub use crate::ble::service_data as wake_service_data;
+    pub use crate::endpoint::{
+        SERVICE_TYPE, base64url_encode, encode_info, instance_name, new_endpoint_id,
+    };
+}
 pub use endpoint::{DeviceInfo, DeviceKind};
 pub use mdns::{Discovery, DiscoveryEvent, Peer, discover, finish_goodbyes};
 pub use receive::{

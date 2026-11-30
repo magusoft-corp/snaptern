@@ -12,8 +12,7 @@ use crate::Error;
 const SERVICE_UUID: &str = "0000fe2c-0000-1000-8000-00805f9b34fb";
 
 /// The 24 service-data bytes: a fixed "someone is sharing" header, then ten random bytes.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn service_data() -> Vec<u8> {
+pub fn service_data() -> Vec<u8> {
     let mut data = vec![0xFC, 0x12, 0x8E, 0x01, 0x42, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     data.extend_from_slice(&crate::crypto::random_bytes::<10>());
     data
