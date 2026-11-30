@@ -25,11 +25,8 @@ pub fn run(started: Instant) -> anyhow::Result<()> {
             let weak = weak.clone();
             // Let the app settle into idle before measuring memory.
             slint::Timer::single_shot(std::time::Duration::from_millis(1500), move || {
-                println!(
-                    "startup_ms={startup:.1} rss_mb={:.1} anon_mb={:.1}",
-                    status_mb("VmRSS:").unwrap_or(-1.0),
-                    status_mb("RssAnon:").unwrap_or(-1.0)
-                );
+                let (rss, private) = memory_mb().unwrap_or((-1.0, -1.0));
+                println!("startup_ms={startup:.1} rss_mb={rss:.1} anon_mb={private:.1}");
                 if let Some(w) = weak.upgrade() {
                     let _ = w.hide();
                 }
@@ -45,24 +42,39 @@ pub fn run(started: Instant) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A memory field from /proc/self/status in MB. `RssAnon` excludes shared libraries such as
+/// Resident and private memory in MB. Private memory excludes shared libraries such as
 /// Mesa's software GL, which CI runners without a GPU load.
-fn status_mb(field: &str) -> Option<f64> {
-    #[cfg(target_os = "linux")]
-    {
-        let status = std::fs::read_to_string("/proc/self/status").ok()?;
-        let kb: f64 = status
+#[cfg(target_os = "linux")]
+fn memory_mb() -> Option<(f64, f64)> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let kb = |field: &str| -> Option<f64> {
+        status
             .lines()
             .find(|l| l.starts_with(field))?
             .split_whitespace()
             .nth(1)?
             .parse()
-            .ok()?;
-        Some(kb / 1024.0)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = field;
-        None
-    }
+            .ok()
+    };
+    Some((kb("VmRSS:")? / 1024.0, kb("RssAnon:")? / 1024.0))
+}
+
+/// Resident memory and the physical footprint, the figure Activity Monitor shows as Memory.
+#[cfg(target_os = "macos")]
+fn memory_mb() -> Option<(f64, f64)> {
+    let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        libc::proc_pid_rusage(
+            std::process::id() as libc::c_int,
+            libc::RUSAGE_INFO_V4,
+            (&raw mut info).cast(),
+        )
+    } == 0;
+    let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+    ok.then(|| (mb(info.ri_resident_size), mb(info.ri_phys_footprint)))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn memory_mb() -> Option<(f64, f64)> {
+    None
 }
