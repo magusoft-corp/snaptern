@@ -2,8 +2,8 @@
 //!
 //! Linux uses the pure-Rust StatusNotifierItem backend (`ksni`): no GTK thread, works on
 //! KDE, most wlroots panels and GNOME with the AppIndicator extension. macOS shows a
-//! template icon in the menu bar, and Lucide glyphs next to the menu items. The app keeps
-//! running with no windows open.
+//! template icon in the menu bar. Every platform shows Lucide glyphs next to the menu
+//! items. The app keeps running with no windows open.
 
 use crate::app::App;
 use crate::cli::{CaptureMode, Command};
@@ -62,16 +62,15 @@ fn item(id: &str, text: &str, accel: Option<&str>) -> IconMenuItem {
     item
 }
 
-/// Draws the glyph for `icon` (a menu item id, or "stop") as a template image, so macOS
-/// tints it for the menu and the highlighted row like its own menu icons.
-#[cfg(target_os = "macos")]
+/// Shows the glyph for `icon` (a menu item id, or "stop"). On macOS it is a template image,
+/// so the system tints it for the menu and the highlighted row like its own menu icons.
 fn set_icon(item: &IconMenuItem, icon: &str) {
-    item.set_icon_templated(menu_icon::render(icon));
+    let glyph = menu_icon::render(icon, &menu_icon::STYLE);
+    #[cfg(target_os = "macos")]
+    item.set_icon_templated(glyph);
+    #[cfg(not(target_os = "macos"))]
+    item.set_icon(glyph);
 }
-
-/// Windows and Linux menus keep their plain text items.
-#[cfg(not(target_os = "macos"))]
-fn set_icon(_: &IconMenuItem, _: &str) {}
 
 /// Reads one shortcut from the settings.
 type KeysOf = fn(&Hotkeys) -> &String;
@@ -373,15 +372,48 @@ fn glyph_pixels(size: u32, color: [u8; 3], halo: Option<[u8; 4]>) -> Vec<u8> {
 }
 
 /// Menu item glyphs: the Lucide icons Home and the capture bar use for the same actions.
-#[cfg(target_os = "macos")]
 mod menu_icon {
     use resvg::{tiny_skia, usvg};
     use tray_icon::menu::Icon;
 
-    /// 18 pt, the tallest icon a menu row fits without growing, at 2x for Retina.
-    pub(super) const PIXELS: u32 = 36;
-    /// The glyph is inset to 15 pt so it sits as light as the SF Symbols in system menus.
-    const GLYPH: f32 = 30.0;
+    pub(super) struct Style {
+        /// Width and height of the bitmap.
+        pub pixels: u32,
+        /// Size the 24-unit Lucide canvas is drawn at, centered in the bitmap.
+        pub glyph: f32,
+        pub color: [u8; 3],
+    }
+
+    /// 18 pt (the tallest icon a menu row fits without growing) at 2x for Retina. The glyph
+    /// is inset to 15 pt so it sits as light as the SF Symbols in system menus. A template
+    /// image uses only the alpha, so the color doesn't matter.
+    pub(super) const MACOS: Style = Style {
+        pixels: 36,
+        glyph: 30.0,
+        color: [0, 0, 0],
+    };
+    /// muda draws menu bitmaps at 16x16. The tray menu is always light (the app doesn't opt
+    /// into dark menus), so the glyph is dark like the text.
+    pub(super) const WINDOWS: Style = Style {
+        pixels: 16,
+        glyph: 16.0,
+        color: [0x20, 0x20, 0x20],
+    };
+    /// The panel draws the menu in its own theme, light or dark, which the app can't know,
+    /// so a mid gray stays readable on both. 32 px so HiDPI panels scale it down, not up.
+    pub(super) const LINUX: Style = Style {
+        pixels: 32,
+        glyph: 32.0,
+        color: [0x8a, 0x8a, 0x8e],
+    };
+
+    pub(super) const STYLE: Style = if cfg!(target_os = "macos") {
+        MACOS
+    } else if cfg!(windows) {
+        WINDOWS
+    } else {
+        LINUX
+    };
 
     pub(super) fn svg(icon: &str) -> Option<&'static [u8]> {
         macro_rules! lucide {
@@ -409,12 +441,12 @@ mod menu_icon {
         })
     }
 
-    /// Straight RGBA of the glyph, black on transparent (a template uses only the alpha).
-    pub(super) fn pixels(icon: &str) -> Option<Vec<u8>> {
+    /// Straight RGBA of the glyph in the style's color on transparent.
+    pub(super) fn pixels(icon: &str, style: &Style) -> Option<Vec<u8>> {
         let tree = usvg::Tree::from_data(svg(icon)?, &usvg::Options::default()).ok()?;
-        let mut pixmap = tiny_skia::Pixmap::new(PIXELS, PIXELS)?;
-        let scale = GLYPH / tree.size().width().max(tree.size().height());
-        let inset = (PIXELS as f32 - GLYPH) / 2.0;
+        let mut pixmap = tiny_skia::Pixmap::new(style.pixels, style.pixels)?;
+        let scale = style.glyph / tree.size().width().max(tree.size().height());
+        let inset = (style.pixels as f32 - style.glyph) / 2.0;
         resvg::render(
             &tree,
             tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, inset, inset),
@@ -425,15 +457,15 @@ mod menu_icon {
                 .pixels()
                 .iter()
                 .flat_map(|p| {
-                    let c = p.demultiply();
-                    [c.red(), c.green(), c.blue(), c.alpha()]
+                    let [r, g, b] = style.color;
+                    [r, g, b, p.alpha()]
                 })
                 .collect(),
         )
     }
 
-    pub(super) fn render(icon: &str) -> Option<Icon> {
-        Icon::from_rgba(pixels(icon)?, PIXELS, PIXELS).ok()
+    pub(super) fn render(icon: &str, style: &Style) -> Option<Icon> {
+        Icon::from_rgba(pixels(icon, style)?, style.pixels, style.pixels).ok()
     }
 }
 
@@ -459,8 +491,7 @@ mod tests {
         assert!(halo.is_some());
     }
 
-    /// Every menu item with an action shows a glyph, so the titles line up.
-    #[cfg(target_os = "macos")]
+    /// Every menu item with an action shows a glyph on every platform, so the titles line up.
     #[test]
     fn every_menu_item_has_a_glyph() {
         let ids = super::ACCELERATED.iter().map(|a| a.0);
@@ -474,10 +505,25 @@ mod tests {
             "settings",
             "quit",
         ];
-        for id in ids.chain(rest) {
-            let px = super::menu_icon::pixels(id).unwrap_or_else(|| panic!("no glyph for {id}"));
-            let ink = px.chunks(4).filter(|p| p[3] > 0).count();
-            assert!(ink > 40, "{id} rendered empty");
+        use super::menu_icon::{LINUX, MACOS, WINDOWS, pixels};
+        for style in [MACOS, WINDOWS, LINUX] {
+            for id in ids.clone().chain(rest) {
+                let px = pixels(id, &style).unwrap_or_else(|| panic!("no glyph for {id}"));
+                assert_eq!(px.len(), (style.pixels * style.pixels * 4) as usize);
+                let ink: Vec<&[u8]> = px.chunks(4).filter(|p| p[3] > 0).collect();
+                assert!(ink.len() > style.pixels as usize, "{id} rendered empty");
+                assert!(ink.iter().all(|p| p[..3] == style.color), "{id} off color");
+                // Nothing is clipped at the edges of the bitmap.
+                let n = style.pixels as usize;
+                let edge =
+                    |i: usize| i.is_multiple_of(n) || i % n == n - 1 || i < n || i >= n * (n - 1);
+                assert!(
+                    px.chunks(4)
+                        .enumerate()
+                        .all(|(i, p)| !edge(i) || p[3] < 0x80),
+                    "{id} touches the edge at {n} px"
+                );
+            }
         }
     }
 }
