@@ -1,0 +1,32 @@
+[package]
+name = "snaptern-bench"
+description = "Process-isolated benchmarks of Snaptern's window-free hot paths"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "snaptern-bench"
+path = "src/main.rs"
+
+[dependencies]
+snaptern-core.workspace = true
+snaptern-render.workspace = true
+snaptern-media.workspace = true
+snaptern-capture.workspace = true
+snaptern-ml.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+qrcode = { version = "0.14", default-features = false, features = ["image"] }
+strsim = "0.11"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# JPEG XL the way the macOS app saves it.
+[target.'cfg(target_os = "macos")'.dependencies]
+snaptern-media = { workspace = true, features = ["libjxl"] }
