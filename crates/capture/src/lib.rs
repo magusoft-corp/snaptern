@@ -34,6 +34,7 @@ pub use record::{
 };
 pub use shadow::{ShadowPadding, add_window_shadow, shadow_padding};
 pub use snaptern_core::cursor::{CURSOR_TRACK_VERSION, RecordCursor, shape};
+pub use stitch::Stitcher;
 #[cfg(target_os = "linux")]
 pub use wayland::{
     reset_denied_screenshot_permission, screenshot_permission, start_portal_registration,
@@ -258,6 +259,7 @@ pub fn capture_window(id: u32, shadow: bool) -> Result<RgbaImage, CaptureError> 
 
 /// Stitches frames captured while scrolling into one tall image.
 /// Fixed headers/footers are kept once; frames that don't overlap are appended.
+/// [`Stitcher`] does the same as the frames arrive.
 pub fn stitch_vertical(frames: &[RgbaImage]) -> Option<RgbaImage> {
     stitch::stitch_vertical(frames)
 }

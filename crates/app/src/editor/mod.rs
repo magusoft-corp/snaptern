@@ -780,7 +780,7 @@ impl EditorWin {
         if last.is_some_and(|l| l.base_generation != key.base_generation) {
             renderer.invalidate();
         }
-        let img = renderer.render(&ed.doc, plan.viewport, None, ed.editing);
+        let img = renderer.frame(&ed.doc, plan.viewport, None, ed.editing);
         let img = view::rotate_buffer(img, plan.rotation);
         self.window.set_canvas_image(crate::imaging::to_slint(&img));
         self.window.set_image_rect(er(plan.screen));

@@ -124,20 +124,15 @@ fn capture_loop(
 ) -> Outcome {
     // Give the HUD a moment to appear and the user to start scrolling.
     std::thread::sleep(Duration::from_millis(150));
-    let mut frames: Vec<image::RgbaImage> = Vec::new();
-    while !stop.load(Ordering::Relaxed) && frames.len() < MAX_FRAMES {
+    let mut stitcher = snaptern_capture::Stitcher::new();
+    while !stop.load(Ordering::Relaxed) && stitcher.len() < MAX_FRAMES {
         let shot = snaptern_capture::capture_display(display).map_err(|e| e.to_string())?;
         let (iw, ih) = shot.image.dimensions();
         if let Some((x, y, w, h)) = crate::selection::to_physical(rect, scale, iw, ih) {
             let frame = image::imageops::crop_imm(&shot.image, x, y, w, h).to_image();
-            if frames.last().is_none_or(|last| differs(last, &frame)) {
-                frames.push(frame);
-                count.store(frames.len(), Ordering::Relaxed);
-                if frames.len() % 4 == 1
-                    && let Some(st) = snaptern_capture::stitch_vertical(&frames)
-                {
-                    height.store(st.height() as usize, Ordering::Relaxed);
-                }
+            if stitcher.last().is_none_or(|last| differs(last, &frame)) && stitcher.push(frame) {
+                count.store(stitcher.len(), Ordering::Relaxed);
+                height.store(stitcher.height() as usize, Ordering::Relaxed);
             }
         }
         std::thread::sleep(INTERVAL);
@@ -145,8 +140,8 @@ fn capture_loop(
     if cancelled.load(Ordering::Relaxed) {
         return Ok(Stitched::Cancelled);
     }
-    let truncated = frames.len() >= MAX_FRAMES;
-    Ok(match snaptern_capture::stitch_vertical(&frames) {
+    let truncated = stitcher.len() >= MAX_FRAMES;
+    Ok(match stitcher.stitched() {
         Some(img) => Stitched::Image(img, truncated),
         None => Stitched::Nothing,
     })

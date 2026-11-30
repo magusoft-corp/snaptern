@@ -18,6 +18,8 @@ pub(crate) struct Painter {
     resources: Resources,
     dirty: bool,
     scratch: Option<Box<Painter>>,
+    /// Shadow patches kept between video frames; the editor leaves this off.
+    pub casts: Option<crate::effects::CastCache>,
 }
 
 impl Default for Painter {
@@ -27,6 +29,7 @@ impl Default for Painter {
             resources: Resources::new(),
             dirty: false,
             scratch: None,
+            casts: None,
         }
     }
 }

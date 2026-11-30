@@ -4,6 +4,8 @@
 //! * display space — the shown frame after rotation, origin at its top-left, canvas units.
 //! * screen space — logical pixels inside the canvas area of the window.
 
+use std::borrow::Cow;
+
 use snaptern_core::{Point, Rect, Rotation};
 use snaptern_render::Viewport;
 
@@ -320,12 +322,12 @@ impl View {
 }
 
 /// Rotates a rendered buffer into display orientation.
-pub fn rotate_buffer(img: image::RgbaImage, rotation: Rotation) -> image::RgbaImage {
+pub fn rotate_buffer(img: &image::RgbaImage, rotation: Rotation) -> Cow<'_, image::RgbaImage> {
     match rotation {
-        Rotation::None => img,
-        Rotation::Cw90 => image::imageops::rotate90(&img),
-        Rotation::Cw180 => image::imageops::rotate180(&img),
-        Rotation::Cw270 => image::imageops::rotate270(&img),
+        Rotation::None => Cow::Borrowed(img),
+        Rotation::Cw90 => Cow::Owned(image::imageops::rotate90(img)),
+        Rotation::Cw180 => Cow::Owned(image::imageops::rotate180(img)),
+        Rotation::Cw270 => Cow::Owned(image::imageops::rotate270(img)),
     }
 }
 

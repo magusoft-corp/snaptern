@@ -5,8 +5,13 @@
 //! kept once. Between them, the scroll offset of each consecutive pair is the shift that
 //! best aligns the two bands, found by hash candidates first and a full descriptor search
 //! as a fallback, then verified on raw pixels. Pairs that don't overlap are appended.
+//!
+//! [`Stitcher`] does this one frame at a time: row descriptors and pair overlaps are found
+//! once per frame and kept, so a live height readout costs one frame of work per frame
+//! instead of a full restitch.
 
 use image::RgbaImage;
+use std::borrow::Cow;
 
 /// Max mean per-block luma difference for two rows to count as equal.
 const ROW_EQ: f32 = 2.0;
@@ -16,15 +21,23 @@ const MATCH_MAX: f32 = 2.5;
 const VERIFY_MAX: f32 = 8.0;
 
 struct Frame<'a> {
-    img: &'a RgbaImage,
+    img: Cow<'a, RgbaImage>,
     desc: Vec<u8>,
     hash: Vec<u64>,
     textured: Vec<bool>,
 }
 
 impl<'a> Frame<'a> {
-    fn new(img: &'a RgbaImage, blocks: usize) -> Frame<'a> {
+    fn new(img: Cow<'a, RgbaImage>, blocks: usize) -> Frame<'a> {
         let (w, h) = (img.width() as usize, img.height() as usize);
+        if w == 0 || h == 0 {
+            return Frame {
+                img,
+                desc: Vec::new(),
+                hash: Vec::new(),
+                textured: Vec::new(),
+            };
+        }
         let raw = img.as_raw();
         let mut desc = Vec::with_capacity(h * blocks);
         let mut hash = Vec::with_capacity(h);
@@ -83,60 +96,163 @@ fn row_dist(a: &[u8], b: &[u8]) -> f32 {
 /// Frames must share the first frame's size; others are skipped. Returns `None` for no frames.
 pub fn stitch_vertical(frames: &[RgbaImage]) -> Option<RgbaImage> {
     let first = frames.first()?;
-    let (w, h) = first.dimensions();
-    if frames.len() == 1 || w == 0 || h == 0 {
+    if frames.len() == 1 {
         return Some(first.clone());
     }
-    let blocks = (w as usize / 4).clamp(1, 48);
-    let mut list: Vec<Frame> = Vec::with_capacity(frames.len());
+    let mut stitcher = Stitcher::new();
     for img in frames {
+        stitcher.push_ref(img);
+    }
+    stitcher.stitched()
+}
+
+/// Stitches a scrolling capture as its frames arrive. Feeding the same frames in the same
+/// order gives the same image as [`stitch_vertical`].
+#[derive(Default)]
+pub struct Stitcher<'a> {
+    frames: Vec<Frame<'a>>,
+    /// For each consecutive pair of frames, the rows that are equal counted from the top
+    /// and from the bottom.
+    pair_bands: Vec<(usize, usize)>,
+    /// The header and footer heights `overlaps` was found with.
+    bands: (usize, usize),
+    overlaps: Vec<Option<usize>>,
+}
+
+impl<'a> Stitcher<'a> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a frame. Returns `false` when it was dropped: a different size than the first
+    /// frame, or no scroll since the last kept frame.
+    pub fn push(&mut self, frame: RgbaImage) -> bool {
+        self.add(Cow::Owned(frame))
+    }
+
+    /// [`Stitcher::push`] without taking the frame.
+    pub fn push_ref(&mut self, frame: &'a RgbaImage) -> bool {
+        self.add(Cow::Borrowed(frame))
+    }
+
+    /// Number of kept frames.
+    pub fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    /// The last kept frame.
+    pub fn last(&self) -> Option<&RgbaImage> {
+        self.frames.last().map(|f| &*f.img)
+    }
+
+    /// Height of the image [`Stitcher::stitched`] would return now; 0 with no frames.
+    pub fn height(&mut self) -> u32 {
+        let Some(first) = self.frames.first() else {
+            return 0;
+        };
+        let h = first.img.height() as usize;
+        let rows = match self.layout() {
+            Some((top, m, bottom)) => top + m + self.new_rows(m).sum::<usize>() + bottom,
+            None => self.frames.len() * h,
+        };
+        rows as u32
+    }
+
+    /// The frames so far as one tall image. `None` with no frames.
+    pub fn stitched(&mut self) -> Option<RgbaImage> {
+        let first = self.frames.first()?;
+        let (w, h) = (first.img.width(), first.img.height() as usize);
+        if self.frames.len() == 1 {
+            return Some(first.img.clone().into_owned());
+        }
+        let Some((top, m, bottom)) = self.layout() else {
+            // Nothing lines up: the frames are unrelated, so rows that merely looked "fixed"
+            // (e.g. blank margins) are not a header or footer. Stack the frames whole.
+            let imgs: Vec<&RgbaImage> = self.frames.iter().map(|f| &*f.img).collect();
+            return Some(stack(&imgs));
+        };
+        let out_h = top + m + self.new_rows(m).sum::<usize>() + bottom;
+        let row_bytes = w as usize * 4;
+        let mut out = Vec::with_capacity(out_h * row_bytes);
+        let span = |from: usize, to: usize| from * row_bytes..to * row_bytes;
+        out.extend_from_slice(&self.frames[0].img.as_raw()[span(0, top + m)]);
+        for (f, n) in self.frames[1..].iter().zip(self.new_rows(m)) {
+            out.extend_from_slice(&f.img.as_raw()[span(top + m - n, top + m)]);
+        }
+        let last = self.frames.last().expect("non-empty");
+        out.extend_from_slice(&last.img.as_raw()[span(h - bottom, h)]);
+        RgbaImage::from_raw(w, out_h as u32, out)
+    }
+
+    fn add(&mut self, img: Cow<'a, RgbaImage>) -> bool {
+        let Some(prev) = self.frames.last() else {
+            let blocks = blocks(img.width());
+            self.frames.push(Frame::new(img, blocks));
+            return true;
+        };
+        let (w, h) = prev.img.dimensions();
         if img.dimensions() != (w, h) {
             log::warn!(
                 "stitch: skipping frame with different size {:?}",
                 img.dimensions()
             );
-            continue;
+            return false;
         }
-        let f = Frame::new(img, blocks);
-        // Drop frames identical to the previous one (no scroll happened).
-        if let Some(prev) = list.last()
-            && (0..h as usize).all(|y| row_dist(prev.row(y, blocks), f.row(y, blocks)) <= ROW_EQ)
-        {
-            continue;
+        if w == 0 || h == 0 {
+            return false;
         }
-        list.push(f);
-    }
-    if list.len() == 1 {
-        return Some(list[0].img.clone());
+        let (blocks, h) = (blocks(w), h as usize);
+        let frame = Frame::new(img, blocks);
+        let equal = |y: &usize| row_dist(prev.row(*y, blocks), frame.row(*y, blocks)) <= ROW_EQ;
+        let top = (0..h).take_while(equal).count();
+        // Identical to the previous frame: no scroll happened.
+        if top == h {
+            return false;
+        }
+        let bottom = (0..h).rev().take_while(equal).count();
+        self.pair_bands.push((top, bottom));
+        self.frames.push(frame);
+        true
     }
 
-    let h = h as usize;
-    let (top, bottom) = fixed_bands(&list, h, blocks);
-    let m = h - top - bottom;
-
-    let overlaps: Vec<Option<usize>> = list
-        .windows(2)
-        .map(|pair| find_overlap(&pair[0], &pair[1], top, m, blocks))
-        .collect();
-    if overlaps.iter().all(Option::is_none) {
-        // Nothing lines up: the frames are unrelated, so rows that merely looked "fixed"
-        // (e.g. blank margins) are not a header or footer. Stack the frames whole.
-        let imgs: Vec<&RgbaImage> = list.iter().map(|f| f.img).collect();
-        return Some(stack(&imgs));
+    /// Brings `overlaps` up to date and returns the header height, the scrolling band
+    /// height and the footer height. `None` when no pair of frames overlaps, or with fewer
+    /// than two frames.
+    fn layout(&mut self) -> Option<(usize, usize, usize)> {
+        let first = self.frames.first()?;
+        let (blocks, h) = (blocks(first.img.width()), first.img.height() as usize);
+        let bands = fixed_bands(&self.pair_bands, h);
+        // A new pair that shrinks the header or footer moves every band, so every overlap
+        // found with the old one is stale.
+        if bands != self.bands {
+            self.bands = bands;
+            self.overlaps.clear();
+        }
+        let (top, bottom) = bands;
+        let m = h - top - bottom;
+        for i in self.overlaps.len()..self.pair_bands.len() {
+            let overlap = find_overlap(&self.frames[i], &self.frames[i + 1], top, m, blocks);
+            self.overlaps.push(overlap);
+        }
+        self.overlaps
+            .iter()
+            .any(Option::is_some)
+            .then_some((top, m, bottom))
     }
-    let new_rows: Vec<usize> = overlaps.iter().map(|o| m - o.unwrap_or(0)).collect();
 
-    let out_h = top + m + new_rows.iter().sum::<usize>() + bottom;
-    let row_bytes = w as usize * 4;
-    let mut out = Vec::with_capacity(out_h * row_bytes);
-    let span = |from: usize, to: usize| from * row_bytes..to * row_bytes;
-    out.extend_from_slice(&list[0].img.as_raw()[span(0, top + m)]);
-    for (f, &n) in list[1..].iter().zip(&new_rows) {
-        out.extend_from_slice(&f.img.as_raw()[span(top + m - n, top + m)]);
+    /// Rows each frame after the first adds to the band of height `m`.
+    fn new_rows(&self, m: usize) -> impl Iterator<Item = usize> + '_ {
+        self.overlaps.iter().map(move |o| m - o.unwrap_or(0))
     }
-    let last = list.last().expect("non-empty");
-    out.extend_from_slice(&last.img.as_raw()[span(h - bottom, h)]);
-    RgbaImage::from_raw(w, out_h as u32, out)
+}
+
+/// Luma blocks per row descriptor for frames `width` pixels wide.
+fn blocks(width: u32) -> usize {
+    (width as usize / 4).clamp(1, 48)
 }
 
 fn stack(imgs: &[&RgbaImage]) -> RgbaImage {
@@ -149,19 +265,12 @@ fn stack(imgs: &[&RgbaImage]) -> RgbaImage {
     RgbaImage::from_raw(w, h, out).expect("stacked size")
 }
 
-/// Heights of the header and footer rows that are identical in every frame.
-fn fixed_bands(list: &[Frame], h: usize, blocks: usize) -> (usize, usize) {
+/// Heights of the header and footer rows that are identical in every frame, from the
+/// equal rows of each consecutive pair.
+fn fixed_bands(pair_bands: &[(usize, usize)], h: usize) -> (usize, usize) {
     let mut top = h;
     let mut bottom = h;
-    for pair in list.windows(2) {
-        let (a, b) = (&pair[0], &pair[1]);
-        let t = (0..h)
-            .take_while(|&y| row_dist(a.row(y, blocks), b.row(y, blocks)) <= ROW_EQ)
-            .count();
-        let bt = (0..h)
-            .rev()
-            .take_while(|&y| row_dist(a.row(y, blocks), b.row(y, blocks)) <= ROW_EQ)
-            .count();
+    for &(t, bt) in pair_bands {
         top = top.min(t);
         bottom = bottom.min(bt);
     }
@@ -242,7 +351,7 @@ fn find_overlap(a: &Frame, b: &Frame, top: usize, m: usize, blocks: usize) -> Op
     }
     let (d, _) = best?;
     let n = m - d;
-    (pixel_diff(a.img, b.img, top + d, top, n) <= VERIFY_MAX).then_some(n)
+    (pixel_diff(&a.img, &b.img, top + d, top, n) <= VERIFY_MAX).then_some(n)
 }
 
 fn pixel_diff(a: &RgbaImage, b: &RgbaImage, ya: usize, yb: usize, n: usize) -> f32 {
@@ -397,6 +506,59 @@ mod tests {
         assert_eq!(out.dimensions(), exp.dimensions());
         let diff = pixel_diff(&out, &exp, 0, 0, exp.height() as usize);
         assert!(diff < 3.0, "mean diff {diff}");
+    }
+
+    /// Every prefix of `fr`, stitched as the frames arrive, against a fresh stitch of it.
+    fn assert_incremental_matches(fr: &[RgbaImage]) {
+        let mut live = Stitcher::new();
+        for (i, f) in fr.iter().enumerate() {
+            live.push(f.clone());
+            let batch = stitch_vertical(&fr[..=i]).unwrap();
+            assert_eq!(live.height(), batch.height(), "height after frame {i}");
+            assert!(live.stitched().unwrap() == batch, "pixels after frame {i}");
+        }
+    }
+
+    #[test]
+    fn incremental_matches_batch() {
+        let doc = document(420, 2400, 7);
+        let header = bar(420, 44, [30, 60, 200]);
+        let footer = bar(420, 28, [200, 60, 30]);
+        let offsets = [0, 300, 300, 650, 900, 1310, 1600, 1970];
+        assert_incremental_matches(&frames(&doc, &offsets, 430, &header, &footer));
+    }
+
+    #[test]
+    fn incremental_follows_a_header_that_stops_being_fixed() {
+        let doc = document(420, 2400, 7);
+        let header = bar(420, 44, [30, 60, 200]);
+        let empty = RgbaImage::new(420, 0);
+        let mut fr = frames(&doc, &[0, 300, 650, 900], 430, &header, &empty);
+        // From here on the header is gone and the page fills the frame.
+        fr.extend(frames(&doc, &[1100, 1400, 1700], 474, &empty, &empty));
+        let with_header = stitch_vertical(&fr[..4]).unwrap();
+        assert_eq!(with_header.height(), 44 + 900 + 430);
+        assert_incremental_matches(&fr);
+    }
+
+    #[test]
+    fn stitcher_reports_dropped_frames() {
+        let doc = document(200, 900, 5);
+        let empty = RgbaImage::new(200, 0);
+        let fr = frames(&doc, &[0, 250], 400, &empty, &empty);
+        let mut s = Stitcher::new();
+        assert_eq!(s.height(), 0);
+        assert!(s.stitched().is_none());
+        assert!(s.push_ref(&fr[0]));
+        assert!(!s.push_ref(&fr[0]), "an unscrolled frame is dropped");
+        assert!(
+            !s.push(RgbaImage::new(100, 400)),
+            "a resized frame is dropped"
+        );
+        assert_eq!((s.len(), s.height()), (1, 400));
+        assert!(s.push_ref(&fr[1]));
+        assert_eq!((s.len(), s.height()), (2, 650));
+        assert_eq!(s.last(), Some(&fr[1]));
     }
 
     #[test]

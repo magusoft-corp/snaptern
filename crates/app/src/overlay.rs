@@ -1134,7 +1134,7 @@ impl Session {
         let mut markup = s.markup.borrow_mut();
         let Some(m) = markup.as_mut() else { return };
         let (w, h) = m.doc.base.dimensions();
-        let img = m.renderer.render(
+        let img = m.renderer.frame(
             &m.doc,
             snaptern_render::Viewport {
                 source: m.doc.canvas_rect(),
@@ -1144,7 +1144,7 @@ impl Session {
             None,
             None,
         );
-        s.ui.set_markup(crate::imaging::to_slint(&img));
+        s.ui.set_markup(crate::imaging::to_slint(img));
         s.ui.set_markup_visible(true);
         drop(markup);
         self.sync(idx);
