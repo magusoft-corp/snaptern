@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 use serde::Serialize;
@@ -32,7 +32,7 @@ fn env_path(var: &str) -> Option<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn installed_app(relative: &str) -> Option<PathBuf> {
-    let p = Path::new("/Applications/Snaptern.app/Contents").join(relative);
+    let p = std::path::Path::new("/Applications/Snaptern.app/Contents").join(relative);
     p.exists().then_some(p)
 }
 
