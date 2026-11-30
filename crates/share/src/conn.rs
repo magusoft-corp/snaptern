@@ -289,6 +289,22 @@ impl Reader {
         }
     }
 
+    /// The next sharing frame `wanted` accepts. Frames phones interleave on their own
+    /// (progress updates, a consent echo before the introduction, paired-key repeats) are
+    /// skipped instead of failing the transfer; a cancel ends it.
+    pub fn next_sharing_where(
+        &mut self,
+        wanted: impl Fn(&SharingFrame) -> bool,
+    ) -> Result<SharingFrame, Error> {
+        loop {
+            match self.next_sharing()? {
+                SharingFrame::Cancel => return Err(Error::Cancelled),
+                f if wanted(&f) => return Ok(f),
+                other => log::debug!("skipping sharing frame {other:?}"),
+            }
+        }
+    }
+
     /// Waits up to `limit` for the other side to close the connection (so a final write is
     /// not lost to a reset).
     pub fn drain(&mut self, limit: Duration) {
@@ -512,15 +528,23 @@ pub fn exchange_paired_keys(conn: &mut Connection) -> Result<(), Error> {
             secret_id_hash: crypto::random_bytes::<6>().to_vec(),
             signed_data: crypto::random_bytes::<72>().to_vec(),
         })?;
-    match conn.reader.next_sharing()? {
-        SharingFrame::PairedKeyEncryption { .. } => {}
-        SharingFrame::Cancel => return Err(Error::Cancelled),
-        _ => return Err(Error::Protocol("expected paired key encryption")),
+    // Either side's result may arrive before its encryption frame; answer the encryption
+    // frame once and finish when both have been seen.
+    let (mut theirs, mut result) = (false, false);
+    while !(theirs && result) {
+        match conn.reader.next_sharing_where(|f| {
+            matches!(
+                f,
+                SharingFrame::PairedKeyEncryption { .. } | SharingFrame::PairedKeyResult
+            )
+        })? {
+            SharingFrame::PairedKeyEncryption { .. } if !theirs => {
+                theirs = true;
+                conn.writer.send_sharing(&SharingFrame::PairedKeyResult)?;
+            }
+            SharingFrame::PairedKeyResult => result = true,
+            other => log::debug!("skipping a repeated {other:?}"),
+        }
     }
-    conn.writer.send_sharing(&SharingFrame::PairedKeyResult)?;
-    match conn.reader.next_sharing()? {
-        SharingFrame::PairedKeyResult => Ok(()),
-        SharingFrame::Cancel => Err(Error::Cancelled),
-        _ => Err(Error::Protocol("expected paired key result")),
-    }
+    Ok(())
 }

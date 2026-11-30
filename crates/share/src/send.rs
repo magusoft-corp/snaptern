@@ -133,22 +133,24 @@ fn run(
             texts: Vec::new(),
         })?;
         on_event(SendEvent::WaitingForAccept { pin: c.pin.clone() });
-        match c.reader.next_sharing()? {
-            SharingFrame::Response(Consent::Accept) => Ok(()),
-            SharingFrame::Response(Consent::NotEnoughSpace) => Err(Error::Protocol(
+        let answer = c
+            .reader
+            .next_sharing_where(|f| matches!(f, SharingFrame::Response(_)));
+        match answer {
+            // A cancel frame from the receiver means no; our own cancel stays a cancel.
+            Err(Error::Cancelled) if !cancel.load(Ordering::Relaxed) => Err(Error::Declined),
+            Err(e) => Err(e),
+            Ok(SharingFrame::Response(Consent::Accept)) => Ok(()),
+            Ok(SharingFrame::Response(Consent::NotEnoughSpace)) => Err(Error::Protocol(
                 "the other device doesn't have enough space",
             )),
-            SharingFrame::Response(Consent::UnsupportedType) => Err(Error::Protocol(
+            Ok(SharingFrame::Response(Consent::UnsupportedType)) => Err(Error::Protocol(
                 "the other device can't receive this kind of file",
             )),
-            SharingFrame::Response(Consent::TimedOut) => {
+            Ok(SharingFrame::Response(Consent::TimedOut)) => {
                 Err(Error::Protocol("the other device didn't answer in time"))
             }
-            SharingFrame::Response(_) => Err(Error::Declined),
-            SharingFrame::Cancel => Err(Error::Declined),
-            _ => Err(Error::Protocol(
-                "expected an answer to the transfer request",
-            )),
+            Ok(_) => Err(Error::Declined),
         }
     })();
     if let Err(e) = result {

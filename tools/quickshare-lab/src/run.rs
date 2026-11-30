@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -248,12 +248,14 @@ impl Run {
             (Direction::Receive, Engine::Snaptern) => {
                 let mut cfg = ReceiverConfig::new(device.clone(), dir.join("received"));
                 cfg.advertise = scenario.announce == Announce::Builtin;
-                let cell: Arc<OnceLock<Arc<Receiver>>> = Arc::new(OnceLock::new());
+                // Weak: the receiver owns this callback, so a strong reference would keep it (and its
+                // announcement) alive after the attempt stops.
+                let cell: Arc<OnceLock<Weak<Receiver>>> = Arc::new(OnceLock::new());
                 let (c, m, delay) = (cell.clone(), ms.clone(), scenario.accept_delay);
                 let receiver = Receiver::start(cfg, move |e| on_receive(e, &c, &m, delay))
                     .map_err(|e| e.to_string())?;
                 let receiver = Arc::new(receiver);
-                let _ = cell.set(receiver.clone());
+                let _ = cell.set(Arc::downgrade(&receiver));
                 ev!(
                     "lab",
                     "info",
@@ -514,7 +516,7 @@ fn derive(path: &Path) -> Value {
     })
 }
 
-fn on_receive(e: ReceiveEvent, cell: &Arc<OnceLock<Arc<Receiver>>>, ms: &Shared, delay: u64) {
+fn on_receive(e: ReceiveEvent, cell: &Arc<OnceLock<Weak<Receiver>>>, ms: &Shared, delay: u64) {
     match e {
         ReceiveEvent::Request(r) => {
             {
@@ -544,7 +546,7 @@ fn on_receive(e: ReceiveEvent, cell: &Arc<OnceLock<Arc<Receiver>>>, ms: &Shared,
                 }
                 set_once(&mut ms.lock().unwrap().accepted_ms);
                 ev!("engine", "milestone", "accepting request {}", r.id);
-                if let Some(rx) = cell.get() {
+                if let Some(rx) = cell.get().and_then(Weak::upgrade) {
                     rx.respond(r.id, true);
                 }
             });

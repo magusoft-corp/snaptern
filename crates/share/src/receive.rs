@@ -376,10 +376,12 @@ fn handle(stream: TcpStream, id: u64, shared: &Arc<Shared>) -> Result<(), Error>
     let cancel = Arc::new(AtomicBool::new(false));
     let mut c = conn::accept_as_server(stream, cancel.clone())?;
     conn::exchange_paired_keys(&mut c)?;
-    let (files, texts) = match c.reader.next_sharing()? {
-        SharingFrame::Introduction { files, texts } => (files, texts),
-        SharingFrame::Cancel => return Err(Error::Cancelled),
-        _ => return Err(Error::Protocol("expected an introduction")),
+    // Galaxy phones sometimes send their own consent frame before the introduction.
+    let SharingFrame::Introduction { files, texts } = c
+        .reader
+        .next_sharing_where(|f| matches!(f, SharingFrame::Introduction { .. }))?
+    else {
+        unreachable!("only introductions are accepted")
     };
     if files.is_empty() || !texts.is_empty() {
         // Text, links and Wi-Fi credentials have no place in a screenshot folder.
@@ -588,6 +590,103 @@ fn remove_partial(files: &mut [Sink]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conn::connect_as_client;
+    use crate::endpoint::DeviceKind;
+    use crate::proto::{FileMetadata, OfflineFrame, PayloadTransfer};
+
+    fn device(name: &str, kind: DeviceKind) -> DeviceInfo {
+        DeviceInfo {
+            name: name.into(),
+            kind,
+        }
+    }
+
+    /// A Galaxy S24 (Android 17) sometimes sends its own consent frame and a progress
+    /// update before the introduction; the transfer must still go through.
+    #[test]
+    fn accepts_frames_interleaved_before_the_introduction() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut config = ReceiverConfig::new(device("Desk", DeviceKind::Laptop), dir.path().into());
+        config.advertise = false;
+        config.bind = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        config.port = 0;
+        let receiver = Receiver::start(config, move |e| {
+            let _ = tx.send(e);
+        })
+        .unwrap();
+        let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, receiver.port())).unwrap();
+        let mut phone = connect_as_client(
+            stream,
+            &device("Galaxy", DeviceKind::Phone),
+            device("Desk", DeviceKind::Laptop),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let w = phone.writer.clone();
+        w.send_sharing(&SharingFrame::PairedKeyResult).unwrap();
+        w.send_sharing(&SharingFrame::PairedKeyEncryption {
+            secret_id_hash: vec![1; 6],
+            signed_data: vec![2; 72],
+        })
+        .unwrap();
+        phone
+            .reader
+            .next_sharing_where(|f| matches!(f, SharingFrame::PairedKeyResult))
+            .unwrap();
+        w.send_sharing(&SharingFrame::Response(Consent::Accept))
+            .unwrap();
+        w.send_sharing(&SharingFrame::Other(7)).unwrap();
+        let body = b"hello from a galaxy".to_vec();
+        let (payload_id, size) = (42, body.len() as i64);
+        w.send_sharing(&SharingFrame::Introduction {
+            files: vec![FileMetadata {
+                name: "note.txt".into(),
+                kind: 0,
+                payload_id,
+                size,
+                mime_type: "text/plain".into(),
+                id: 7,
+            }],
+            texts: Vec::new(),
+        })
+        .unwrap();
+        let wait = Duration::from_secs(10);
+        let request = loop {
+            if let ReceiveEvent::Request(r) = rx.recv_timeout(wait).unwrap() {
+                break r;
+            }
+        };
+        receiver.respond(request.id, true);
+        let answer = phone
+            .reader
+            .next_sharing_where(|f| matches!(f, SharingFrame::Response(_)))
+            .unwrap();
+        assert_eq!(answer, SharingFrame::Response(Consent::Accept));
+        for (offset, flags, chunk) in [
+            (0, 0, body.clone()),
+            (size, offline::FLAG_LAST_CHUNK, vec![]),
+        ] {
+            w.send(&OfflineFrame::PayloadTransfer(PayloadTransfer {
+                id: payload_id,
+                payload_type: offline::PAYLOAD_FILE,
+                total_size: size,
+                offset,
+                flags,
+                body: chunk,
+                control: false,
+            }))
+            .unwrap();
+        }
+        let paths = loop {
+            match rx.recv_timeout(wait).unwrap() {
+                ReceiveEvent::Received { paths, .. } => break paths,
+                ReceiveEvent::Failed { error, .. } => panic!("{error}"),
+                _ => {}
+            }
+        };
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), body);
+    }
 
     #[test]
     fn taken_names_get_a_number() {
