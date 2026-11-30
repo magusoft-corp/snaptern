@@ -337,6 +337,10 @@ pub struct VideoStyleSpec {
     /// Motion blur of zooms, pans and the cursor, 0–1 (default 0.5).
     #[serde(default)]
     pub motion_blur: Option<f32>,
+    /// What zooms magnify: `video` (default; the backdrop stays in place) or `frame`
+    /// (the whole card, so the padding melts away).
+    #[serde(default)]
+    pub zoom_scope: Option<String>,
     /// `[start, end, rate]` playback-rate changes (rate 0.25–16).
     #[serde(default)]
     pub speed: Vec<[f64; 3]>,

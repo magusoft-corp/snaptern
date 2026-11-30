@@ -16,7 +16,8 @@ use snaptern_core::cursor::{CursorTrack, cursor_track_path};
 use snaptern_core::motion::{self, Camera, CameraTrack, CursorPath, CursorState};
 use snaptern_core::video::{
     ClickEffect, CursorMode, CursorSmoothing, CursorStyle, ExportOptions, MotionStyle,
-    SpeedSegment, VideoProject, ZoomMotion, ZoomSegment, ZoomTarget, project_sidecar_path,
+    SpeedSegment, VideoProject, ZoomMotion, ZoomScope, ZoomSegment, ZoomTarget,
+    project_sidecar_path,
 };
 use snaptern_core::{Annotation, Backdrop, Background, Color, ImageId, Rect};
 use snaptern_media::{MediaError, MediaInfo};
@@ -181,7 +182,7 @@ pub fn merge_generated(zooms: &mut Vec<ZoomSegment>, generated: &[ZoomSegment]) 
 }
 
 /// Applies one Zoom-tab edit. Segment keys ("scale", "follow", "x", "y", "instant",
-/// "disabled") need `selected`; "animation" and "blur" are project-wide.
+/// "disabled") need `selected`; "animation", "scope" and "blur" are project-wide.
 pub fn apply_zoom_edit(
     project: &mut VideoProject,
     selected: Option<u64>,
@@ -199,6 +200,13 @@ pub fn apply_zoom_edit(
             }
         }
         "blur" => project.motion.blur = value.clamp(0.0, 1.0),
+        "scope" => {
+            project.motion.scope = if value.round() as i32 == 1 {
+                ZoomScope::Frame
+            } else {
+                ZoomScope::Video
+            }
+        }
         _ => {
             let Some(z) = selected.and_then(|id| project.zooms.iter_mut().find(|z| z.id == id))
             else {
@@ -372,6 +380,7 @@ pub fn zoom_model(
         y,
         instant: zoom.is_some_and(|z| z.instant),
         animation: (project.motion.zoom == ZoomMotion::Smooth) as i32,
+        scope: (project.motion.scope == ZoomScope::Frame) as i32,
         blur: project.motion.blur,
         count: project.zooms.len() as i32,
         can_auto: has_track,
@@ -914,7 +923,7 @@ impl Styler {
             let (_, compositor) = self.compositor.as_mut().expect("created above");
             (
                 compositor.frame(&source, &state).clone(),
-                compositor.content_in_output(camera),
+                compositor.content_in_output(camera, project.motion.scope),
             )
         };
         let overlay = project.camera;
@@ -2184,10 +2193,13 @@ mod tests {
         assert_eq!(p.motion.zoom, ZoomMotion::Smooth);
         assert!(apply_zoom_edit(&mut p, None, "blur", 0.25));
         assert!(!apply_zoom_edit(&mut p, None, "blur", 0.25));
+        assert_eq!(p.motion.scope, ZoomScope::Video);
+        assert!(apply_zoom_edit(&mut p, None, "scope", 1.0));
+        assert_eq!(p.motion.scope, ZoomScope::Frame);
         assert!(!apply_zoom_edit(&mut p, Some(1), "nope", 1.0));
         let m = zoom_model(&p, Some(1), None);
         assert!(m.has_selection && m.follow && m.instant && !m.can_auto);
-        assert_eq!((m.animation, m.count), (1, 1));
+        assert_eq!((m.animation, m.scope, m.count), (1, 1, 1));
     }
 
     #[test]

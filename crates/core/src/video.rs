@@ -212,11 +212,23 @@ pub enum ZoomMotion {
     Smooth,
 }
 
+/// What a zoom magnifies when the video has a backdrop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoomScope {
+    /// Only the video inside the card; the background, padding and card stay put.
+    #[default]
+    Video,
+    /// The whole card over the background, so the padding melts away as the zoom grows.
+    Frame,
+}
+
 /// Camera animation and motion blur (blur amounts 0..1; `blur` scales the per-channel ones).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MotionStyle {
     pub zoom: ZoomMotion,
+    pub scope: ZoomScope,
     pub blur: f32,
     pub blur_cursor: f32,
     pub blur_zoom: f32,
@@ -227,6 +239,7 @@ impl Default for MotionStyle {
     fn default() -> Self {
         Self {
             zoom: ZoomMotion::Focused,
+            scope: ZoomScope::Video,
             blur: 0.5,
             blur_cursor: 1.0,
             blur_zoom: 1.0,
@@ -651,6 +664,14 @@ mod tests {
         assert_eq!(p.cursor, CursorStyle::default());
         let back: VideoProject = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(back, p);
+    }
+
+    #[test]
+    fn motion_without_a_scope_zooms_only_the_video() {
+        let motion: MotionStyle = serde_json::from_str(r#"{"zoom":"smooth","blur":0.3}"#).unwrap();
+        assert_eq!(motion.scope, ZoomScope::Video);
+        let frame: MotionStyle = serde_json::from_str(r#"{"scope":"frame"}"#).unwrap();
+        assert_eq!(frame.scope, ZoomScope::Frame);
     }
 
     #[test]

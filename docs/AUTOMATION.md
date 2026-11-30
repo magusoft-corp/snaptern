@@ -201,7 +201,7 @@ Times accept seconds (`12.5`) or `[HH:]MM:SS` (`1:05.5`).
 
 Backdrop options for `beautify`, `compose`, `video-edit` and `frame`: `--preset`, `--colors c1,c2` (add `--mesh` and `--seed N` for a mesh), `--backdrop-image FILE`, `--backdrop-blur`, `--angle`, `--padding`, `--radius`, `--corners round|continuous`, `--inset`, `--inset-color`, `--border WIDTH[,#COLOR]`, `--aspect`, `--no-shadow`, `--shadow-opacity`, `--shadow-blur`, `--shadow-distance`.
 `video-edit` also takes `--format mp4|webm|gif`, `--size source|2160|1080|720|480` (output height), `--fps` and `--mute`.
-Styling options for `video-edit` and `frame`: `--crop X,Y,W,H`, `--backdrop` (default look), `--zoom A-B[@X,Y][xSCALE]` (repeatable, e.g. `--zoom 3.2-6@0.4,0.3x2.5`; without `@X,Y` the zoom follows the cursor), `--auto-zoom`, `--cursor styled|recorded|hidden`, `--cursor-size`, `--cursor-smoothing off|rapid|medium|smooth`, `--click-effect none|ring|ripple`, `--motion-blur 0-1`, `--speed A-BxRATE`.
+Styling options for `video-edit` and `frame`: `--crop X,Y,W,H`, `--backdrop` (default look), `--zoom A-B[@X,Y][xSCALE]` (repeatable, e.g. `--zoom 3.2-6@0.4,0.3x2.5`; without `@X,Y` the zoom follows the cursor), `--auto-zoom`, `--cursor styled|recorded|hidden`, `--cursor-size`, `--cursor-smoothing off|rapid|medium|smooth`, `--click-effect none|ring|ripple`, `--motion-blur 0-1`, `--zoom-scope video|frame`, `--speed A-BxRATE`.
 `record` takes `--cursor editable|baked|hidden`.
 Run `snaptern-cli help <command>` for every option.
 
@@ -284,6 +284,7 @@ All styling fields are optional; any of them makes the export compose every fram
 | `auto_zoom` | Zooms around clicks, or where the cursor rests when there are no clicks |
 | `cursor` | `{ "mode": "styled", "size": 1.4, "smoothing": "smooth", "click": "ripple", "hide_when_idle": true }` |
 | `motion_blur` | 0–1 (default 0.5) for zooms, pans and the cursor |
+| `zoom_scope` | `video` (default: only the video inside the backdrop zooms) or `frame` (the whole card zooms over the background) |
 | `speed` | `[[10, 14, 2.0]]`: play 10–14 s at double speed |
 | `camera` | Webcam bubble from `raw.camera.mp4` (shown by default when it exists): `{ "enabled": false }`, `"shape": "circle"`, `"size": 0.24`, `"corner": "bottom-right"` |
 | `keystrokes` | Keyboard shortcuts from `raw.keys.json` (shown by default when it exists); `false` hides them |

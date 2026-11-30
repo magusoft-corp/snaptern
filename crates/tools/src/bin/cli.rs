@@ -413,6 +413,9 @@ struct VideoStyleArgs {
     /// Motion blur 0-1 (default 0.5).
     #[arg(long)]
     motion_blur: Option<f32>,
+    /// What zooms magnify: video (default; the backdrop stays) or frame (the whole card).
+    #[arg(long)]
+    zoom_scope: Option<String>,
     /// Play A-B at a different rate, A-BxRATE (repeatable), e.g. 10-14x2.
     #[arg(long = "speed", value_parser = parse_speed)]
     speed: Vec<[f64; 3]>,
@@ -458,6 +461,7 @@ impl VideoStyleArgs {
                 ..CursorSpec::default()
             }),
             motion_blur: self.motion_blur,
+            zoom_scope: self.zoom_scope.clone(),
             speed: self.speed.clone(),
             camera: (self.no_camera
                 || self.camera_shape.is_some()
