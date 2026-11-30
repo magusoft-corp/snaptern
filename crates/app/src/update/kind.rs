@@ -100,6 +100,12 @@ impl Probe {
     pub fn current() -> Probe {
         let exe = std::env::current_exe().unwrap_or_default();
         let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+        // Windows canonical paths start with `\\?\`, which never matches Program Files.
+        let exe = if cfg!(windows) {
+            plain_windows_path(&exe)
+        } else {
+            exe
+        };
         let var = |k: &str| {
             std::env::var_os(k)
                 .filter(|v| !v.is_empty())
@@ -198,7 +204,7 @@ pub fn classify(p: &Probe) -> Result<Install, Blocked> {
         }
         Os::Windows => {
             let dir = p.exe.parent().ok_or(Blocked::Source)?;
-            if p.msi_installed && p.program_files.iter().any(|pf| dir.starts_with(pf)) {
+            if p.msi_installed && p.program_files.iter().any(|pf| windows_path_in(dir, pf)) {
                 return Ok(Install::Msi { exe: p.exe.clone() });
             }
             folder(p)
@@ -227,6 +233,32 @@ fn folder(p: &Probe) -> Result<Install, Blocked> {
     Ok(Install::Folder {
         dir: dir.to_path_buf(),
     })
+}
+
+/// `path` without the `\\?\` (or `\\?\UNC\`) prefix that `fs::canonicalize` adds on Windows.
+pub fn plain_windows_path(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// Whether Windows path `path` is `root` or inside it: case-insensitive, either slash,
+/// with or without the `\\?\` prefix.
+pub fn windows_path_in(path: &Path, root: &Path) -> bool {
+    let key = |p: &Path| {
+        plain_windows_path(p)
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase()
+    };
+    let (path, root) = (key(path), key(root));
+    !root.is_empty() && (path == root || path.starts_with(&format!("{root}\\")))
 }
 
 /// Can this user create files in `dir`? (Permission bits alone miss ACLs and read-only
@@ -439,6 +471,50 @@ mod tests {
         let install = classify(&q).unwrap();
         assert_eq!(install, Install::Folder { dir: portable });
         assert_eq!(install.package(Os::Windows), Package::WindowsZip);
+    }
+
+    #[test]
+    fn msi_is_found_whatever_the_path_spelling() {
+        // What `fs::canonicalize` and the environment really return on Windows.
+        let exe = Path::new(r"\\?\C:\Program Files\Snaptern\snaptern.exe");
+        assert_eq!(
+            plain_windows_path(exe),
+            PathBuf::from(r"C:\Program Files\Snaptern\snaptern.exe")
+        );
+        assert_eq!(
+            plain_windows_path(Path::new(r"\\?\UNC\server\share\Snaptern")),
+            PathBuf::from(r"\\server\share\Snaptern")
+        );
+        let dir = Path::new(r"\\?\C:\Program Files\Snaptern");
+        assert!(windows_path_in(dir, Path::new(r"C:\Program Files")));
+        assert!(windows_path_in(dir, Path::new(r"c:\PROGRAM FILES\")));
+        assert!(windows_path_in(dir, Path::new("C:/Program Files")));
+        assert!(!windows_path_in(dir, Path::new(r"C:\Program")));
+        assert!(!windows_path_in(
+            Path::new(r"C:\Program Files (x86)\Snaptern"),
+            Path::new(r"C:\Program Files")
+        ));
+        assert!(!windows_path_in(dir, Path::new("")));
+    }
+
+    /// The real-world probe (Windows paths only parse on Windows): an MSI install is
+    /// updated with the MSI instead of being refused as a read-only folder.
+    #[cfg(windows)]
+    #[test]
+    fn msi_install_in_program_files_updates() {
+        let exe = Path::new(r"\\?\C:\Program Files\Snaptern\snaptern.exe");
+        let mut p = probe(Os::Windows, &plain_windows_path(exe));
+        p.msi_installed = true;
+        p.program_files = vec![PathBuf::from(r"c:\program files")];
+        assert_eq!(classify(&p), Ok(Install::Msi { exe: p.exe.clone() }));
+        // Even if the prefix slipped through.
+        p.exe = exe.to_path_buf();
+        assert_eq!(
+            classify(&p),
+            Ok(Install::Msi {
+                exe: exe.to_path_buf()
+            })
+        );
     }
 
     #[test]
