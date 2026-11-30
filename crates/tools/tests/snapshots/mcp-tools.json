@@ -3031,7 +3031,7 @@
       "readOnlyHint": false,
       "title": "Edit video"
     },
-    "description": "In one pass: trims (`start`/`end`), removes `cuts`, burns in timed `overlays` (any annotation plus `start`/`end` seconds of the source, e.g. a text callout or an arrow), scales (`size`) and exports MP4, WebM or GIF. Screen Studio-style styling: `crop`, `backdrop` (as for images), `zooms` ({start, end, scale, x, y}; omit x/y to follow the cursor), `auto_zoom` (zooms on clicks from the recording's cursor track), `cursor` (styled cursor size, smoothing, click effect), `motion_blur` and `speed` ([start, end, rate]). Returns the output and a preview frame.",
+    "description": "In one pass: trims (`start`/`end`), removes `cuts`, burns in timed `overlays` (any annotation plus `start`/`end` seconds of the source, e.g. a text callout or an arrow), scales (`size`) and exports MP4, WebM or GIF. Screen Studio-style styling: `crop`, `backdrop` (as for images), `zooms` ({start, end, scale, x, y}; omit x/y to follow the cursor), `auto_zoom` (zooms on clicks from the recording's cursor track), `cursor` (styled cursor size, smoothing, click effect), `motion_blur`, `zoom_scope` (`video` keeps the backdrop still, `frame` zooms the whole card) and `speed` ([start, end, rate]). Returns the output and a preview frame.",
     "inputSchema": {
       "$defs": {
         "BackdropSpec": {
@@ -3969,6 +3969,10 @@
           "description": "Keep from this second (default 0).",
           "type": "number"
         },
+        "zoom_scope": {
+          "description": "What zooms magnify: `video` (default; the backdrop stays in place) or `frame`\n(the whole card, so the padding melts away).",
+          "type": "string"
+        },
         "zooms": {
           "default": [],
           "description": "Zoom segments.",
@@ -4263,6 +4267,10 @@
         "time": {
           "description": "Seconds.",
           "type": "number"
+        },
+        "zoom_scope": {
+          "description": "What zooms magnify: `video` (default; the backdrop stays in place) or `frame`\n(the whole card, so the padding melts away).",
+          "type": "string"
         },
         "zooms": {
           "default": [],

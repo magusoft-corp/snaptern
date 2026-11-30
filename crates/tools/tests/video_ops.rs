@@ -529,6 +529,7 @@ fn style_spec_resolves_into_the_project() {
             ..CursorSpec::default()
         }),
         motion_blur: Some(0.8),
+        zoom_scope: Some("frame".into()),
         speed: vec![[3.0, 4.0, 2.0]],
         camera: None,
         keystrokes: None,
@@ -544,6 +545,7 @@ fn style_spec_resolves_into_the_project() {
     assert_eq!(p.cursor.mode, CursorMode::Styled);
     assert_eq!(p.cursor.size, 1.5);
     assert_eq!(p.motion.blur, 0.8);
+    assert_eq!(p.motion.scope, snaptern_core::video::ZoomScope::Frame);
     assert_eq!(p.speeds.len(), 1);
     // The manual zoom plus one auto zoom around the click at 1 s; ids are unique.
     assert_eq!(p.zooms.len(), 2, "{:?}", p.zooms);
@@ -594,6 +596,10 @@ fn style_spec_resolves_into_the_project() {
         speed: vec![[1.0, 2.0, 40.0]],
         ..Default::default()
     }));
+    assert!(bad(VideoStyleSpec {
+        zoom_scope: Some("card".into()),
+        ..Default::default()
+    }));
 }
 
 /// Exports through the compositor.
@@ -623,8 +629,31 @@ fn edit_with_backdrop_and_auto_zoom() {
     let first = frame_at(&r.path, 0.1);
     let p = first.get_pixel(10, 10).0;
     assert!(p[0] > 200 && p[1] < 60 && p[2] < 60, "{p:?}");
-    // Zoomed in around the click the card covers the background.
+    // Zoomed in around the click only the video zooms: the background stays.
     let zoomed = frame_at(&r.path, 1.8);
+    let z = zoomed.get_pixel(10, 10).0;
+    assert!(z[0] > 200 && z[1] < 60 && z[2] < 60, "{z:?}");
+
+    // Zooming the whole frame makes the card cover the background.
+    let whole = video_ops::edit(&EditParams {
+        end: Some(2.0),
+        output: out("styled-frame.mp4"),
+        style: VideoStyleSpec {
+            backdrop: Some(BackdropSpec {
+                colors: Some(vec!["#FF0000".into()]),
+                padding: Some(40.0),
+                shadow: Some(false),
+                ..BackdropSpec::default()
+            }),
+            auto_zoom: true,
+            cursor: Some(CursorSpec::default()),
+            zoom_scope: Some("frame".into()),
+            ..VideoStyleSpec::default()
+        },
+        ..edit(recording())
+    })
+    .unwrap();
+    let zoomed = frame_at(&whole.path, 1.8);
     assert_ne!(zoomed.get_pixel(10, 10).0, p);
 
     let gif = video_ops::edit(&EditParams {

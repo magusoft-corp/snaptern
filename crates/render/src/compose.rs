@@ -17,7 +17,7 @@ use crate::pixels::{self, Bounds, Mapping, Patch, straighten};
 use crate::vector::{self, Painter};
 use image::RgbaImage;
 use snaptern_core::motion::{Camera, CursorState};
-use snaptern_core::video::{ClickEffect, CursorStyle, MotionStyle};
+use snaptern_core::video::{ClickEffect, CursorStyle, MotionStyle, ZoomScope};
 use snaptern_core::{Annotation, Backdrop, Color, CornerStyle, Document, Rect};
 
 /// Everything that stays constant for a whole export or preview session.
@@ -133,17 +133,18 @@ impl Compositor {
     /// Where the cropped source lands in the output for `camera`, as a fraction of the output
     /// size (it extends past 0–1 while zoomed). The inverse of what [`Self::frame_into`]
     /// draws, for hit testing and editing overlays.
-    pub fn content_in_output(&self, camera: Camera) -> Rect {
+    pub fn content_in_output(&self, camera: Camera, scope: ZoomScope) -> Rect {
         let geo = &self.geo;
-        let r = self.geo.xform(camera).rect_out(geo.content.rect);
+        let r = geo.view(camera, scope).1.rect_out(geo.content.rect);
         let (w, h) = (geo.w.max(1) as f32, geo.h.max(1) as f32);
         Rect::new(r.x / w, r.y / h, r.width / w, r.height / h)
     }
 
-    /// Composes one frame into `out` (`output_size` RGBA, straight alpha): the camera zooms
-    /// the whole card (content, corners, inset, shadow) over the static background; the
-    /// cursor is drawn in camera space; motion blur accumulates K sub-frames when the camera
-    /// moved more than one pixel. With scale 1, no backdrop and no cursor the output equals
+    /// Composes one frame into `out` (`output_size` RGBA, straight alpha): with
+    /// `ZoomScope::Frame` the camera zooms the whole card (content, corners, inset, shadow)
+    /// over the static background; with `ZoomScope::Video` the card stays at rest and only
+    /// the video inside it is zoomed. The cursor is drawn in camera space; motion blur
+    /// accumulates K sub-frames when the camera moved more than one pixel. With scale 1, no backdrop and no cursor the output equals
     /// the source exactly. No allocation per frame after warm-up.
     pub fn frame_into(&mut self, source: &RgbaImage, state: &FrameState, out: &mut [u8]) {
         let geo = &self.geo;
@@ -164,19 +165,28 @@ impl Compositor {
         }
         let src = Source::new(source, &self.spec, geo);
 
-        let current = geo.xform(state.camera);
-        let previous = state.prev_camera.map(|camera| geo.xform(camera));
-        let mut subframes = [current; MAX_SUBFRAMES];
+        let scope = state.blur.scope;
+        let (card, current) = geo.view(state.camera, scope);
+        let previous = state.prev_camera.map(|camera| geo.view(camera, scope).1);
+        let mut samples = [current; MAX_SUBFRAMES];
         let count = match previous {
             Some(previous) if !state.fast => {
-                geo.subframes(previous, current, &state.blur, &mut subframes)
+                geo.subframes(previous, current, &state.blur, &mut samples)
             }
             _ => 1,
         };
-        let subframes = &subframes[..count];
+        let samples = &samples[..count];
+        let cards_buf;
+        let cards = if scope == ZoomScope::Video {
+            cards_buf = [card; MAX_SUBFRAMES];
+            &cards_buf[..count]
+        } else {
+            samples
+        };
 
+        let still = cards.iter().all(Xform::is_identity);
         let identity = count == 1 && current.is_identity();
-        let base = if identity && geo.enabled {
+        let base = if still && geo.enabled {
             Base::Composite
         } else if identity && src.is_plain_copy(geo) {
             Base::Copy
@@ -198,7 +208,7 @@ impl Compositor {
         let separable = matches!(filter, Filter::Bilinear | Filter::CatmullRom);
         if separable {
             let (lo, hi) = (src.x0 as i32, src.x1 as i32 - 1);
-            for (xf, taps) in subframes.iter().zip(self.taps.chunks_mut(geo.w)) {
+            for (xf, taps) in samples.iter().zip(self.taps.chunks_mut(geo.w)) {
                 for (x, taps) in taps.iter_mut().enumerate() {
                     let sx = src.sx(xf, x as f32);
                     *taps = if filter == Filter::CatmullRom {
@@ -223,6 +233,10 @@ impl Compositor {
         self.cursor.active = false;
         if let Some(cursor) = cursor_state {
             let prev_cursor = state.prev_cursor.zip(previous).filter(|_| !state.fast);
+            let clip = match scope {
+                ZoomScope::Video => geo.content.rect,
+                ZoomScope::Frame => Rect::new(0.0, 0.0, geo.w as f32, geo.h as f32),
+            };
             prepare_cursor(
                 &mut self.cursor,
                 &mut self.sprites,
@@ -232,6 +246,7 @@ impl Compositor {
                 current,
                 prev_cursor,
                 &state.blur,
+                clip,
             );
         }
 
@@ -239,7 +254,8 @@ impl Compositor {
             geo,
             layers: self.layers.as_ref().expect("layers were just built"),
             src: &src,
-            subframes,
+            subframes: cards,
+            samples,
             base,
             filter,
             taps: &self.taps,
@@ -517,6 +533,43 @@ impl Geometry {
             inset: (enabled && inset > 0.0).then_some([0.0; 4]),
             border,
             shadow,
+        }
+    }
+
+    /// The card transform and the transform the video is sampled through for `camera`.
+    /// `Frame` moves both together; `Video` keeps the card at rest and zooms the video
+    /// inside the content rectangle, the visible window kept within the video.
+    fn view(&self, camera: Camera, scope: ZoomScope) -> (Xform, Xform) {
+        match scope {
+            ZoomScope::Frame => {
+                let xf = self.xform(camera);
+                (xf, xf)
+            }
+            ZoomScope::Video => (Xform::IDENTITY, self.content_xform(camera)),
+        }
+    }
+
+    /// Sampling transform that shows `1 / scale` of the content inside the content rectangle.
+    fn content_xform(&self, camera: Camera) -> Xform {
+        let z = if camera.scale.is_finite() {
+            camera.scale.max(1.0)
+        } else {
+            1.0
+        };
+        if z == 1.0 {
+            return Xform::IDENTITY;
+        }
+        let (vx, vy) = visible_centre(camera);
+        let content = self.content.rect;
+        let axis = |c0: f32, size: f32, target: f32| {
+            let window = size / z;
+            let centre = (c0 + target * size).clamp(c0 + window * 0.5, c0 + size - window * 0.5);
+            centre - window * 0.5 - c0 / z
+        };
+        Xform {
+            z,
+            ox: axis(content.x, content.width, vx),
+            oy: axis(content.y, content.height, vy),
         }
     }
 
@@ -1067,7 +1120,11 @@ struct Job<'a> {
     geo: &'a Geometry,
     layers: &'a Layers,
     src: &'a Source<'a>,
+    /// Card transform of each sub-frame (shadow, inset, corners, border).
     subframes: &'a [Xform],
+    /// Transform the video is sampled through in each sub-frame (equal to `subframes`
+    /// for `ZoomScope::Frame`).
+    samples: &'a [Xform],
     base: Base,
     filter: Filter,
     taps: &'a [Taps],
@@ -1280,11 +1337,12 @@ impl Job<'_> {
 
         if content_rows && ca < cb {
             let src = self.src;
-            let sy = src.sy(xf, y as f32);
+            let sample_xf = &self.samples[j];
+            let sy = src.sy(sample_xf, y as f32);
             if self.separable {
                 self.separable_row(j, y, (ca, cb), (ia, ib), qy, sy, dst, lines);
             } else {
-                let (fx, fy) = (src.kx / z, src.ky / z);
+                let (fx, fy) = (src.kx / sample_xf.z, src.ky / sample_xf.z);
                 for x in ca..cb {
                     let coverage = if (ia..ib).contains(&x) {
                         1.0
@@ -1295,9 +1353,9 @@ impl Job<'_> {
                         continue;
                     }
                     let sample = if self.filter == Filter::Super {
-                        src.supersample(src.sx(xf, x as f32), sy, fx, fy)
+                        src.supersample(src.sx(sample_xf, x as f32), sy, fx, fy)
                     } else {
-                        src.bilinear(src.sx(xf, x as f32), sy)
+                        src.bilinear(src.sx(sample_xf, x as f32), sy)
                     };
                     let px = &mut dst[x * 4..x * 4 + 4];
                     if coverage >= 1.0 && sample[3] >= 254.5 {
@@ -1708,6 +1766,7 @@ fn prepare_cursor(
     current: Xform,
     previous: Option<(CursorState, Xform)>,
     motion: &MotionStyle,
+    clip: Rect,
 ) {
     let content = geo.content.rect;
     let scale = content.width / geo.crop.width.max(1.0);
@@ -1783,8 +1842,9 @@ fn prepare_cursor(
             reach * 2.0,
         ));
     }
-    let Some(bounds) =
-        bounds.and_then(|b| b.intersect(&Rect::new(0.0, 0.0, geo.w as f32, geo.h as f32)))
+    let Some(bounds) = bounds
+        .and_then(|b| b.intersect(&Rect::new(0.0, 0.0, geo.w as f32, geo.h as f32)))
+        .and_then(|b| b.intersect(&clip))
     else {
         return;
     };

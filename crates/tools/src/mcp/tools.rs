@@ -404,7 +404,8 @@ pub static TOOLS: &[Tool] = &[
             Studio-style styling: `crop`, `backdrop` (as for images), `zooms` ({start, end, \
             scale, x, y}; omit x/y to follow the cursor), `auto_zoom` (zooms on clicks from the \
             recording's cursor track), `cursor` (styled cursor size, smoothing, click effect), \
-            `motion_blur` and `speed` ([start, end, rate]). Returns the output and a preview \
+            `motion_blur`, `zoom_scope` (`video` keeps the backdrop still, `frame` zooms the \
+            whole card) and `speed` ([start, end, rate]). Returns the output and a preview \
             frame.",
         read_only: false,
         open_world: false,

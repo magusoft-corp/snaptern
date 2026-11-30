@@ -16,6 +16,8 @@ export struct VideoZoomModel {
     instant: bool,
     // 0 Focused, 1 Smooth (whole project).
     animation: int,
+    // What zooms magnify: 0 the video inside the backdrop, 1 the whole frame (whole project).
+    scope: int,
     // Motion blur 0–1 (whole project).
     blur: float,
     count: int,
@@ -238,6 +240,15 @@ export component VideoInspector inherits Rectangle {
                             items: ["Focused", "Smooth"];
                             value: root.zoom.animation;
                             changed(i) => { root.zoom-edit("animation", i); }
+                        }
+                    }
+
+                    Labeled {
+                        label: "Zoom into";
+                        Choice {
+                            items: ["Video", "Whole frame"];
+                            value: root.zoom.scope;
+                            changed(i) => { root.zoom-edit("scope", i); }
                         }
                     }
 

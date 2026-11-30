@@ -6,7 +6,7 @@ use std::time::Instant;
 use image::{Rgba, RgbaImage};
 use snaptern_core::cursor::shape;
 use snaptern_core::motion::{Camera, CursorState};
-use snaptern_core::video::{ClickEffect, CursorMode, CursorStyle, MotionStyle};
+use snaptern_core::video::{ClickEffect, CursorMode, CursorStyle, MotionStyle, ZoomScope};
 use snaptern_core::{
     Annotation, Backdrop, Background, Color, Rect, ShadowStyle, Shape, Style, TimeRange,
 };
@@ -241,7 +241,10 @@ fn state(camera: Camera, cursor: Option<CursorState>) -> FrameState {
         prev_camera: None,
         cursor,
         prev_cursor: None,
-        blur: MotionStyle::default(),
+        blur: MotionStyle {
+            scope: ZoomScope::Frame,
+            ..MotionStyle::default()
+        },
         fast: false,
     }
 }
@@ -386,7 +389,7 @@ fn compose_motion_blur() {
     frame_state.prev_cursor = Some(cursor_at(370.0, 412.0, shape::ARROW));
     frame_state.blur = MotionStyle {
         blur: 1.0,
-        ..MotionStyle::default()
+        ..frame_state.blur
     };
     let frame = compositor.frame(&source, &frame_state);
     compare("compose-motion-blur", frame);
@@ -472,6 +475,88 @@ fn zoom_never_shows_beyond_the_card() {
             .filter(|p| p.0[0] < 200 || p.0[1] > 60)
             .count();
         assert!(not_red < 200, "({cx}, {cy}): {not_red} pixels off the card");
+    }
+}
+
+fn video_scope(mut state: FrameState) -> FrameState {
+    state.blur.scope = ZoomScope::Video;
+    state
+}
+
+#[test]
+fn compose_zoom_video_scope() {
+    let _guard = exclusive();
+    let source = screen(960, 600);
+    let mut compositor = Compositor::new(spec((960, 600), (800, 500), ClickEffect::None));
+    let frame = compositor.frame(
+        &source,
+        &video_scope(state(
+            camera(2.0, 0.42, 0.62),
+            Some(cursor_at(330.0, 410.0, shape::POINTER)),
+        )),
+    );
+    compare("compose-zoom-video-scope", frame);
+}
+
+#[test]
+fn video_scope_keeps_the_backdrop_still() {
+    let _guard = exclusive();
+    let source = screen(960, 600);
+    let mut compositor = Compositor::new(spec((960, 600), (800, 500), ClickEffect::None));
+    let rest = compositor
+        .frame(&source, &video_scope(state(Camera::IDENTITY, None)))
+        .clone();
+    let content = compositor.content_in_output(Camera::IDENTITY, ZoomScope::Video);
+    let (w, h) = (rest.width() as f32, rest.height() as f32);
+    let inside = |x: u32, y: u32| {
+        let (fx, fy) = ((x as f32 + 0.5) / w, (y as f32 + 0.5) / h);
+        fx > content.x - 2.0 / w
+            && fx < content.right() + 2.0 / w
+            && fy > content.y - 2.0 / h
+            && fy < content.bottom() + 2.0 / h
+    };
+    let mut moving = state(camera(2.5, 0.98, 0.95), None);
+    moving.prev_camera = Some(camera(2.2, 0.9, 0.9));
+    moving.blur.blur = 1.0;
+    for frame_state in [
+        state(
+            camera(2.0, 0.42, 0.62),
+            Some(cursor_at(5.0, 5.0, shape::ARROW)),
+        ),
+        state(camera(3.0, 0.0, 0.0), None),
+        moving,
+    ] {
+        let frame = compositor.frame(&source, &video_scope(frame_state));
+        let mut changed_outside = 0;
+        let mut changed_inside = 0;
+        for (x, y, p) in frame.enumerate_pixels() {
+            if p != rest.get_pixel(x, y) {
+                if inside(x, y) {
+                    changed_inside += 1;
+                } else {
+                    changed_outside += 1;
+                }
+            }
+        }
+        assert_eq!(changed_outside, 0, "the backdrop moved");
+        assert!(changed_inside > 10_000, "the video did not zoom");
+    }
+}
+
+#[test]
+fn video_scope_zoom_stays_inside_the_video() {
+    let _guard = exclusive();
+    let source = RgbaImage::from_pixel(960, 600, Rgba([255, 0, 0, 255]));
+    let mut compositor = Compositor::new(spec((960, 600), (480, 300), ClickEffect::None));
+    let rest = compositor
+        .frame(&source, &video_scope(state(Camera::IDENTITY, None)))
+        .clone();
+    for (cx, cy) in [(0.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.5, 0.5)] {
+        let frame = compositor.frame(&source, &video_scope(state(camera(3.0, cx, cy), None)));
+        assert_eq!(
+            frame, &rest,
+            "({cx}, {cy}): a flat video looks the same zoomed"
+        );
     }
 }
 

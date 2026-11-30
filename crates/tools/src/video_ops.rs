@@ -429,6 +429,13 @@ pub fn apply_style(
         }
         project.motion.blur = blur.clamp(0.0, 1.0);
     }
+    if let Some(scope) = style.zoom_scope.as_deref() {
+        project.motion.scope = match scope {
+            "video" => snaptern_core::video::ZoomScope::Video,
+            "frame" => snaptern_core::video::ZoomScope::Frame,
+            other => bail!("zoom_scope must be video or frame, not {other:?}"),
+        };
+    }
     for (i, &[start, end, rate]) in style.speed.iter().enumerate() {
         if !(start.is_finite() && end.is_finite()) || start >= end {
             bail!("speed {i}: start ({start}) must be before end ({end})");
