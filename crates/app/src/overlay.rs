@@ -111,7 +111,7 @@ pub fn open(app: &Rc<App>, mode: Mode) {
                 settings.last_area.filter(|_| settings.remember_last_area)
             };
             if let Some([x, y, w, h]) = last_area
-                && matches!(session.mode, Mode::Area | Mode::Record)
+                && matches!(session.mode.get(), Mode::Area | Mode::Record)
             {
                 session.preselect(Rect::new(x as f32, y as f32, w as f32, h as f32));
             }
@@ -227,10 +227,15 @@ impl Screen {
 
 struct Session {
     app: Rc<App>,
-    mode: Mode,
+    /// Area/Window and Record switch with the bar's Screenshot / Record buttons.
+    mode: Cell<Mode>,
     screens: Vec<Screen>,
     window_mode: Cell<bool>,
+    /// Click a display to take all of it.
+    screen_mode: Cell<bool>,
     lasso_mode: Cell<bool>,
+    /// Space is down: a press moves the selection instead of drawing a new one.
+    space: Cell<bool>,
     active: Cell<Option<usize>>,
     tool: Cell<Option<Tool>>,
     color: Cell<Color>,
@@ -279,7 +284,6 @@ impl Session {
             ui.set_windows_available(windows_available);
             ui.set_tool_color(slint_color(color));
             ui.set_text_size(TEXT_SIZE);
-            ui.set_hint(hint(mode, windows_available, false).into());
             ui.set_loupe_visible(mode == Mode::Color);
             #[cfg(target_os = "macos")]
             ui.set_top_inset(menu_bar_height(info));
@@ -306,10 +310,12 @@ impl Session {
         }
         let session = Rc::new(Session {
             app: app.clone(),
-            mode,
+            mode: Cell::new(mode),
             screens,
             window_mode: Cell::new(mode == Mode::Window),
+            screen_mode: Cell::new(false),
             lasso_mode: Cell::new(false),
+            space: Cell::new(false),
             active: Cell::new(None),
             tool: Cell::new(None),
             color: Cell::new(color),
@@ -345,6 +351,12 @@ impl Session {
         ui.on_key(move |text, shift, ctrl| {
             w.upgrade()
                 .is_some_and(|s| s.key(idx, text.as_str(), shift, ctrl))
+        });
+        let w = weak.clone();
+        ui.on_key_up(move |text| {
+            if let Some(s) = w.upgrade() {
+                s.key_up(idx, text.as_str());
+            }
         });
         let w = weak.clone();
         ui.on_action(move |name| {
@@ -403,10 +415,6 @@ impl Session {
         s.sel.borrow_mut().set_rect(local);
         s.hud.set(true);
         self.sync(idx);
-        s.ui.set_hint(
-            "Return captures the last area  ·  Drag inside to move it, outside for a new one  ·  Esc to cancel"
-                .into(),
-        );
     }
 
     fn quick_markup(&self) -> bool {
@@ -451,7 +459,7 @@ impl Session {
                 if button != 0 {
                     return;
                 }
-                if self.mode == Mode::Color {
+                if self.mode.get() == Mode::Color {
                     self.pick_color(idx, p);
                     return;
                 }
@@ -464,14 +472,17 @@ impl Session {
                     // The selection is locked once it has markup.
                     return;
                 }
-                if self.window_mode.get() {
+                if self.window_mode.get() || self.screen_mode.get() {
                     return; // handled on release
                 }
                 if self.active.get() != Some(idx) {
                     self.set_active(idx);
                 }
                 s.hud.set(false);
-                s.sel.borrow_mut().press(p);
+                let moved = self.space.get() && s.sel.borrow_mut().press_move(p);
+                if !moved {
+                    s.sel.borrow_mut().press(p);
+                }
                 self.sync(idx);
             }
             // up
@@ -493,8 +504,17 @@ impl Session {
                     }
                     return;
                 }
+                if self.screen_mode.get() {
+                    self.screen_clicked(idx);
+                    return;
+                }
                 let release = s.sel.borrow_mut().release(p);
                 match release {
+                    // A click keeps the selection there was.
+                    Release::Click(_) if s.sel.borrow().rect.is_some() => {
+                        s.hud.set(true);
+                        self.sync(idx);
+                    }
                     Release::Click(pt) => match s.window_at(pt) {
                         Some(w) => self.window_clicked(idx, w),
                         None if s.sel.borrow().rect.is_none() && s.hud.get() => {
@@ -511,15 +531,12 @@ impl Session {
                     Release::Nothing => {}
                 }
             }
-            // cancel
+            // cancel: the drag is undone
             _ => {
                 if s.sel.borrow().is_dragging() {
-                    let release = s.sel.borrow_mut().release(p);
-                    if matches!(release, Release::Selected(_)) {
-                        self.selection_done(idx);
-                    } else {
-                        self.sync(idx);
-                    }
+                    s.sel.borrow_mut().cancel();
+                    s.hud.set(s.sel.borrow().rect.is_some());
+                    self.sync(idx);
                 }
             }
         }
@@ -538,11 +555,18 @@ impl Session {
             return true;
         }
         if is(Key::Return) || c == '\n' {
-            if self.mode == Mode::Color {
+            if self.mode.get() == Mode::Color {
                 self.pick_color(idx, s.cursor.get());
             } else if has_sel {
                 self.action(idx, "confirm");
-            } else if self.mode == Mode::Record {
+            } else if self.screen_mode.get() {
+                let at = self
+                    .screens
+                    .iter()
+                    .position(|s| s.inside.get())
+                    .unwrap_or(idx);
+                self.screen_clicked(at);
+            } else if self.mode.get() == Mode::Record {
                 self.action(idx, "record-screen");
             }
             return true;
@@ -592,7 +616,7 @@ impl Session {
                 _ => false,
             };
         }
-        let area_like = matches!(self.mode, Mode::Area | Mode::Window);
+        let area_like = matches!(self.mode.get(), Mode::Area | Mode::Window);
         if has_sel && area_like {
             let tool = match c.to_ascii_lowercase() {
                 'a' => Some(Tool::Arrow),
@@ -608,17 +632,43 @@ impl Session {
                 return true;
             }
         }
-        if !has_sel {
-            if c == ' ' && s.ui.get_windows_available() && self.mode != Mode::Color {
+        if c == ' ' {
+            if self.space.replace(true) {
+                return true; // key repeat
+            }
+            let drawing = s.sel.borrow().is_creating();
+            if drawing {
+                s.sel.borrow_mut().space_while_drawing(s.cursor.get(), true);
+                self.sync(idx);
+                return true;
+            }
+            if !has_sel
+                && !s.sel.borrow().is_dragging()
+                && s.ui.get_windows_available()
+                && self.mode.get() != Mode::Color
+            {
                 self.action(idx, "mode-window");
-                return true;
             }
-            if c.eq_ignore_ascii_case(&'l') && matches!(self.mode, Mode::Area | Mode::Ocr) {
-                self.action(idx, "mode-lasso");
-                return true;
-            }
+            return true;
+        }
+        if !has_sel
+            && c.eq_ignore_ascii_case(&'l')
+            && matches!(self.mode.get(), Mode::Area | Mode::Ocr)
+        {
+            self.action(idx, "mode-lasso");
+            return true;
         }
         false
+    }
+
+    fn key_up(&self, idx: usize, text: &str) {
+        if text == " " && self.space.replace(false) {
+            let s = &self.screens[idx];
+            s.sel
+                .borrow_mut()
+                .space_while_drawing(s.cursor.get(), false);
+            self.sync(idx);
+        }
     }
 
     /// Arrow keys without a selection move the cursor by whole pixels (precise selection).
@@ -685,7 +735,7 @@ impl Session {
 
     fn selection_done(self: &Rc<Self>, idx: usize) {
         let s = &self.screens[idx];
-        match self.mode {
+        match self.mode.get() {
             Mode::Area | Mode::Window if !self.quick_markup() => self.action(idx, "capture"),
             Mode::Ocr => self.action(idx, "ocr"),
             _ => {
@@ -695,10 +745,58 @@ impl Session {
         }
     }
 
+    /// Screen mode: display `idx` was clicked (or Return pressed over it).
+    fn screen_clicked(self: &Rc<Self>, idx: usize) {
+        let s = &self.screens[idx];
+        let (w, h) = s.logical_size();
+        match self.mode.get() {
+            Mode::Record => self.action(idx, "record-screen"),
+            Mode::Area | Mode::Window if !self.quick_markup() => {
+                s.sel.borrow_mut().set_rect(Rect::new(0.0, 0.0, w, h));
+                self.action(idx, "capture");
+            }
+            _ => {
+                self.screen_mode.set(false);
+                for sc in &self.screens {
+                    sc.hover.set(None);
+                }
+                self.set_active(idx);
+                s.sel.borrow_mut().set_rect(Rect::new(0.0, 0.0, w, h));
+                self.selection_done(idx);
+                self.sync_all();
+            }
+        }
+    }
+
+    /// Switches between taking a screenshot and recording, keeping the selection.
+    fn set_kind(&self, mode: Mode) {
+        if self.mode.get() == mode || (mode == Mode::Area && self.mode.get() == Mode::Window) {
+            return;
+        }
+        self.mode.set(mode);
+        self.tool.set(None);
+        if mode == Mode::Record {
+            self.lasso_mode.set(false);
+        }
+        for s in &self.screens {
+            if s.markup.borrow_mut().take().is_some() {
+                s.ui.set_markup_visible(false);
+                s.ui.set_text_editing(false);
+                s.sel.borrow_mut().adjustable = true;
+            }
+            // A freeform selection can't be recorded.
+            if mode == Mode::Record && !s.sel.borrow().lasso.is_empty() {
+                s.sel.borrow_mut().clear();
+                s.hud.set(false);
+            }
+        }
+        self.sync_all();
+    }
+
     fn window_clicked(self: &Rc<Self>, idx: usize, w: usize) {
         let s = &self.screens[idx];
         let (rect, info) = s.windows[w].clone();
-        match self.mode {
+        match self.mode.get() {
             Mode::Record => {
                 close();
                 crate::capture_flow::record(&self.app, RecordTarget::Window(info.id));
@@ -738,11 +836,27 @@ impl Session {
             "cancel" => close(),
             "mode-area" => {
                 self.window_mode.set(false);
+                self.screen_mode.set(false);
                 self.lasso_mode.set(false);
+                for sc in &self.screens {
+                    sc.hover.set(None);
+                }
                 self.sync_all();
             }
+            "mode-screen" => {
+                self.screen_mode.set(!self.screen_mode.get());
+                self.window_mode.set(false);
+                self.lasso_mode.set(false);
+                for sc in &self.screens {
+                    sc.hover.set(None);
+                }
+                self.sync_all();
+            }
+            "kind-screenshot" => self.set_kind(Mode::Area),
+            "kind-record" => self.set_kind(Mode::Record),
             "mode-window" => {
                 self.window_mode.set(!self.window_mode.get());
+                self.screen_mode.set(false);
                 self.lasso_mode.set(false);
                 for sc in &self.screens {
                     sc.hover.set(None);
@@ -753,6 +867,7 @@ impl Session {
             "mode-lasso" => {
                 self.lasso_mode.set(!self.lasso_mode.get());
                 self.window_mode.set(false);
+                self.screen_mode.set(false);
                 self.sync_all();
             }
             "toggle-mic" | "toggle-system-audio" | "toggle-clicks" => {
@@ -773,7 +888,7 @@ impl Session {
                 close();
                 crate::capture_flow::record(&app, RecordTarget::Display(id));
             }
-            "confirm" => match self.mode {
+            "confirm" => match self.mode.get() {
                 Mode::Record => self.action(idx, "record"),
                 Mode::Scroll => self.action(idx, "scroll"),
                 _ => self.action(idx, "copy"),
@@ -1168,9 +1283,21 @@ impl Session {
         let window_mode = self.window_mode.get();
         let physical = self.app.settings.borrow().use_physical_pixels;
 
+        let mode = self.mode.get();
+        let screen_mode = self.screen_mode.get();
+        ui.set_mode(mode as i32);
         ui.set_window_mode(window_mode);
+        ui.set_screen_mode(screen_mode);
         ui.set_lasso_mode(self.lasso_mode.get());
-        if self.mode == Mode::Record {
+        ui.set_can_switch_kind(matches!(mode, Mode::Area | Mode::Window | Mode::Record));
+        // The bar follows the pointer; before it moves, it shows on the first display.
+        let pointer_somewhere = self.screens.iter().any(|s| s.inside.get());
+        ui.set_bar_visible(s.inside.get() || (!pointer_somewhere && idx == 0));
+        ui.set_dragging(sel.is_dragging());
+        ui.set_grip_visible(
+            sel.grip_visible() && s.hud.get() && s.markup.borrow().is_none() && tool.is_none(),
+        );
+        if self.mode.get() == Mode::Record {
             let settings = self.app.settings.borrow();
             let system_audio = crate::settings_window::system_audio_support().is_ok();
             ui.set_record_mic(settings.record_microphone);
@@ -1179,7 +1306,19 @@ impl Session {
             ui.set_clicks_supported(snaptern_capture::cursor_tracking_supported());
             ui.set_record_clicks(settings.record_show_clicks);
         }
-        ui.set_hint(hint(self.mode, ui.get_windows_available(), window_mode).into());
+        let has_sel = sel.rect.is_some() && s.hud.get();
+        let hint = if has_sel && tool.is_some() {
+            "Draw inside  ·  Drag outside for a new area"
+        } else {
+            hint(
+                mode,
+                ui.get_windows_available(),
+                window_mode,
+                screen_mode,
+                has_sel,
+            )
+        };
+        ui.set_hint(hint.into());
         ui.set_pointer_inside(s.inside.get());
         ui.set_cursor_x(cursor.x);
         ui.set_cursor_y(cursor.y);
@@ -1219,35 +1358,56 @@ impl Session {
             ui.set_dim_path("".into());
         }
 
-        // Hovered window.
-        match s.hover.get().and_then(|i| s.windows.get(i)) {
-            Some((r, info)) if sel.rect.is_none() => {
-                ui.set_hover_visible(true);
-                ui.set_hover_x(r.x);
-                ui.set_hover_y(r.y);
-                ui.set_hover_w(r.width);
-                ui.set_hover_h(r.height);
-                let name = if info.app_name.is_empty() {
-                    info.title.clone()
-                } else {
-                    info.app_name.clone()
-                };
-                let (ww, wh) = if physical {
-                    (
-                        (info.width as f32 * s.scale) as u32,
-                        (info.height as f32 * s.scale) as u32,
-                    )
-                } else {
-                    (info.width, info.height)
-                };
-                ui.set_hover_label(format!("{name}  {ww} × {wh}").trim().into());
+        // Hovered display (Screen mode) or window.
+        let (lw, lh) = s.logical_size();
+        if screen_mode && s.inside.get() {
+            ui.set_hover_visible(true);
+            ui.set_hover_x(0.0);
+            ui.set_hover_y(0.0);
+            ui.set_hover_w(lw);
+            ui.set_hover_h(lh);
+            let info = &s.capture.info;
+            let (dw, dh) = if physical {
+                s.capture.image.dimensions()
+            } else {
+                (info.width, info.height)
+            };
+            let name = if self.screens.len() > 1 {
+                info.name.as_str()
+            } else {
+                ""
+            };
+            ui.set_hover_label(format!("{name}  {dw} × {dh}").trim().into());
+        } else {
+            match s.hover.get().and_then(|i| s.windows.get(i)) {
+                Some((r, info)) if sel.rect.is_none() => {
+                    ui.set_hover_visible(true);
+                    ui.set_hover_x(r.x);
+                    ui.set_hover_y(r.y);
+                    ui.set_hover_w(r.width);
+                    ui.set_hover_h(r.height);
+                    let name = if info.app_name.is_empty() {
+                        info.title.clone()
+                    } else {
+                        info.app_name.clone()
+                    };
+                    let (ww, wh) = if physical {
+                        (
+                            (info.width as f32 * s.scale) as u32,
+                            (info.height as f32 * s.scale) as u32,
+                        )
+                    } else {
+                        (info.width, info.height)
+                    };
+                    ui.set_hover_label(format!("{name}  {ww} × {wh}").trim().into());
+                }
+                _ => ui.set_hover_visible(false),
             }
-            _ => ui.set_hover_visible(false),
         }
 
         // Cursor shape.
         let over_sel = sel.rect.is_some_and(|r| r.contains(cursor));
-        let cursor_kind = if self.mode == Mode::Color {
+        let cursor_kind = if self.mode.get() == Mode::Color {
             CursorKind::Crosshair as i32
         } else if tool.is_some() && over_sel {
             if tool == Some(Tool::Text) {
@@ -1255,8 +1415,12 @@ impl Session {
             } else {
                 CursorKind::Crosshair as i32
             }
-        } else if window_mode {
+        } else if window_mode || screen_mode {
             CursorKind::Arrow as i32
+        } else if let Some(kind) = sel.drag_cursor() {
+            kind as i32
+        } else if self.space.get() && s.hud.get() && sel.rect.is_some() && sel.adjustable {
+            CursorKind::Move as i32
         } else if s.hud.get() && !sel.is_dragging() {
             sel.cursor_at(cursor) as i32
         } else {
@@ -1265,9 +1429,9 @@ impl Session {
         ui.set_cursor_kind(cursor_kind);
 
         // Loupe.
-        let loupe = match self.mode {
+        let loupe = match self.mode.get() {
             Mode::Color => true,
-            _ => !window_mode && !s.hud.get() && s.markup.borrow().is_none(),
+            _ => !window_mode && !screen_mode && !s.hud.get() && s.markup.borrow().is_none(),
         };
         ui.set_loupe_visible(loupe);
         if loupe {
@@ -1297,20 +1461,25 @@ impl Session {
     }
 }
 
-fn hint(mode: Mode, windows: bool, window_mode: bool) -> &'static str {
+fn hint(
+    mode: Mode,
+    windows: bool,
+    window_mode: bool,
+    screen_mode: bool,
+    has_selection: bool,
+) -> &'static str {
     match mode {
-        _ if window_mode => "Click a window  ·  Space for area  ·  Esc to cancel",
-        Mode::Area | Mode::Window if windows => {
-            "Drag to select  ·  Click a window  ·  Space for windows"
-        }
-        Mode::Area | Mode::Window => "Drag to select  ·  Shift for square  ·  Esc to cancel",
-        Mode::Ocr => "Select the text to copy  ·  Esc to cancel",
-        Mode::Record if windows => {
-            "Drag to record an area  ·  Click a window  ·  Enter for full screen  ·  Esc to cancel"
-        }
-        Mode::Record => "Drag to record an area  ·  Enter for full screen  ·  Esc to cancel",
-        Mode::Scroll => "Select the area that scrolls",
         Mode::Color => "Click to copy the color",
+        _ if window_mode => "Click a window  ·  Space for area",
+        _ if screen_mode && mode == Mode::Record => "Click the display to record",
+        _ if screen_mode => "Click the display to capture",
+        Mode::Scroll => "Select the area that scrolls",
+        _ if has_selection => "Drag anywhere for a new area",
+        Mode::Ocr => "Select the text to copy",
+        Mode::Record if windows => "Drag to record an area  ·  Click a window",
+        Mode::Record => "Drag to record an area  ·  Enter for full screen",
+        Mode::Area | Mode::Window if windows => "Drag to select  ·  Click a window",
+        Mode::Area | Mode::Window => "Drag to select  ·  Shift for square",
     }
 }
 
@@ -1541,6 +1710,24 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     if let Some(s) = demo_session(app, Mode::Area, Vec::new()) {
         s.preselect(Rect::new(240.0, 160.0, 420.0, 260.0));
         shot("overlay-last-area", s.screens[0].ui.window(), 900, 600);
+    }
+
+    // The remembered area filled the screen: a drag inside it draws a new one.
+    app.settings.borrow_mut().after_capture = AfterCapture::QuickMarkup;
+    if let Some(s) = demo_session(app, Mode::Area, Vec::new()) {
+        s.preselect(Rect::new(0.0, 0.0, 900.0, 600.0));
+        shot("overlay-full-area", s.screens[0].ui.window(), 900, 600);
+        drag(&s, (260.0, 170.0), (640.0, 400.0), true);
+        s.pointer(0, 2, 0, Point::new(450.0, 285.0), false);
+        shot("overlay-redraw", s.screens[0].ui.window(), 900, 600);
+    }
+    app.settings.borrow_mut().after_capture = previous;
+
+    // Screen mode: the display under the pointer is highlighted.
+    if let Some(s) = demo_session(app, Mode::Area, Vec::new()) {
+        s.action(0, "mode-screen");
+        s.pointer(0, 2, 0, Point::new(450.0, 300.0), false);
+        shot("overlay-screen", s.screens[0].ui.window(), 900, 600);
     }
 
     // Record: area selected, record HUD.

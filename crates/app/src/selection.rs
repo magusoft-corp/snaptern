@@ -6,8 +6,15 @@ use snaptern_core::{Point, Rect};
 
 /// Selections smaller than this (in both directions) count as a click.
 pub const MIN_DRAG: f32 = 4.0;
-/// Hit radius around handles.
-const HANDLE_HIT: f32 = 9.0;
+/// Hit radius around the corner handles.
+const CORNER_HIT: f32 = 15.0;
+/// Half the width of the band along each edge that resizes.
+const EDGE_HIT: f32 = 4.0;
+/// Half the size of the move grip in the middle of the selection.
+pub const GRIP_HALF: f32 = 12.0;
+/// The grip only shows when the selection is at least this big in both directions, so it
+/// never crowds the corners.
+pub const GRIP_MIN: f32 = 80.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Handle {
@@ -23,17 +30,6 @@ pub enum Handle {
 }
 
 impl Handle {
-    pub const CORNERS_AND_EDGES: [Handle; 8] = [
-        Handle::NW,
-        Handle::N,
-        Handle::NE,
-        Handle::E,
-        Handle::SE,
-        Handle::S,
-        Handle::SW,
-        Handle::W,
-    ];
-
     /// Position of the handle on `r`.
     pub fn position(self, r: &Rect) -> Point {
         let (cx, cy) = (r.x + r.width / 2.0, r.y + r.height / 2.0);
@@ -73,13 +69,35 @@ pub enum CursorKind {
     Arrow = 6,
 }
 
+/// The selection a new drag replaces; it comes back if the drag turns out to be a click or
+/// is cancelled.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Previous {
+    rect: Option<Rect>,
+    lasso: Vec<Point>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Drag {
     None,
-    Creating { anchor: Point },
-    Resizing { handle: Handle, orig: Rect },
-    Moving { orig: Rect, start: Point },
-    Lasso,
+    Creating {
+        anchor: Point,
+        prev: Previous,
+    },
+    /// `grab` is the handle position minus the press point, so the edge doesn't jump to
+    /// the pointer.
+    Resizing {
+        handle: Handle,
+        orig: Rect,
+        grab: Point,
+    },
+    Moving {
+        orig: Rect,
+        start: Point,
+    },
+    Lasso {
+        prev: Previous,
+    },
 }
 
 /// What a pointer release produced.
@@ -104,6 +122,9 @@ pub struct Selection {
     pub adjustable: bool,
     bounds: (f32, f32),
     drag: Drag,
+    /// While Space moves a rectangle being drawn: where drawing started, the pointer when
+    /// Space went down, and the selection the drawing replaces.
+    resume: Option<(Point, Point, Previous)>,
 }
 
 impl Selection {
@@ -115,6 +136,7 @@ impl Selection {
             adjustable: true,
             bounds: (width, height),
             drag: Drag::None,
+            resume: None,
         }
     }
 
@@ -123,13 +145,27 @@ impl Selection {
     }
 
     pub fn is_creating(&self) -> bool {
-        matches!(self.drag, Drag::Creating { .. } | Drag::Lasso)
+        matches!(self.drag, Drag::Creating { .. } | Drag::Lasso { .. })
+    }
+
+    /// Whether the selection shows the move grip: a plain rectangle that can move and is
+    /// big enough that the grip doesn't crowd the corners.
+    pub fn grip_visible(&self) -> bool {
+        let Some(r) = self.rect else { return false };
+        let (bw, bh) = self.bounds;
+        let fills = r.width >= bw - 1.0 && r.height >= bh - 1.0;
+        self.adjustable
+            && self.lasso.is_empty()
+            && !fills
+            && r.width >= GRIP_MIN
+            && r.height >= GRIP_MIN
     }
 
     pub fn clear(&mut self) {
         self.rect = None;
         self.lasso.clear();
         self.drag = Drag::None;
+        self.resume = None;
         self.adjustable = true;
     }
 
@@ -138,25 +174,131 @@ impl Selection {
         self.lasso.clear();
     }
 
-    /// Which handle (or the inside) of the current selection is under `p`.
+    /// Which part of the current selection is under `p`: a corner, an edge, or the move
+    /// grip ([`Handle::Inside`]). Anywhere else — including the rest of the inside — a drag
+    /// draws a new selection, so a big selection never traps the pointer.
     pub fn hit(&self, p: Point) -> Option<Handle> {
         let r = self.rect?;
-        if !self.adjustable {
+        if !self.adjustable || !self.lasso.is_empty() {
             return None;
         }
-        if self.lasso.is_empty() {
-            let mut best: Option<(f32, Handle)> = None;
-            for h in Handle::CORNERS_AND_EDGES {
-                let d = h.position(&r).distance(p);
-                if d <= HANDLE_HIT && best.is_none_or(|(bd, _)| d < bd) {
-                    best = Some((d, h));
-                }
-            }
-            if let Some((_, h)) = best {
-                return Some(h);
+        // Corners first; the nearest wins when they overlap on a small selection. The
+        // handle is drawn inside the display when the corner is on its border.
+        let (bw, bh) = self.bounds;
+        let inset = |c: Point| Point::new(c.x.clamp(10.0, bw - 10.0), c.y.clamp(10.0, bh - 10.0));
+        let corner = [Handle::NW, Handle::NE, Handle::SE, Handle::SW]
+            .into_iter()
+            .map(|h| {
+                let at = h.position(&r);
+                (at.distance(p).min(inset(at).distance(p)), h)
+            })
+            .filter(|(d, _)| *d <= CORNER_HIT)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, h)) = corner {
+            return Some(h);
+        }
+        if self.grip_visible() {
+            let c = r.center();
+            if (p.x - c.x).abs() <= GRIP_HALF && (p.y - c.y).abs() <= GRIP_HALF {
+                return Some(Handle::Inside);
             }
         }
-        r.contains(p).then_some(Handle::Inside)
+        let within_x = p.x >= r.x - EDGE_HIT && p.x <= r.right() + EDGE_HIT;
+        let within_y = p.y >= r.y - EDGE_HIT && p.y <= r.bottom() + EDGE_HIT;
+        // A border flush with the display edge is grabbed from the inside only, so the
+        // band is just as wide there.
+        let band = |d: f32, flush: bool| {
+            d.abs() <= EDGE_HIT || (flush && (0.0..=2.0 * EDGE_HIT).contains(&d))
+        };
+        let edges = [
+            (Handle::N, p.y - r.y, r.y <= 0.5, within_x),
+            (
+                Handle::S,
+                r.bottom() - p.y,
+                r.bottom() >= bh - 0.5,
+                within_x,
+            ),
+            (Handle::W, p.x - r.x, r.x <= 0.5, within_y),
+            (Handle::E, r.right() - p.x, r.right() >= bw - 0.5, within_y),
+        ];
+        edges
+            .into_iter()
+            .filter(|(_, d, flush, along)| *along && band(*d, *flush))
+            .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .map(|(h, ..)| h)
+    }
+
+    /// Starts moving the selection from `p` whatever is under it (Space + drag).
+    pub fn press_move(&mut self, p: Point) -> bool {
+        let p = self.clamp_point(p);
+        match self.rect {
+            Some(orig) if self.adjustable && self.lasso.is_empty() => {
+                self.drag = Drag::Moving { orig, start: p };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Space pressed while drawing: from now on the drag moves the rectangle being drawn
+    /// (as on macOS); releasing Space goes back to drawing from its new position.
+    pub fn space_while_drawing(&mut self, p: Point, held: bool) {
+        let p = self.clamp_point(p);
+        match self.drag.clone() {
+            Drag::Creating { anchor, prev } if held => {
+                if let Some(orig) = self.rect.filter(|_| anchor.distance(p) >= MIN_DRAG) {
+                    self.drag = Drag::Moving { orig, start: p };
+                    self.resume = Some((anchor, p, prev));
+                }
+            }
+            Drag::Moving { orig, .. } if !held => {
+                if let Some((anchor, corner, prev)) = self.resume.take() {
+                    let r = self.rect.unwrap_or(orig);
+                    // Keep drawing from the corner opposite the pointer.
+                    let ax = if corner.x >= anchor.x { r.x } else { r.right() };
+                    let ay = if corner.y >= anchor.y {
+                        r.y
+                    } else {
+                        r.bottom()
+                    };
+                    self.drag = Drag::Creating {
+                        anchor: Point::new(ax, ay),
+                        prev,
+                    };
+                    self.drag_to(p, false);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Puts back the selection a cancelled drag replaced.
+    pub fn cancel(&mut self) {
+        match std::mem::replace(&mut self.drag, Drag::None) {
+            Drag::Creating { prev, .. } | Drag::Lasso { prev } => {
+                self.rect = prev.rect;
+                self.lasso = prev.lasso;
+            }
+            Drag::Resizing { orig, .. } | Drag::Moving { orig, .. } => {
+                if let Some((_, _, prev)) = self.resume.take() {
+                    self.rect = prev.rect;
+                    self.lasso = prev.lasso;
+                } else {
+                    self.rect = Some(orig);
+                }
+            }
+            Drag::None => {}
+        }
+        self.resume = None;
+    }
+
+    /// The cursor to keep while moving or resizing.
+    pub fn drag_cursor(&self) -> Option<CursorKind> {
+        match self.drag {
+            Drag::Moving { .. } => Some(CursorKind::Move),
+            Drag::Resizing { handle, .. } => Some(handle.cursor()),
+            _ => None,
+        }
     }
 
     pub fn cursor_at(&self, p: Point) -> CursorKind {
@@ -165,6 +307,11 @@ impl Selection {
 
     pub fn press(&mut self, p: Point) {
         let p = self.clamp_point(p);
+        self.resume = None;
+        let prev = Previous {
+            rect: self.rect,
+            lasso: self.lasso.clone(),
+        };
         match self.hit(p) {
             Some(Handle::Inside) => {
                 self.drag = Drag::Moving {
@@ -173,19 +320,21 @@ impl Selection {
                 }
             }
             Some(handle) => {
+                let orig = self.rect.unwrap_or_default();
+                let at = handle.position(&orig);
                 self.drag = Drag::Resizing {
                     handle,
-                    orig: self.rect.unwrap_or_default(),
+                    orig,
+                    grab: Point::new(at.x - p.x, at.y - p.y),
                 }
             }
             None if self.lasso_mode => {
-                self.rect = None;
+                self.drag = Drag::Lasso { prev };
                 self.lasso = vec![p];
-                self.drag = Drag::Lasso;
+                self.rect = None;
             }
-            None => {
-                self.drag = Drag::Creating { anchor: p };
-            }
+            // The old selection stays until the pointer really drags.
+            None => self.drag = Drag::Creating { anchor: p, prev },
         }
     }
 
@@ -194,13 +343,18 @@ impl Selection {
         let p = self.clamp_point(p);
         match self.drag.clone() {
             Drag::None => {}
-            Drag::Creating { anchor } => {
+            Drag::Creating { anchor, prev } => {
                 let q = if square { square_point(anchor, p) } else { p };
                 let r = Rect::from_points(anchor, q);
-                self.rect = Some(self.clamp(r));
-                self.lasso.clear();
+                if r.width < MIN_DRAG && r.height < MIN_DRAG && prev.rect.is_some() {
+                    self.rect = prev.rect;
+                    self.lasso = prev.lasso;
+                } else {
+                    self.rect = Some(self.clamp(r));
+                    self.lasso.clear();
+                }
             }
-            Drag::Lasso => {
+            Drag::Lasso { .. } => {
                 if self.lasso.last().is_none_or(|l| l.distance(p) >= 1.5) {
                     self.lasso.push(p);
                 }
@@ -212,8 +366,9 @@ impl Selection {
                 let y = (orig.y + p.y - start.y).clamp(0.0, (bh - orig.height).max(0.0));
                 self.rect = Some(Rect::new(x, y, orig.width, orig.height));
             }
-            Drag::Resizing { handle, orig } => {
-                self.rect = Some(self.clamp(resize(orig, handle, p, square)));
+            Drag::Resizing { handle, orig, grab } => {
+                let q = self.clamp_point(Point::new(p.x + grab.x, p.y + grab.y));
+                self.rect = Some(self.clamp(resize(orig, handle, q, square)));
             }
         }
     }
@@ -222,7 +377,11 @@ impl Selection {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         match drag {
             Drag::None => Release::Nothing,
-            Drag::Creating { anchor } => match self.rect {
+            Drag::Creating { anchor, prev } => match self.rect {
+                Some(r) if prev.rect == Some(r) && prev.lasso == self.lasso => {
+                    // A click keeps the current selection.
+                    Release::Click(anchor)
+                }
                 Some(r) if r.width >= MIN_DRAG || r.height >= MIN_DRAG => {
                     let r = Rect::new(r.x.round(), r.y.round(), r.width.round(), r.height.round());
                     self.rect = Some(Rect::new(r.x, r.y, r.width.max(1.0), r.height.max(1.0)));
@@ -233,11 +392,11 @@ impl Selection {
                     Release::Click(anchor)
                 }
             },
-            Drag::Lasso => {
+            Drag::Lasso { prev } => {
                 let r = Rect::bounding(&self.lasso);
                 if self.lasso.len() < 3 || (r.width < MIN_DRAG && r.height < MIN_DRAG) {
-                    self.lasso.clear();
-                    self.rect = None;
+                    self.rect = prev.rect;
+                    self.lasso = prev.lasso;
                     Release::Click(self.clamp_point(p))
                 } else {
                     self.rect = Some(r);
@@ -245,6 +404,12 @@ impl Selection {
                 }
             }
             Drag::Moving { .. } | Drag::Resizing { .. } => match self.rect {
+                // Space released after moving a rectangle being drawn: it is a new one.
+                Some(r) if self.resume.take().is_some() => {
+                    let r = Rect::new(r.x.round(), r.y.round(), r.width.round(), r.height.round());
+                    self.rect = Some(r);
+                    Release::Selected(r)
+                }
                 Some(r) => {
                     let r = Rect::new(r.x.round(), r.y.round(), r.width.round(), r.height.round());
                     let r = Rect::new(r.x, r.y, r.width.max(1.0), r.height.max(1.0));
@@ -454,18 +619,27 @@ mod tests {
     }
 
     #[test]
-    fn handles_resize_and_inside_moves() {
+    fn corners_edges_and_grip_adjust_everything_else_redraws() {
         let mut s = sel();
         s.set_rect(Rect::new(100.0, 100.0, 200.0, 100.0));
         assert_eq!(s.hit(Point::new(300.0, 200.0)), Some(Handle::SE));
-        assert_eq!(s.hit(Point::new(200.0, 101.0)), Some(Handle::N));
-        assert_eq!(s.hit(Point::new(150.0, 150.0)), Some(Handle::Inside));
+        assert_eq!(s.hit(Point::new(311.0, 209.0)), Some(Handle::SE));
+        assert_eq!(s.hit(Point::new(160.0, 101.0)), Some(Handle::N));
+        assert_eq!(s.hit(Point::new(160.0, 97.0)), Some(Handle::N));
+        assert_eq!(s.hit(Point::new(299.0, 150.0)), Some(Handle::E));
+        assert_eq!(s.hit(Point::new(200.0, 150.0)), Some(Handle::Inside));
+        assert_eq!(
+            s.hit(Point::new(150.0, 130.0)),
+            None,
+            "inside, away from the grip"
+        );
         assert_eq!(s.hit(Point::new(10.0, 10.0)), None);
 
-        s.press(Point::new(300.0, 200.0));
-        s.drag_to(Point::new(400.0, 250.0), false);
+        // Resizing keeps the offset between the pointer and the corner.
+        s.press(Point::new(305.0, 205.0));
+        s.drag_to(Point::new(405.0, 255.0), false);
         assert_eq!(
-            s.release(Point::new(400.0, 250.0)),
+            s.release(Point::new(405.0, 255.0)),
             Release::Adjusted(Rect::new(100.0, 100.0, 300.0, 150.0))
         );
 
@@ -475,9 +649,86 @@ mod tests {
         assert_eq!(s.rect, Some(Rect::new(400.0, 100.0, 100.0, 150.0)));
         s.release(Point::new(500.0, 175.0));
 
-        s.press(Point::new(450.0, 150.0));
-        s.drag_to(Point::new(1000.0, 150.0), false);
+        // The grip moves.
+        s.press(Point::new(450.0, 175.0));
+        s.drag_to(Point::new(1000.0, 175.0), false);
         assert_eq!(s.rect, Some(Rect::new(700.0, 100.0, 100.0, 150.0)));
+        s.release(Point::new(1000.0, 175.0));
+
+        // A drag elsewhere inside draws a new selection.
+        s.press(Point::new(720.0, 120.0));
+        s.drag_to(Point::new(760.0, 160.0), false);
+        assert_eq!(
+            s.release(Point::new(760.0, 160.0)),
+            Release::Selected(Rect::new(720.0, 120.0, 40.0, 40.0))
+        );
+    }
+
+    #[test]
+    fn full_screen_selection_never_traps_the_pointer() {
+        let mut s = sel();
+        s.set_rect(Rect::new(0.0, 0.0, 800.0, 600.0));
+        assert!(!s.grip_visible());
+        // Flush edges and corners still resize from the inside...
+        assert_eq!(s.hit(Point::new(3.0, 3.0)), Some(Handle::NW));
+        assert_eq!(s.hit(Point::new(400.0, 6.0)), Some(Handle::N));
+        assert_eq!(s.hit(Point::new(794.0, 300.0)), Some(Handle::E));
+        // ...and the rest draws a new one.
+        assert_eq!(s.hit(Point::new(400.0, 300.0)), None);
+        s.press(Point::new(200.0, 200.0));
+        s.drag_to(Point::new(300.0, 260.0), false);
+        assert_eq!(
+            s.release(Point::new(300.0, 260.0)),
+            Release::Selected(Rect::new(200.0, 200.0, 100.0, 60.0))
+        );
+    }
+
+    #[test]
+    fn click_or_cancel_keeps_the_previous_selection() {
+        let mut s = sel();
+        let r = Rect::new(100.0, 100.0, 300.0, 200.0);
+        s.set_rect(r);
+        s.press(Point::new(150.0, 150.0));
+        s.drag_to(Point::new(152.0, 151.0), false);
+        assert_eq!(s.rect, Some(r), "below the drag threshold nothing changes");
+        assert_eq!(
+            s.release(Point::new(152.0, 151.0)),
+            Release::Click(Point::new(150.0, 150.0))
+        );
+        assert_eq!(s.rect, Some(r));
+
+        s.press(Point::new(500.0, 400.0));
+        s.drag_to(Point::new(600.0, 500.0), false);
+        assert_ne!(s.rect, Some(r));
+        s.cancel();
+        assert_eq!(s.rect, Some(r));
+        assert!(!s.is_dragging());
+    }
+
+    #[test]
+    fn space_moves_the_selection_or_the_one_being_drawn() {
+        let mut s = sel();
+        s.set_rect(Rect::new(100.0, 100.0, 100.0, 100.0));
+        assert!(s.press_move(Point::new(120.0, 120.0)));
+        s.drag_to(Point::new(140.0, 130.0), false);
+        assert_eq!(
+            s.release(Point::new(140.0, 130.0)),
+            Release::Adjusted(Rect::new(120.0, 110.0, 100.0, 100.0))
+        );
+
+        // Drawing: Space moves the rectangle, releasing Space keeps drawing.
+        let mut s = sel();
+        s.press(Point::new(100.0, 100.0));
+        s.drag_to(Point::new(200.0, 150.0), false);
+        s.space_while_drawing(Point::new(200.0, 150.0), true);
+        s.drag_to(Point::new(250.0, 170.0), false);
+        assert_eq!(s.rect, Some(Rect::new(150.0, 120.0, 100.0, 50.0)));
+        s.space_while_drawing(Point::new(250.0, 170.0), false);
+        s.drag_to(Point::new(300.0, 200.0), false);
+        assert_eq!(
+            s.release(Point::new(300.0, 200.0)),
+            Release::Selected(Rect::new(150.0, 120.0, 150.0, 80.0))
+        );
     }
 
     #[test]

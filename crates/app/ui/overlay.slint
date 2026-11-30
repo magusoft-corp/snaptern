@@ -24,19 +24,90 @@ component InfoPill inherits Rectangle {
     }
 }
 
+// Corner handle: a large white dot (as in GNOME's screenshot tool) so the selection always
+// reads as "selected" and the corners are easy to grab.
 component Handle inherits Rectangle {
     in property <length> cx;
     in property <length> cy;
-    x: cx - 5px;
-    y: cy - 5px;
-    width: 10px;
-    height: 10px;
-    border-radius: 5px;
+    // Display size: a corner on the display border is drawn just inside it.
+    in property <length> area-w;
+    in property <length> area-h;
+    in property <length> size: 20px;
+    x: clamp(cx, size / 2, area-w - size / 2) - size / 2;
+    y: clamp(cy, size / 2, area-h - size / 2) - size / 2;
+    width: size;
+    height: size;
+    border-radius: size / 2;
     background: #ffffff;
-    border-width: 1px;
+    border-width: 1.5px;
     border-color: Theme.accent;
-    drop-shadow-blur: 3px;
-    drop-shadow-color: #00000066;
+    drop-shadow-blur: 4px;
+    drop-shadow-color: #00000080;
+}
+
+// Icon toggle of the bottom bar (Screenshot / Record).
+component KindButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> checked;
+    callback clicked();
+    width: 40px;
+    height: 34px;
+    border-radius: 8px;
+    background: checked ? (Theme.dark ? #ffffff26 : #ffffff) : touch.has-hover ? Theme.control-hover : transparent;
+    drop-shadow-blur: checked ? 3px : 0px;
+    drop-shadow-color: #00000026;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-checked: checked;
+    accessible-action-default => { self.clicked(); }
+    Image {
+        source: icon;
+        width: 18px;
+        height: 18px;
+        colorize: checked ? Theme.accent : Theme.text-secondary;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Labelled icon button of the bottom bar (Area / Screen / Window / Freeform, Photo / Video).
+component BarButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> checked;
+    in property <string> description;
+    callback clicked();
+    width: max(54px, label.preferred-width + 16px);
+    height: 48px;
+    border-radius: 9px;
+    background: checked ? Theme.accent : touch.pressed ? Theme.control-pressed : touch.has-hover ? Theme.control-hover : transparent;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-description: description;
+    accessible-checked: checked;
+    accessible-action-default => { self.clicked(); }
+    Image {
+        y: 7px;
+        source: icon;
+        width: 18px;
+        height: 18px;
+        colorize: checked ? Theme.on-accent : Theme.text;
+    }
+    label := Text {
+        y: 29px;
+        text: root.text;
+        font-size: Theme.font-small;
+        font-weight: checked ? 600 : 400;
+        color: checked ? Theme.on-accent : Theme.text;
+        horizontal-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
 }
 
 // Pixel loupe: ~10x zoom of the pixels around the cursor with a grid, the center pixel
@@ -169,13 +240,21 @@ export component OverlayWindow inherits Window {
     // 0 area, 1 window, 2 color picker, 3 OCR, 4 record, 5 scrolling
     in property <int> mode: 0;
     in property <bool> window-mode;
+    in property <bool> screen-mode;
     in property <bool> lasso-mode;
     in property <bool> windows-available;
+    // The bottom bar (capture kind + photo/video) shows on the display with the pointer.
+    in property <bool> bar-visible;
+    // Area and record sessions can switch between a screenshot and a recording.
+    in property <bool> can-switch-kind;
 
     // Selection (logical px).
     in property <bool> has-selection;
     in property <bool> selecting;
+    // Any drag of the selection (drawing, moving or resizing) is in progress.
+    in property <bool> dragging;
     in property <bool> adjustable: true;
+    in property <bool> grip-visible;
     in property <length> sel-x;
     in property <length> sel-y;
     in property <length> sel-w;
@@ -232,6 +311,7 @@ export component OverlayWindow inherits Window {
     callback pointer-input(int, int, length, length, bool, bool);
     // Key text and modifiers (shift, control/command); returns true when handled.
     callback key(string, bool, bool) -> bool;
+    callback key-up(string);
     callback action(string);
     callback select-tool(int);
     callback cycle-color();
@@ -349,11 +429,12 @@ export component OverlayWindow inherits Window {
     }
 
     // Selection outline + lasso outline.
+    // Outline just outside the selection, or along the display border when it reaches it.
     if has-selection && lasso-outline == "": Rectangle {
-        x: sel-x - 1px;
-        y: sel-y - 1px;
-        width: sel-w + 2px;
-        height: sel-h + 2px;
+        x: max(0px, sel-x - 1px);
+        y: max(0px, sel-y - 1px);
+        width: min(root.width, sel-x + sel-w + 1px) - self.x;
+        height: min(root.height, sel-y + sel-h + 1px) - self.y;
         border-width: 1px;
         border-color: #ffffffd9;
     }
@@ -367,45 +448,57 @@ export component OverlayWindow inherits Window {
         stroke-width: 1.5px;
     }
 
-    // Resize handles.
-    if has-selection && hud-visible && adjustable && lasso-outline == "": Rectangle {
+    // Corner handles: shown whenever there is an adjustable rectangle selection. Edges
+    // resize along their whole length (the cursor shows it).
+    if has-selection && adjustable && !selecting && lasso-outline == "": Rectangle {
         Handle {
             cx: sel-x;
-            cy: sel-y;
-        }
-        Handle {
-            cx: sel-x + sel-w / 2;
-            cy: sel-y;
+            cy: sel-y;            area-w: root.width;
+            area-h: root.height;
         }
         Handle {
             cx: sel-x + sel-w;
-            cy: sel-y;
+            cy: sel-y;            area-w: root.width;
+            area-h: root.height;
         }
         Handle {
             cx: sel-x + sel-w;
-            cy: sel-y + sel-h / 2;
-        }
-        Handle {
-            cx: sel-x + sel-w;
-            cy: sel-y + sel-h;
-        }
-        Handle {
-            cx: sel-x + sel-w / 2;
-            cy: sel-y + sel-h;
+            cy: sel-y + sel-h;            area-w: root.width;
+            area-h: root.height;
         }
         Handle {
             cx: sel-x;
-            cy: sel-y + sel-h;
+            cy: sel-y + sel-h;            area-w: root.width;
+            area-h: root.height;
         }
-        Handle {
-            cx: sel-x;
-            cy: sel-y + sel-h / 2;
+    }
+
+    // Move grip in the middle of the selection (hidden when it would crowd the corners).
+    if grip-visible && !dragging: Rectangle {
+        x: sel-x + sel-w / 2 - 14px;
+        y: sel-y + sel-h / 2 - 14px;
+        width: 28px;
+        height: 28px;
+        border-radius: 14px;
+        background: #1c1c1ecc;
+        border-width: 1px;
+        border-color: #ffffffb3;
+        drop-shadow-blur: 4px;
+        drop-shadow-color: #00000066;
+        accessible-role: button;
+        accessible-label: "Drag to move";
+        Image {
+            source: @image-url("icons/move.svg");
+            width: 16px;
+            height: 16px;
+            colorize: #ffffff;
         }
     }
 
     // Size label above the selection (inside when there is no room).
     if has-selection && size-label != "": InfoPill {
-        x: min(max(4px, sel-x), root.width - self.width - 4px);
+        // Inside the selection when there's no room above, clear of the corner handle.
+        x: min(max(4px, sel-x + (sel-y >= 30px ? 0px : 20px)), root.width - self.width - 4px);
         y: sel-y >= 30px ? sel-y - self.height - 8px : sel-y + 8px;
         text: size-label;
     }
@@ -437,6 +530,10 @@ export component OverlayWindow inherits Window {
             if root.key(ev.text, ev.modifiers.shift, ev.modifiers.control || ev.modifiers.meta) {
                 return accept;
             }
+            return reject;
+        }
+        key-released(ev) => {
+            root.key-up(ev.text);
             return reject;
         }
 
@@ -488,82 +585,145 @@ export component OverlayWindow inherits Window {
         coords: coords;
     }
 
-    // Mode bar at the top while nothing is selected, below the menu bar and notch.
-    // Stays put under the cursor so its buttons can be clicked; hidden while dragging.
-    if !has-selection && !selecting && mode != 2: mode-bar := HudPanel {
+    // Bottom bar, as in GNOME's screenshot tool: what to capture (area, screen, window,
+    // freeform), photo or video, and a hint. Stays while something is selected so the
+    // capture kind can be changed at any time; hidden while dragging.
+    property <length> bar-height: 64px;
+    property <length> bar-margin: 20px;
+    // Hidden while dragging, and once quick markup is drawn (the selection is locked then).
+    property <bool> bar-shown: bar-visible && !dragging && !markup-visible && mode != 2;
+    property <length> bar-top: bar-shown ? root.height - bar-margin - bar-height : root.height;
+    property <bool> bar-has-modes: mode == 0 || mode == 1 || mode == 3 || mode == 4;
+    if bar-shown: bar := HudPanel {
         x: (root.width - self.width) / 2;
-        y: root.top-inset + 12px;
-        width: mode-row.preferred-width;
-        height: 44px;
-        mode-row := HorizontalLayout {
-            padding-left: 7px;
-            padding-right: 14px;
+        y: bar-top;
+        width: min(bar-row.preferred-width, root.width - 16px);
+        height: bar-height;
+
+        // Swallow clicks so they don't start a selection below.
+        TouchArea {
+            mouse-cursor: default;
+        }
+
+        bar-row := HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
             spacing: 4px;
             alignment: center;
-            ToolButton {
+            if bar-has-modes: BarButton {
                 y: (parent.height - self.height) / 2;
                 icon: @image-url("icons/square-dashed.svg");
-                tooltip: "Area";
-                checked: !window-mode && !lasso-mode;
+                text: "Area";
+                description: "Drag to select an area";
+                checked: !window-mode && !screen-mode && !lasso-mode;
                 clicked => {
                     root.action("mode-area");
                 }
             }
-            if windows-available: ToolButton {
+            if bar-has-modes && mode != 3: BarButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("icons/monitor.svg");
+                text: "Screen";
+                description: "Click a display to capture all of it";
+                checked: screen-mode;
+                clicked => {
+                    root.action("mode-screen");
+                }
+            }
+            if bar-has-modes && windows-available: BarButton {
                 y: (parent.height - self.height) / 2;
                 icon: @image-url("icons/app-window-mac.svg");
-                tooltip: "Window (Space)";
+                text: "Window";
+                description: "Click a window (Space)";
                 checked: window-mode;
                 clicked => {
                     root.action("mode-window");
                 }
             }
-            if mode == 0 || mode == 3: ToolButton {
+            if mode == 0 || mode == 1 || mode == 3: BarButton {
                 y: (parent.height - self.height) / 2;
                 icon: @image-url("icons/lasso.svg");
-                tooltip: "Freeform (L)";
+                text: "Freeform";
+                description: "Draw any shape (L)";
                 checked: lasso-mode;
                 clicked => {
                     root.action("mode-lasso");
                 }
             }
-            if mode == 4: ToolButton {
+            if can-switch-kind: VSeparator {
                 y: (parent.height - self.height) / 2;
-                icon: @image-url("icons/monitor.svg");
-                tooltip: "Full Screen (Enter)";
-                clicked => {
-                    root.action("record-screen");
+                height: 32px;
+            }
+            // Screenshot / Record, a two-way switch.
+            if can-switch-kind: Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: kind-row.preferred-width;
+                height: 40px;
+                border-radius: 10px;
+                background: Theme.dark ? #ffffff14 : #0000000f;
+                kind-row := HorizontalLayout {
+                    padding: 3px;
+                    spacing: 2px;
+                    KindButton {
+                        icon: @image-url("icons/camera.svg");
+                        label: "Screenshot";
+                        checked: mode != 4;
+                        clicked => {
+                            root.action("kind-screenshot");
+                        }
+                    }
+                    KindButton {
+                        icon: @image-url("icons/video.svg");
+                        label: "Record";
+                        checked: mode == 4;
+                        clicked => {
+                            root.action("kind-record");
+                        }
+                    }
                 }
             }
-            if mode == 4: VSeparator {
+            if mode == 4 && !has-selection: VSeparator {
                 y: (parent.height - self.height) / 2;
+                height: 32px;
             }
-            if mode == 4: ToolButton {
+            if mode == 4 && !has-selection: BarButton {
                 y: (parent.height - self.height) / 2;
                 icon: @image-url("icons/mic.svg");
-                tooltip: root.record-mic ? "Microphone: on" : "Microphone: off";
+                text: root.record-mic ? "Mic On" : "Mic Off";
                 checked: root.record-mic;
                 clicked => {
                     root.action("toggle-mic");
                 }
             }
-            if mode == 4 && system-audio-supported: ToolButton {
+            if mode == 4 && !has-selection && system-audio-supported: BarButton {
                 y: (parent.height - self.height) / 2;
                 icon: @image-url("icons/volume-2.svg");
-                tooltip: root.record-system-audio ? "System audio: on" : "System audio: off";
+                text: root.record-system-audio ? "Sound On" : "Sound Off";
                 checked: root.record-system-audio;
                 clicked => {
                     root.action("toggle-system-audio");
                 }
             }
-            VSeparator {
+            if hint != "": VSeparator {
                 y: (parent.height - self.height) / 2;
+                height: 32px;
             }
-            Text {
+            if hint != "": Text {
                 text: hint;
                 color: Theme.text-secondary;
                 font-size: Theme.font-small + 1px;
                 vertical-alignment: center;
+                max-width: 280px;
+                overflow: elide;
+            }
+            ToolButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("icons/x.svg");
+                tooltip: "";
+                accessible-label: "Cancel (Esc)";
+                clicked => {
+                    root.action("cancel");
+                }
             }
         }
     }
@@ -572,9 +732,10 @@ export component OverlayWindow inherits Window {
     if has-selection && hud-visible: hud := HudPanel {
         property <length> gap: 10px;
         x: min(max(8px, sel-x + (sel-w - self.width) / 2), root.width - self.width - 8px);
-        y: sel-y + sel-h + gap + self.height <= root.height - 8px ? sel-y + sel-h + gap
+        property <length> floor: min(root.height - 8px, bar-top - gap);
+        y: sel-y + sel-h + gap + self.height <= floor ? sel-y + sel-h + gap
             : sel-y - gap - self.height >= 8px ? sel-y - gap - self.height
-            : sel-y + sel-h - gap - self.height;
+            : min(sel-y + sel-h, floor) - gap - self.height;
         width: hud-row.preferred-width;
         height: 46px;
 

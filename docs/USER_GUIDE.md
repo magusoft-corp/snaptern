@@ -24,6 +24,9 @@ If shortcuts don't work there, use **Set Up Shortcuts** or **Open System Setting
 The Home window shows an image you copied elsewhere: click **Edit** or press **Ctrl+V** (⌘V) to mark it up, or run `snaptern paste`.
 Quit from the tray or with **Ctrl+Q** (⌘Q).
 
+A bar at the bottom of the screen picks what to capture — **Area**, **Screen** (click a display), **Window** or **Freeform** — and switches between a screenshot and a recording.
+A selected area has round handles on its corners: drag a corner or an edge to resize it, drag the round handle in the middle (or hold **Space** while dragging) to move it, and drag anywhere else — even inside it — to draw a new one.
+A click keeps the selection; right-click clears it.
 While selecting, a magnifier shows the pixels under the cursor and the selection size. With **Quick markup** chosen in Settings, a toolbar then lets you draw quick marks (Cmd+Z undoes) and **Copy** (Enter), **Save**, **Edit**, **Pin**, **Copy text** or **Record** that area.
 **Scrolling capture** (Home or tray, not on Wayland) captures a long page while you scroll it.
 
