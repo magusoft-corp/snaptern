@@ -395,6 +395,7 @@ fn populate(app: &Rc<App>, ui: &SettingsUi, live: bool) {
     w.set_macos(cfg!(target_os = "macos"));
     w.set_window_shadow(s.window_shadow);
     w.set_remember_area(s.remember_last_area);
+    w.set_confirm_area(s.confirm_area);
     w.set_pixel_mode(i32::from(s.use_physical_pixels));
 
     ui.shortcuts.set_vec(shortcut_rows(&s.hotkeys));
@@ -476,6 +477,7 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
                     "show-cursor" => s.show_cursor = value,
                     "window-shadow" => s.window_shadow = value,
                     "remember-area" => s.remember_last_area = value,
+                    "confirm-area" => s.confirm_area = value,
                     "record-microphone" => s.record_microphone = value,
                     "record-system-audio" => s.record_system_audio = value,
                     "record-show-clicks" => s.record_show_clicks = value,

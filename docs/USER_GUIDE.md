@@ -6,7 +6,7 @@ Snaptern takes screenshots and screen recordings, lets you mark them up, read te
 
 | Shortcut (⌥ Option on macOS) | What it does |
 |---|---|
-| **Alt+Shift+4** | Capture an area. Drag a box; Shift keeps it square; arrow keys move the cursor by one pixel. Press **Space** to switch to window mode. |
+| **Alt+Shift+4** | Capture an area. Drag a box (Shift keeps it square, arrow keys move the cursor by one pixel), adjust it, then press **Return**, double-click it or click **Capture**. Press **Space** to switch to window mode. |
 | **Alt+Shift+3** | Capture the full screen under the cursor. |
 | **Alt+Shift+6** | Capture a window (with a soft shadow, which you can turn off in Settings). |
 | **Alt+Shift+7** | Capture the last area again. |
@@ -27,6 +27,7 @@ Quit from the tray or with **Ctrl+Q** (⌘Q).
 A bar at the bottom of the screen picks what to capture — **Area**, **Screen** (click a display), **Window** or **Freeform** — and switches between a screenshot and a recording.
 A selected area has round handles on its corners: drag a corner or an edge to resize it, drag the round handle in the middle (or hold **Space** while dragging) to move it, and drag anywhere else — even inside it — to draw a new one.
 A click keeps the selection; right-click clears it.
+Nothing is captured until you press **Return**, double-click the selection or click **Capture**; to capture as soon as you let go of the mouse, turn off **Adjust the area before capturing** in **Settings › Capture**.
 While selecting, a magnifier shows the pixels under the cursor and the selection size. With **Quick markup** chosen in Settings, a toolbar then lets you draw quick marks (Cmd+Z undoes) and **Copy** (Enter), **Save**, **Edit**, **Pin**, **Copy text** or **Record** that area.
 **Scrolling capture** (Home or tray, not on Wayland) captures a long page while you scroll it.
 

@@ -299,6 +299,9 @@ export component OverlayWindow inherits Window {
     in property <length> text-size: 20px;
 
     in property <string> hint;
+    // The primary button of area captures: "Capture" runs the After Capture setting,
+    // "Copy" (Quick Markup) copies.
+    in property <bool> primary-capture;
 
     // Record mode: what the recording will include (saved in Settings).
     in property <bool> record-mic;
@@ -931,8 +934,8 @@ export component OverlayWindow inherits Window {
             PillButton {
                 y: (parent.height - self.height) / 2;
                 primary: true;
-                icon: mode == 4 ? @image-url("icons/circle-dot.svg") : mode == 5 ? @image-url("icons/scroll-text.svg") : @image-url("icons/copy.svg");
-                text: mode == 4 ? "Record" : mode == 5 ? "Start Scrolling Capture" : "Copy";
+                icon: mode == 4 ? @image-url("icons/circle-dot.svg") : mode == 5 ? @image-url("icons/scroll-text.svg") : primary-capture ? @image-url("icons/camera.svg") : @image-url("icons/copy.svg");
+                text: mode == 4 ? "Record" : mode == 5 ? "Start Scrolling Capture" : primary-capture ? "Capture" : "Copy";
                 clicked => {
                     root.action("confirm");
                 }

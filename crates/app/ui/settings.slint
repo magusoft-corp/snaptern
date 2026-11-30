@@ -462,6 +462,7 @@ export component SettingsWindow inherits Window {
     in property <bool> cursor-supported: true;
     in-out property <bool> window-shadow;
     in-out property <bool> remember-area;
+    in-out property <bool> confirm-area;
     in-out property <int> pixel-mode;
 
     // Shortcuts
@@ -919,9 +920,24 @@ export component SettingsWindow inherits Window {
 
                         RowSeparator { }
 
+                        if root.after-capture != 2: SwitchRow {
+                            label: "Adjust the area before capturing";
+                            detail: "Return, a double-click or Capture takes the screenshot.";
+                            checked <=> root.confirm-area;
+                            toggled(on) => { root.set-bool("confirm-area", on); }
+                        }
+                        if root.after-capture == 2: SwitchRow {
+                            label: "Adjust the area before capturing";
+                            detail: "Quick Markup always waits for Copy or Return.";
+                            checked: true;
+                            enabled: false;
+                        }
+
+                        RowSeparator { }
+
                         SwitchRow {
                             label: "Remember the last area";
-                            detail: "Area captures start with the previous selection; press Return to copy it.";
+                            detail: "Area captures start with the previous selection; press Return to capture it.";
                             checked <=> root.remember-area;
                             toggled(on) => { root.set-bool("remember-area", on); }
                         }

@@ -20,6 +20,15 @@ impl App {
         })
     }
 
+    /// Default settings and no recent files: tests never read or write the user's own.
+    #[cfg(test)]
+    pub fn for_tests() -> Rc<Self> {
+        Rc::new(Self {
+            settings: RefCell::new(Settings::default()),
+            recent: RefCell::new(Vec::new()),
+        })
+    }
+
     pub fn save_settings(&self) {
         let settings = self.settings.borrow();
         if let Err(e) = settings.save() {

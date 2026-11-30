@@ -257,6 +257,9 @@ pub struct Settings {
     pub window_shadow: bool,
     pub delay_seconds: u32,
     pub remember_last_area: bool,
+    /// Area captures wait for Return, a double-click or Capture instead of taking the
+    /// screenshot when the mouse is released (as GNOME and Spectacle do).
+    pub confirm_area: bool,
     pub last_area: Option<[i32; 4]>,
     pub hotkeys: Hotkeys,
     pub record_fps: u32,
@@ -335,6 +338,7 @@ impl Default for Settings {
             window_shadow: true,
             delay_seconds: 0,
             remember_last_area: true,
+            confirm_area: true,
             last_area: None,
             hotkeys: Hotkeys::default(),
             record_fps: 30,

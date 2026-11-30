@@ -54,6 +54,8 @@ impl Tool {
 }
 
 const LOUPE_CELLS: i32 = 15;
+/// Two clicks closer together than this make a double-click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 /// Logical font size of quick-markup text.
 const TEXT_SIZE: f32 = 20.0;
 
@@ -236,6 +238,11 @@ struct Session {
     lasso_mode: Cell<bool>,
     /// Space is down: a press moves the selection instead of drawing a new one.
     space: Cell<bool>,
+    /// The window a click picked while waiting for confirmation (screen, window index):
+    /// Capture then takes the real window, covered parts and shadow included.
+    picked: Cell<Option<(usize, usize)>>,
+    /// The last click that kept the selection (time, place, screen), for double-click.
+    last_click: Cell<Option<(std::time::Instant, Point, usize)>>,
     active: Cell<Option<usize>>,
     tool: Cell<Option<Tool>>,
     color: Cell<Color>,
@@ -316,6 +323,8 @@ impl Session {
             screen_mode: Cell::new(false),
             lasso_mode: Cell::new(false),
             space: Cell::new(false),
+            picked: Cell::new(None),
+            last_click: Cell::new(None),
             active: Cell::new(None),
             tool: Cell::new(None),
             color: Cell::new(color),
@@ -421,6 +430,12 @@ impl Session {
         self.app.settings.borrow().after_capture == AfterCapture::QuickMarkup
     }
 
+    /// Area and window captures keep the selection until Return, a double-click or
+    /// Capture ("Adjust the area before capturing", or Quick Markup).
+    fn waits_for_confirm(&self) -> bool {
+        self.quick_markup() || self.app.settings.borrow().confirm_area
+    }
+
     // ---------------------------------------------------------------- input
 
     fn pointer(self: &Rc<Self>, idx: usize, kind: i32, button: i32, p: Point, shift: bool) {
@@ -475,6 +490,12 @@ impl Session {
                 if self.window_mode.get() || self.screen_mode.get() {
                     return; // handled on release
                 }
+                // Double-click inside a waiting selection takes it.
+                let double = is_double_click(self.last_click.take(), idx, p);
+                if double && inside_sel && s.hud.get() && self.tool.get().is_none() {
+                    self.action(idx, "confirm");
+                    return;
+                }
                 if self.active.get() != Some(idx) {
                     self.set_active(idx);
                 }
@@ -511,7 +532,9 @@ impl Session {
                 let release = s.sel.borrow_mut().release(p);
                 match release {
                     // A click keeps the selection there was.
-                    Release::Click(_) if s.sel.borrow().rect.is_some() => {
+                    Release::Click(pt) if s.sel.borrow().rect.is_some() => {
+                        self.last_click
+                            .set(Some((std::time::Instant::now(), pt, idx)));
                         s.hud.set(true);
                         self.sync(idx);
                     }
@@ -523,8 +546,12 @@ impl Session {
                         }
                         None => self.sync(idx),
                     },
-                    Release::Selected(_) => self.selection_done(idx),
+                    Release::Selected(_) => {
+                        self.picked.set(None);
+                        self.selection_done(idx);
+                    }
                     Release::Adjusted(_) => {
+                        self.picked.set(None);
                         s.hud.set(true);
                         self.sync(idx);
                     }
@@ -592,6 +619,7 @@ impl Session {
             let step = if shift { 10.0 } else { 1.0 };
             if has_sel && s.markup.borrow().is_none() {
                 s.sel.borrow_mut().nudge(dx * step, dy * step);
+                self.picked.set(None);
             } else {
                 self.nudge_cursor(idx, dx * step, dy * step);
             }
@@ -713,6 +741,9 @@ impl Session {
 
     fn reset_selection(&self, idx: usize) {
         let s = &self.screens[idx];
+        if self.picked.get().is_some_and(|(screen, _)| screen == idx) {
+            self.picked.set(None);
+        }
         s.sel.borrow_mut().clear();
         s.hud.set(false);
         s.markup.borrow_mut().take();
@@ -736,7 +767,7 @@ impl Session {
     fn selection_done(self: &Rc<Self>, idx: usize) {
         let s = &self.screens[idx];
         match self.mode.get() {
-            Mode::Area | Mode::Window if !self.quick_markup() => self.action(idx, "capture"),
+            Mode::Area | Mode::Window if !self.waits_for_confirm() => self.action(idx, "capture"),
             Mode::Ocr => self.action(idx, "ocr"),
             _ => {
                 s.hud.set(true);
@@ -751,7 +782,7 @@ impl Session {
         let (w, h) = s.logical_size();
         match self.mode.get() {
             Mode::Record => self.action(idx, "record-screen"),
-            Mode::Area | Mode::Window if !self.quick_markup() => {
+            Mode::Area | Mode::Window if !self.waits_for_confirm() => {
                 s.sel.borrow_mut().set_rect(Rect::new(0.0, 0.0, w, h));
                 self.action(idx, "capture");
             }
@@ -801,17 +832,9 @@ impl Session {
                 close();
                 crate::capture_flow::record(&self.app, RecordTarget::Window(info.id));
             }
-            Mode::Area | Mode::Window if !self.quick_markup() => {
-                // Real window capture (includes covered parts and the shadow); the
-                // frozen-screen crop is the fallback.
+            Mode::Area | Mode::Window if !self.waits_for_confirm() => {
                 s.sel.borrow_mut().set_rect(rect);
-                let fallback = s.final_image();
-                let scale = s.scale;
-                self.remember_area(idx);
-                close();
-                crate::capture_flow::capture_window_after_overlay(
-                    &self.app, info.id, fallback, scale,
-                );
+                self.capture_window(idx, w);
             }
             _ => {
                 self.window_mode.set(false);
@@ -824,9 +847,24 @@ impl Session {
                 }
                 self.set_active(idx);
                 s.sel.borrow_mut().set_rect(rect);
+                if matches!(self.mode.get(), Mode::Area | Mode::Window) && !self.quick_markup() {
+                    self.picked.set(Some((idx, w)));
+                }
                 self.selection_done(idx);
             }
         }
+    }
+
+    /// Real window capture (covered parts and the shadow included); the frozen-screen
+    /// crop of the selection is the fallback.
+    fn capture_window(&self, idx: usize, w: usize) {
+        let s = &self.screens[idx];
+        let id = s.windows[w].1.id;
+        let fallback = s.final_image();
+        let scale = s.scale;
+        self.remember_area(idx);
+        close();
+        crate::capture_flow::capture_window_after_overlay(&self.app, id, fallback, scale);
     }
 
     fn action(self: &Rc<Self>, idx: usize, name: &str) {
@@ -891,9 +929,20 @@ impl Session {
             "confirm" => match self.mode.get() {
                 Mode::Record => self.action(idx, "record"),
                 Mode::Scroll => self.action(idx, "scroll"),
-                _ => self.action(idx, "copy"),
+                Mode::Ocr => self.action(idx, "ocr"),
+                _ if self.quick_markup() => self.action(idx, "copy"),
+                _ => self.action(idx, "capture"),
             },
             "capture" => {
+                // A picked window that wasn't adjusted or marked up: take the real window.
+                if let Some((screen, w)) = self.picked.get()
+                    && screen == idx
+                    && s.markup.borrow().is_none()
+                    && s.sel.borrow().rect == s.windows.get(w).map(|(r, _)| *r)
+                {
+                    self.capture_window(idx, w);
+                    return;
+                }
                 let Some(img) = s.final_image() else { return };
                 let scale = s.scale;
                 self.remember_area(idx);
@@ -1290,6 +1339,7 @@ impl Session {
         ui.set_screen_mode(screen_mode);
         ui.set_lasso_mode(self.lasso_mode.get());
         ui.set_can_switch_kind(matches!(mode, Mode::Area | Mode::Window | Mode::Record));
+        ui.set_primary_capture(matches!(mode, Mode::Area | Mode::Window) && !self.quick_markup());
         // The bar follows the pointer; before it moves, it shows on the first display.
         let pointer_somewhere = self.screens.iter().any(|s| s.inside.get());
         ui.set_bar_visible(s.inside.get() || (!pointer_somewhere && idx == 0));
@@ -1474,13 +1524,21 @@ fn hint(
         _ if screen_mode && mode == Mode::Record => "Click the display to record",
         _ if screen_mode => "Click the display to capture",
         Mode::Scroll => "Select the area that scrolls",
-        _ if has_selection => "Drag anywhere for a new area",
+        Mode::Record if has_selection => "Return to record  ·  Drag for a new area",
+        _ if has_selection => "Return to capture  ·  Drag for a new area",
         Mode::Ocr => "Select the text to copy",
         Mode::Record if windows => "Drag to record an area  ·  Click a window",
         Mode::Record => "Drag to record an area  ·  Enter for full screen",
         Mode::Area | Mode::Window if windows => "Drag to select  ·  Click a window",
         Mode::Area | Mode::Window => "Drag to select  ·  Shift for square",
     }
+}
+
+/// Whether a press on screen `idx` at `p` completes a double-click with `last`.
+fn is_double_click(last: Option<(std::time::Instant, Point, usize)>, idx: usize, p: Point) -> bool {
+    last.is_some_and(|(at, q, screen)| {
+        screen == idx && at.elapsed() <= DOUBLE_CLICK && q.distance(p) <= selection::MIN_DRAG
+    })
 }
 
 /// Snaps the end point to 45° steps (Shift while drawing arrows).
@@ -1666,6 +1724,13 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
         shot("overlay-select", s.screens[0].ui.window(), 900, 600);
     }
 
+    // Released: the area waits for Return, a double-click or Capture.
+    if let Some(s) = demo_session(app, Mode::Area, Vec::new()) {
+        drag(&s, (190.0, 150.0), (560.0, 372.0), true);
+        s.pointer(0, 2, 0, Point::new(470.0, 250.0), false);
+        shot("overlay-confirm", s.screens[0].ui.window(), 900, 600);
+    }
+
     // Quick markup: finished selection, HUD toolbar and a few annotations.
     let previous = app.settings.borrow().after_capture;
     app.settings.borrow_mut().after_capture = AfterCapture::QuickMarkup;
@@ -1737,4 +1802,96 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     }
 
     crate::capture_flow::shots(app, shot);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(windows: Vec<WindowInfo>) -> (Rc<App>, Rc<Session>) {
+        let _ = crate::shots::install_platform();
+        let app = App::for_tests();
+        let s = demo_session(&app, Mode::Area, windows).expect("overlay");
+        (app, s)
+    }
+
+    #[test]
+    fn a_drawn_area_waits_for_confirmation() {
+        let (_app, s) = session(Vec::new());
+        assert!(s.waits_for_confirm(), "on by default");
+        drag(&s, (100.0, 100.0), (400.0, 300.0), true);
+        let sc = &s.screens[0];
+        assert_eq!(
+            sc.sel.borrow().rect,
+            Some(Rect::new(100.0, 100.0, 300.0, 200.0))
+        );
+        assert!(sc.hud.get(), "the selection stays with its toolbar");
+        assert!(sc.ui.get_primary_capture());
+        assert!(sc.ui.get_hint().contains("Return to capture"));
+
+        // A click inside keeps it and arms a double-click there.
+        s.pointer(0, 0, 0, Point::new(200.0, 200.0), false);
+        s.pointer(0, 1, 0, Point::new(200.0, 200.0), false);
+        assert_eq!(
+            sc.sel.borrow().rect,
+            Some(Rect::new(100.0, 100.0, 300.0, 200.0))
+        );
+        let last = s.last_click.get();
+        assert!(is_double_click(last, 0, Point::new(201.0, 202.0)));
+        assert!(
+            !is_double_click(last, 0, Point::new(260.0, 200.0)),
+            "too far"
+        );
+        assert!(
+            !is_double_click(last, 1, Point::new(200.0, 200.0)),
+            "other display"
+        );
+        let old = last.map(|(at, q, i)| (at - Duration::from_secs(1), q, i));
+        assert!(
+            !is_double_click(old, 0, Point::new(200.0, 200.0)),
+            "too slow"
+        );
+    }
+
+    #[test]
+    fn a_clicked_window_waits_and_is_taken_as_a_window() {
+        let window = WindowInfo {
+            id: 7,
+            title: "Notes".into(),
+            app_name: "Notes".into(),
+            x: 100,
+            y: 80,
+            width: 500,
+            height: 300,
+        };
+        let (_app, s) = session(vec![window]);
+        s.pointer(0, 2, 0, Point::new(300.0, 200.0), false);
+        s.pointer(0, 0, 0, Point::new(300.0, 200.0), false);
+        s.pointer(0, 1, 0, Point::new(300.0, 200.0), false);
+        let sc = &s.screens[0];
+        assert_eq!(
+            sc.sel.borrow().rect,
+            Some(Rect::new(100.0, 80.0, 500.0, 300.0))
+        );
+        assert!(sc.hud.get());
+        assert_eq!(s.picked.get(), Some((0, 0)));
+
+        // Adjusting it makes it a plain area again.
+        s.key(
+            0,
+            &char::from(slint::platform::Key::RightArrow).to_string(),
+            false,
+            false,
+        );
+        assert_eq!(s.picked.get(), None);
+    }
+
+    #[test]
+    fn capture_right_away_when_waiting_is_off() {
+        let (app, s) = session(Vec::new());
+        app.settings.borrow_mut().confirm_area = false;
+        assert!(!s.waits_for_confirm());
+        app.settings.borrow_mut().after_capture = AfterCapture::QuickMarkup;
+        assert!(s.waits_for_confirm(), "Quick Markup always waits");
+    }
 }
