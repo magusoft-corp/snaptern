@@ -4,6 +4,8 @@
 use super::{CaptureError, finalize};
 use snaptern_media::process::FfmpegProcess;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// The webcam as ffmpeg input arguments, or `None` when this system has none.
 pub fn camera_input() -> Option<Vec<String>> {
@@ -133,55 +135,156 @@ fn camera_args(input: &[String], segment: &Path) -> Vec<String> {
     args
 }
 
+/// How long a webcam may take to deliver its first frame.
+pub const CAMERA_START_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Records the webcam into `<stem>.camera.mp4` next to a screen recording.
+///
+/// Webcams take a moment to open, so the app opens the camera as soon as a recording with
+/// it is requested ([`Self::open`]), starts the screen once [`Self::is_ready`], and then ties
+/// the two together with [`Self::attach`]. The camera video then covers the whole recording.
 pub struct CameraRecorder {
     input: Vec<String>,
-    screen_output: PathBuf,
-    /// Screen-recording seconds that had passed when the camera started.
+    /// The screen recording this camera belongs to (`None` while warming up).
+    screen_output: Option<PathBuf>,
+    /// Seconds of the screen recording that had passed when the camera video began
+    /// (negative when the camera began first).
     offset: f64,
-    output: PathBuf,
+    /// Where the first segment goes while there is no screen recording yet.
+    staging: PathBuf,
     segments: Vec<PathBuf>,
     process: Option<FfmpegProcess>,
+    /// When the current segment's first frame arrived.
+    began: Option<Instant>,
+    /// When the first segment's first frame arrived (the camera video's time 0).
+    first_began: Option<Instant>,
 }
 
 impl CameraRecorder {
-    /// Starts the webcam for the screen recording `screen_output`, `screen_elapsed` seconds
-    /// after the screen started (saved so the editor lines the two up).
-    pub fn start(
-        screen_output: &Path,
-        screen_elapsed: f64,
-    ) -> Result<CameraRecorder, CaptureError> {
-        let input = camera_input().ok_or_else(|| CaptureError::Other("no camera found".into()))?;
-        let mut rec = Self::start_with_input(input, screen_output)?;
-        rec.offset = screen_elapsed.max(0.0);
-        Ok(rec)
+    /// Opens the webcam now, before the screen recording exists; call [`Self::attach`] once
+    /// the screen starts. Dropped without attaching, it leaves no files behind.
+    pub fn open() -> Result<CameraRecorder, CaptureError> {
+        let input = cached_input().ok_or_else(|| CaptureError::Other("no camera found".into()))?;
+        Self::open_with_input(input.clone())
     }
 
-    /// Like [`Self::start`] with explicit ffmpeg input arguments (tests use a test pattern).
-    pub(crate) fn start_with_input(
-        input: Vec<String>,
-        screen_output: &Path,
-    ) -> Result<CameraRecorder, CaptureError> {
+    /// Like [`Self::open`] with explicit ffmpeg input arguments (tests use a test pattern).
+    pub fn open_with_input(input: Vec<String>) -> Result<CameraRecorder, CaptureError> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let staging = std::env::temp_dir().join(format!(
+            "snaptern-camera-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         let mut recorder = CameraRecorder {
             input,
-            screen_output: screen_output.to_path_buf(),
+            screen_output: None,
             offset: 0.0,
-            output: snaptern_core::video::camera_path(screen_output),
+            staging,
             segments: Vec::new(),
             process: None,
+            began: None,
+            first_began: None,
         };
         recorder.start_segment()?;
         Ok(recorder)
     }
 
+    /// Opens the webcam and waits for its first frame; then the screen may start.
+    pub fn open_and_wait(timeout: Duration) -> Result<CameraRecorder, CaptureError> {
+        let mut rec = Self::open()?;
+        rec.wait_ready(timeout)?;
+        Ok(rec)
+    }
+
+    /// Whether the camera delivers frames (checks without blocking). Errors when the camera
+    /// stopped (unplugged, used by another app…).
+    pub fn is_ready(&mut self) -> Result<bool, CaptureError> {
+        if self.began.is_some() {
+            return Ok(true);
+        }
+        let Some(p) = self.process.as_mut() else {
+            return Ok(false);
+        };
+        if !p.is_running() {
+            let tail = p.stderr_tail();
+            self.process = None;
+            return Err(CaptureError::Other(format!(
+                "the camera stopped right away:\n{}",
+                super::last_lines(&tail, 6)
+            )));
+        }
+        // ffmpeg writes the output header once the encoder got the first frame.
+        if p.stderr_tail().contains("Output #0") {
+            let now = Instant::now();
+            self.began = Some(now);
+            self.first_began.get_or_insert(now);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Blocks until the camera delivers frames, at most `timeout`.
+    pub fn wait_ready(&mut self, timeout: Duration) -> Result<(), CaptureError> {
+        let deadline = Instant::now() + timeout;
+        while !self.is_ready()? {
+            if Instant::now() > deadline {
+                return Err(CaptureError::Other(
+                    "the camera didn't start in time".into(),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        Ok(())
+    }
+
+    /// Ties the camera to the screen recording `screen_output`, whose time 0 was
+    /// `screen_started` (saved so the editor lines the two up).
+    pub fn attach(&mut self, screen_output: &Path, screen_started: Instant) {
+        let _ = self.is_ready();
+        let camera_started = self.first_began.unwrap_or_else(Instant::now);
+        self.offset = signed_secs(screen_started, camera_started);
+        self.screen_output = Some(screen_output.to_path_buf());
+    }
+
+    /// Starts the webcam for the screen recording `screen_output`, `screen_elapsed` seconds
+    /// after the screen started. Prefer [`Self::open`] before the screen starts, so the camera
+    /// is live from the first frame.
+    pub fn start(
+        screen_output: &Path,
+        screen_elapsed: f64,
+    ) -> Result<CameraRecorder, CaptureError> {
+        let screen_started = Instant::now()
+            .checked_sub(Duration::from_secs_f64(screen_elapsed.max(0.0)))
+            .unwrap_or_else(Instant::now);
+        let mut rec = Self::open()?;
+        if let Err(e) = rec.wait_ready(CAMERA_START_TIMEOUT) {
+            log::warn!("{e}");
+        }
+        rec.attach(screen_output, screen_started);
+        Ok(rec)
+    }
+
+    /// The camera video's offset in the screen recording (see [`Self::attach`]).
+    pub fn offset(&self) -> f64 {
+        self.offset
+    }
+
+    fn segment_path(&self) -> PathBuf {
+        let base = match &self.screen_output {
+            Some(screen) => snaptern_core::video::camera_path(screen),
+            None => self.staging.clone(),
+        };
+        base.with_extension(format!("part{}.mp4", self.segments.len()))
+    }
+
     fn start_segment(&mut self) -> Result<(), CaptureError> {
-        let segment = self
-            .output
-            .with_extension(format!("part{}.mp4", self.segments.len()));
+        let segment = self.segment_path();
         let process = FfmpegProcess::spawn(&camera_args(&self.input, &segment), true)
             .map_err(|e| CaptureError::Other(format!("camera: {e}")))?;
         self.segments.push(segment);
         self.process = Some(process);
+        self.began = None;
         Ok(())
     }
 
@@ -197,6 +300,7 @@ impl CameraRecorder {
         self.end_segment();
     }
 
+    /// Starts a new segment (returns right away; see [`Self::is_ready`]).
     pub fn resume(&mut self) {
         if self.process.is_none()
             && let Err(e) = self.start_segment()
@@ -208,6 +312,11 @@ impl CameraRecorder {
     /// Stops and joins the camera video; returns its path.
     pub fn stop(mut self) -> Result<PathBuf, CaptureError> {
         self.end_segment();
+        let Some(screen_output) = self.screen_output.clone() else {
+            return Err(CaptureError::Other(
+                "the camera wasn't attached to a recording".into(),
+            ));
+        };
         let segments: Vec<PathBuf> = std::mem::take(&mut self.segments)
             .into_iter()
             .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0))
@@ -215,25 +324,43 @@ impl CameraRecorder {
         if segments.is_empty() {
             return Err(CaptureError::Other("the camera recorded nothing".into()));
         }
-        finalize(&segments, &self.output)?;
-        if let Err(e) = snaptern_core::video::save_camera_offset(&self.screen_output, self.offset) {
+        let output = snaptern_core::video::camera_path(&screen_output);
+        finalize(&segments, &output)?;
+        if let Err(e) = snaptern_core::video::save_camera_offset(&screen_output, self.offset) {
             log::warn!("camera timing: {e}");
         }
-        Ok(self.output.clone())
+        Ok(output)
     }
 }
 
 impl Drop for CameraRecorder {
     fn drop(&mut self) {
         self.end_segment();
+        // Not stopped: a warm-up that was cancelled, or a discarded recording.
+        for s in &self.segments {
+            let _ = std::fs::remove_file(s);
+        }
+    }
+}
+
+/// `later - earlier` in seconds, negative when `later` is before `earlier`.
+fn signed_secs(earlier: Instant, later: Instant) -> f64 {
+    match later.checked_duration_since(earlier) {
+        Some(d) => d.as_secs_f64(),
+        None => -earlier.duration_since(later).as_secs_f64(),
     }
 }
 
 /// Whether a webcam is available for recording (looked up once; on macOS and Windows the
 /// lookup runs ffmpeg).
 pub fn camera_supported() -> bool {
-    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FOUND.get_or_init(|| camera_input().is_some())
+    cached_input().is_some()
+}
+
+/// [`camera_input`], looked up once (on macOS and Windows that runs ffmpeg).
+fn cached_input() -> Option<&'static Vec<String>> {
+    static INPUT: std::sync::OnceLock<Option<Vec<String>>> = std::sync::OnceLock::new();
+    INPUT.get_or_init(camera_input).as_ref()
 }
 
 #[cfg(test)]
@@ -276,7 +403,8 @@ mod tests {
             .map(String::from)
             .to_vec();
         let started = std::time::Instant::now();
-        let mut cam = CameraRecorder::start_with_input(input, &screen).unwrap();
+        let mut cam = CameraRecorder::open_with_input(input).unwrap();
+        cam.attach(&screen, started);
         std::thread::sleep(std::time::Duration::from_millis(1200));
         cam.pause();
         let paused = std::time::Duration::from_millis(2000);
@@ -301,6 +429,94 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains("part"))
             .collect();
         assert!(left.is_empty(), "segments are removed");
+    }
+
+    fn test_pattern() -> Vec<String> {
+        ["-re", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=30"]
+            .map(String::from)
+            .to_vec()
+    }
+
+    /// The camera is opened and live before the screen starts: its video covers the screen
+    /// recording from its first frame, and the saved offset is negative.
+    #[test]
+    fn warm_camera_covers_the_start_of_the_screen() {
+        if snaptern_media::ffmpeg_path().is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let screen = dir.path().join("rec.mp4");
+        let mut cam = CameraRecorder::open_with_input(test_pattern()).unwrap();
+        cam.wait_ready(CAMERA_START_TIMEOUT).unwrap();
+        // The user still picks an area / the countdown runs.
+        std::thread::sleep(Duration::from_millis(600));
+        cam.attach(&screen, Instant::now());
+        assert!(cam.offset() < -0.5, "offset {}", cam.offset());
+        std::thread::sleep(Duration::from_millis(1000));
+        let out = cam.stop().unwrap();
+        let offset = snaptern_core::video::camera_offset(&screen);
+        assert!(offset < -0.5 && offset > -1.5, "offset {offset}");
+        let info = snaptern_media::probe(&out).unwrap();
+        assert!(
+            info.duration + offset > 0.9,
+            "the camera covers the screen recording: {} {offset}",
+            info.duration
+        );
+    }
+
+    /// A warm-up that ends without a recording (overlay cancelled) leaves no files.
+    #[test]
+    fn cancelled_warm_up_leaves_nothing() {
+        if snaptern_media::ffmpeg_path().is_none() {
+            return;
+        }
+        let mut cam = CameraRecorder::open_with_input(test_pattern()).unwrap();
+        cam.wait_ready(CAMERA_START_TIMEOUT).unwrap();
+        let staged = cam.segments.clone();
+        drop(cam);
+        assert!(staged.iter().all(|p| !p.exists()), "{staged:?}");
+    }
+
+    /// A camera that can't open is an error, not a hang.
+    #[test]
+    fn broken_camera_is_reported() {
+        if snaptern_media::ffmpeg_path().is_none() {
+            return;
+        }
+        let input = ["-f", "v4l2", "-i", "/dev/snaptern-no-such-camera"]
+            .map(String::from)
+            .to_vec();
+        let mut cam = CameraRecorder::open_with_input(input).unwrap();
+        assert!(cam.wait_ready(CAMERA_START_TIMEOUT).is_err());
+    }
+
+    /// The real webcam: it is live before the screen would start, and covers its start.
+    /// `cargo test -p snaptern-capture -- --ignored real_webcam --nocapture`
+    #[test]
+    #[ignore = "uses the webcam"]
+    fn real_webcam_is_live_before_the_screen_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let screen = dir.path().join("rec.mp4");
+        let requested = Instant::now();
+        let mut cam = CameraRecorder::open().unwrap();
+        cam.wait_ready(CAMERA_START_TIMEOUT).unwrap();
+        let ready = requested.elapsed();
+        let screen_started = Instant::now();
+        cam.attach(&screen, screen_started);
+        std::thread::sleep(Duration::from_secs(2));
+        let out = cam.stop().unwrap();
+        let info = snaptern_media::probe(&out).unwrap();
+        println!(
+            "camera live after {:.3} s; screen started after it; offset {:.3} s; camera video {:.3} s",
+            ready.as_secs_f64(),
+            cam_offset(&screen),
+            info.duration
+        );
+        assert!(cam_offset(&screen) <= 0.0);
+    }
+
+    fn cam_offset(screen: &Path) -> f64 {
+        snaptern_core::video::camera_offset(screen)
     }
 
     #[test]

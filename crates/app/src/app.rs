@@ -89,6 +89,9 @@ impl App {
         crate::nearby::install(self);
         // Warm up lazily-initialized subsystems once the first window is up.
         std::thread::spawn(snaptern_capture::warm_up);
+        if self.settings.borrow().record_camera {
+            std::thread::spawn(snaptern_capture::camera_supported);
+        }
         std::thread::spawn(crate::notice::cleanup_cache);
         crate::update::start(self);
         crate::agents::start(self);

@@ -314,6 +314,8 @@ export component OverlayWindow inherits Window {
     in property <bool> system-audio-supported;
     in property <bool> record-clicks;
     in property <bool> clicks-supported;
+    in property <bool> record-camera;
+    in property <bool> camera-supported;
 
     // Pointer: kind 0 down, 1 up, 2 move, 3 cancel; button 0 left, 1 right, 2 other.
     callback pointer-input(int, int, length, length, bool, bool);
@@ -713,6 +715,15 @@ export component OverlayWindow inherits Window {
                     root.action("toggle-system-audio");
                 }
             }
+            if mode == 4 && !has-selection && camera-supported: BarButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("icons/webcam.svg");
+                text: root.record-camera ? "Camera On" : "Camera Off";
+                checked: root.record-camera;
+                clicked => {
+                    root.action("toggle-camera");
+                }
+            }
             if hint != "": VSeparator {
                 y: (parent.height - self.height) / 2;
                 height: 32px;
@@ -905,6 +916,16 @@ export component OverlayWindow inherits Window {
                     checked: root.record-system-audio;
                     clicked => {
                         root.action("toggle-system-audio");
+                    }
+                }
+                if root.camera-supported: ToolButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: @image-url("icons/webcam.svg");
+                    tooltip: "Camera";
+                    description: root.record-camera ? "On: your webcam is recorded too." : "Off: screen only.";
+                    checked: root.record-camera;
+                    clicked => {
+                        root.action("toggle-camera");
                     }
                 }
                 if root.clicks-supported: ToolButton {

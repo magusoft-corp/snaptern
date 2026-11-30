@@ -8,7 +8,7 @@ use slint::ComponentHandle;
 use snaptern_capture::{DisplayInfo, RecordConfig, RecordTarget, Recorder};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Approximate HUD window size (logical px) used for placement before it is shown.
 const HUD_SIZE: (f32, f32) = (262.0, 72.0);
@@ -25,17 +25,148 @@ struct Active {
 
 thread_local! {
     static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
+    /// The webcam, opened as soon as a recording with it is requested (record mode in the
+    /// overlay) so it is live when the screen starts.
+    static WARM_CAMERA: RefCell<Option<snaptern_capture::CameraRecorder>> =
+        const { RefCell::new(None) };
+    /// A recording waiting for its camera's first frame before the screen starts.
+    static PENDING: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
 }
 
+/// Whether a recording runs or waits for its camera.
 pub fn is_active() -> bool {
-    ACTIVE.with(|a| a.borrow().is_some())
+    ACTIVE.with(|a| a.borrow().is_some()) || PENDING.with(|p| p.borrow().is_some())
 }
 
-/// Starts recording `target` with the recording settings and shows the HUD.
+/// Opens the webcam ahead of a recording when "Record camera" is on (it takes a moment to
+/// start). [`release_camera`] closes it again.
+pub fn warm_camera(app: &Rc<App>) {
+    if !app.settings.borrow().record_camera
+        || ACTIVE.with(|a| a.borrow().is_some())
+        || WARM_CAMERA.with(|c| c.borrow().is_some())
+        || !snaptern_capture::camera_supported()
+    {
+        return;
+    }
+    match snaptern_capture::CameraRecorder::open() {
+        Ok(c) => WARM_CAMERA.with(|w| *w.borrow_mut() = Some(c)),
+        Err(e) => log::warn!("camera: {e}"),
+    }
+}
+
+/// Closes the webcam opened by [`warm_camera`].
+pub fn release_camera() {
+    drop(WARM_CAMERA.with(|c| c.borrow_mut().take()));
+}
+
+/// Closes the warm webcam unless a recording is still on its way (overlay, countdown);
+/// deferred, so a flow that closes the overlay and then starts the countdown keeps it.
+pub fn release_unused_camera() {
+    slint::Timer::single_shot(Duration::ZERO, || {
+        if !crate::overlay::is_open() && !crate::countdown::is_running() && !is_active() {
+            release_camera();
+        }
+    });
+}
+
+/// Starts recording `target` with the recording settings and shows the HUD. With "Record
+/// camera" on, the screen starts once the webcam delivers frames, so the camera covers the
+/// whole recording.
 pub fn start(app: &Rc<App>, target: RecordTarget) {
     if is_active() {
         return;
     }
+    let warm = WARM_CAMERA.with(|c| c.borrow_mut().take());
+    if !app.settings.borrow().record_camera {
+        drop(warm);
+        begin(app, target, None);
+        return;
+    }
+    let camera = match warm {
+        Some(c) => Ok(c),
+        None => snaptern_capture::CameraRecorder::open(),
+    };
+    let mut camera = match camera {
+        Ok(c) => c,
+        Err(e) => {
+            crate::toast::show_error(&format!("The camera isn't recorded: {e}"));
+            begin(app, target, None);
+            return;
+        }
+    };
+    match camera.is_ready() {
+        Ok(true) => begin(app, target, Some(camera)),
+        Ok(false) => wait_for_camera(app, target, camera),
+        Err(e) => {
+            crate::toast::show_error(&format!("The camera isn't recorded: {e}"));
+            begin(app, target, None);
+        }
+    }
+}
+
+/// Polls `camera` until it delivers frames, then starts the screen (without the camera when
+/// it fails or takes too long).
+fn wait_for_camera(app: &Rc<App>, target: RecordTarget, camera: snaptern_capture::CameraRecorder) {
+    crate::toast::show_info("Starting the camera…");
+    let deadline = Instant::now() + snaptern_capture::CAMERA_START_TIMEOUT;
+    let waiting = RefCell::new(Some((app.clone(), target, camera)));
+    let timer = slint::Timer::default();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(20),
+        move || {
+            let ready = {
+                let mut w = waiting.borrow_mut();
+                let Some((_, _, camera)) = w.as_mut() else {
+                    return;
+                };
+                match camera.is_ready() {
+                    Ok(true) => Some(Ok(())),
+                    Ok(false) if Instant::now() > deadline => {
+                        Some(Err("the camera didn't start in time".to_string()))
+                    }
+                    Ok(false) => None,
+                    Err(e) => Some(Err(e.to_string())),
+                }
+            };
+            let Some(ready) = ready else { return };
+            let Some((app, target, camera)) = waiting.borrow_mut().take() else {
+                return;
+            };
+            // Dropping the timer from inside its own callback is not allowed.
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                if PENDING.with(|p| p.borrow_mut().take()).is_none() {
+                    return; // cancelled meanwhile
+                }
+                let camera = match ready {
+                    Ok(()) => Some(camera),
+                    Err(e) => {
+                        crate::toast::show_error(&format!("The camera isn't recorded: {e}"));
+                        None
+                    }
+                };
+                begin(&app, target, camera);
+            });
+        },
+    );
+    PENDING.with(|p| *p.borrow_mut() = Some(timer));
+}
+
+/// Cancels a recording that still waits for its camera; returns whether there was one.
+fn cancel_pending() -> bool {
+    let Some(timer) = PENDING.with(|p| p.borrow_mut().take()) else {
+        return false;
+    };
+    slint::Timer::single_shot(Duration::ZERO, move || drop(timer));
+    true
+}
+
+/// Starts the screen recording (and ties the live `camera` to it).
+fn begin(
+    app: &Rc<App>,
+    target: RecordTarget,
+    mut camera: Option<snaptern_capture::CameraRecorder>,
+) {
     let settings = app.settings.borrow().clone();
     let size = match &target {
         RecordTarget::Region { width, height, .. } => (*width, *height),
@@ -69,21 +200,12 @@ pub fn start(app: &Rc<App>, target: RecordTarget) {
             return;
         }
     };
-    let camera = settings
-        .record_camera
-        .then(|| {
-            match snaptern_capture::CameraRecorder::start(
-                &screen_output,
-                recorder.elapsed().as_secs_f64(),
-            ) {
-                Ok(c) => Some(c),
-                Err(e) => {
-                    crate::toast::show_error(&format!("The camera isn't recorded: {e}"));
-                    None
-                }
-            }
-        })
-        .flatten();
+    if let Some(c) = camera.as_mut() {
+        let screen_started = Instant::now()
+            .checked_sub(recorder.elapsed())
+            .unwrap_or_else(Instant::now);
+        c.attach(&screen_output, screen_started);
+    }
     let keys = if settings.record_keystrokes {
         snaptern_capture::KeyRecorder::start(&screen_output)
     } else {
@@ -292,10 +414,14 @@ fn toggle_pause() {
     ACTIVE.with(|a| {
         if let Some(a) = a.borrow_mut().as_mut() {
             if a.recorder.is_paused() {
-                a.recorder.resume();
+                // The camera first, so it is live again when the screen resumes.
                 if let Some(c) = a.camera.as_mut() {
                     c.resume();
+                    if let Err(e) = c.wait_ready(Duration::from_secs(3)) {
+                        log::warn!("camera: {e}");
+                    }
                 }
+                a.recorder.resume();
                 if let Some(k) = a.keys.as_ref() {
                     k.resume();
                 }
@@ -313,11 +439,16 @@ fn toggle_pause() {
     });
 }
 
-/// Ends the recording session; the camera (if any) is stopped and its file finished first,
-/// so the video editor finds it.
+/// Ends the recording session; the screen capture ends, then the camera (if any) is stopped
+/// and its file finished before the screen's, so the video editor finds it.
 fn take() -> Option<Recorder> {
-    let active = ACTIVE.with(|a| a.borrow_mut().take())?;
+    if cancel_pending() {
+        return None;
+    }
+    let mut active = ACTIVE.with(|a| a.borrow_mut().take())?;
     active.timer.stop();
+    // The screen ends first, so the camera covers it to the last frame.
+    active.recorder.pause();
     let _ = active.hud.hide();
     crate::tray::set_recording(false);
     if let Some(camera) = active.camera

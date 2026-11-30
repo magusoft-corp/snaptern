@@ -124,7 +124,11 @@ pub fn open(app: &Rc<App>, mode: Mode) {
             {
                 session.preselect(Rect::new(x as f32, y as f32, w as f32, h as f32));
             }
+            let record = session.mode.get() == Mode::Record;
             SESSION.with(|s| *s.borrow_mut() = Some(session));
+            if record {
+                crate::recording::warm_camera(app);
+            }
         }
         Err(e) => log::error!("overlay: {e}"),
     }
@@ -138,6 +142,7 @@ pub fn close() {
             let _ = s.ui.hide();
         }
         slint::Timer::single_shot(Duration::ZERO, move || drop(session));
+        crate::recording::release_unused_camera();
     }
 }
 
@@ -309,6 +314,8 @@ impl Session {
                 ui.set_record_mic(settings.record_microphone);
                 ui.set_system_audio_supported(system_audio);
                 ui.set_record_system_audio(settings.record_system_audio && system_audio);
+                ui.set_camera_supported(snaptern_capture::camera_supported());
+                ui.set_record_camera(settings.record_camera);
             }
             screens.push(Screen {
                 ui,
@@ -817,6 +824,9 @@ impl Session {
         self.tool.set(None);
         if mode == Mode::Record {
             self.lasso_mode.set(false);
+            crate::recording::warm_camera(&self.app);
+        } else {
+            crate::recording::release_camera();
         }
         for s in &self.screens {
             if s.markup.borrow_mut().take().is_some() {
@@ -928,6 +938,20 @@ impl Session {
                     *flag = !*flag;
                 }
                 app.save_settings();
+                self.sync_all();
+            }
+            "toggle-camera" => {
+                let on = {
+                    let mut settings = app.settings.borrow_mut();
+                    settings.record_camera = !settings.record_camera;
+                    settings.record_camera
+                };
+                app.save_settings();
+                if on {
+                    crate::recording::warm_camera(&app);
+                } else {
+                    crate::recording::release_camera();
+                }
                 self.sync_all();
             }
             "record-screen" => {
@@ -1364,6 +1388,8 @@ impl Session {
             ui.set_record_system_audio(settings.record_system_audio && system_audio);
             ui.set_clicks_supported(snaptern_capture::cursor_tracking_supported());
             ui.set_record_clicks(settings.record_show_clicks);
+            ui.set_camera_supported(snaptern_capture::camera_supported());
+            ui.set_record_camera(settings.record_camera);
         }
         let has_sel = sel.rect.is_some() && s.hud.get();
         let hint = if has_sel && tool.is_some() {
@@ -1840,9 +1866,20 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
         shot("overlay-screen", s.screens[0].ui.window(), 900, 600);
     }
 
-    // Record: area selected, record HUD.
+    // Record: the bar before a selection, then area selected, record HUD. The demo shows
+    // the camera toggle whether or not this machine has a webcam.
     if let Some(s) = demo_session(app, Mode::Record, Vec::new()) {
+        let camera = |s: &Session| {
+            for sc in &s.screens {
+                sc.ui.set_camera_supported(true);
+                sc.ui.set_record_camera(true);
+            }
+        };
+        s.pointer(0, 2, 0, Point::new(450.0, 300.0), false);
+        camera(&s);
+        shot("overlay-record-bar", s.screens[0].ui.window(), 900, 600);
         drag(&s, (220.0, 140.0), (680.0, 420.0), true);
+        camera(&s);
         shot("overlay-record", s.screens[0].ui.window(), 900, 600);
     }
 
