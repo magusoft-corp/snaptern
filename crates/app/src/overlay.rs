@@ -59,6 +59,10 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 /// Logical font size of quick-markup text.
 const TEXT_SIZE: f32 = 20.0;
 
+/// The overlay windows' title (`OverlayWindow` in overlay.slint).
+#[cfg(target_os = "windows")]
+const OVERLAY_TITLE: &str = "Snaptern Capture";
+
 thread_local! {
     static SESSION: RefCell<Option<Rc<Session>>> = const { RefCell::new(None) };
 }
@@ -72,6 +76,9 @@ pub fn open(app: &Rc<App>, mode: Mode) {
     if is_open() {
         return;
     }
+    // The frozen screen must appear and vanish in place, not zoom in and out.
+    #[cfg(target_os = "windows")]
+    crate::window_flags::disable_transitions_for(OVERLAY_TITLE);
     // The window list must be read before our own overlay windows exist.
     let windows = if matches!(mode, Mode::Color) {
         Vec::new()
@@ -286,6 +293,8 @@ impl Session {
                 })
                 .collect();
             ui.set_screen(crate::imaging::to_slint(&capture.image));
+            ui.set_screen_width(info.width as f32);
+            ui.set_screen_height(info.height as f32);
             ui.set_mode(mode as i32);
             ui.set_window_mode(mode == Mode::Window);
             ui.set_windows_available(windows_available);
@@ -1554,18 +1563,18 @@ pub fn slint_color(c: Color) -> slint::Color {
     slint::Color::from_argb_u8(c.a, c.r, c.g, c.b)
 }
 
-/// Makes the window cover exactly `info`'s display, above everything (incl. the menu bar).
+/// Makes the window cover `info`'s display, above everything (incl. the menu bar).
 ///
 /// Slint creates the winit window on the next event-loop turn after the first `show()`, so
 /// a fresh overlay usually has none yet and we wait for it. Never fall back to Slint's
 /// fullscreen on macOS: that is native fullscreen, which opens a new Space with an animation.
 fn cover_display(ui: &OverlayWindow, info: &snaptern_capture::DisplayInfo, physical: (u32, u32)) {
     use slint::winit_030::WinitWindowAccessor;
-    if ui
+    if let Some(inset) = ui
         .window()
         .with_winit_window(|w| cover_winit_window(w, info, physical))
-        .is_some()
     {
+        ui.set_bottom_inset(inset);
         return;
     }
     let weak = ui.as_weak();
@@ -1573,7 +1582,7 @@ fn cover_display(ui: &OverlayWindow, info: &snaptern_capture::DisplayInfo, physi
     let spawned = slint::spawn_local(async move {
         let Some(ui) = weak.upgrade() else { return };
         match ui.window().winit_window().await {
-            Ok(w) => cover_winit_window(&w, &info, physical),
+            Ok(w) => ui.set_bottom_inset(cover_winit_window(&w, &info, physical)),
             Err(e) => {
                 log::warn!("overlay has no winit window ({e})");
                 #[cfg(not(target_os = "macos"))]
@@ -1586,11 +1595,13 @@ fn cover_display(ui: &OverlayWindow, info: &snaptern_capture::DisplayInfo, physi
     }
 }
 
+/// Returns the logical height at the bottom of the display that the overlay's controls stay
+/// above (the taskbar on Windows).
 fn cover_winit_window(
     w: &slint::winit_030::winit::window::Window,
     info: &snaptern_capture::DisplayInfo,
     physical: (u32, u32),
-) {
+) -> f32 {
     let target = w.available_monitors().find(|m| {
         if m.name().is_some_and(|n| !n.is_empty() && n == info.name) {
             return true;
@@ -1610,11 +1621,45 @@ fn cover_winit_window(
         }
         raise_above_menu_bar(w);
     }
-    #[cfg(not(target_os = "macos"))]
+    // Not fullscreen either: the graphics driver turns an OpenGL window that covers a whole
+    // monitor into exclusive fullscreen, which blanks every display for a moment when the
+    // overlay opens and again when it closes. One pixel row short of the monitor it stays an
+    // ordinary composited window; the frozen screen is still drawn at full size, so that row
+    // (the bottom edge of the taskbar) is all that isn't covered.
+    // Being short of the monitor also means the shell no longer sees a fullscreen window and
+    // keeps the taskbar above the overlay, so it is told explicitly. The taskbar's height is
+    // returned as well, so the bottom bar stays visible should the taskbar stay on top anyway.
+    #[cfg(target_os = "windows")]
+    let bottom_inset = {
+        crate::window_flags::disable_transitions(w);
+        crate::window_flags::mark_fullscreen(w);
+        match target.or_else(|| w.current_monitor()) {
+            Some(m) => {
+                let size = m.size();
+                w.set_outer_position(m.position());
+                let _ = w.request_inner_size(slint::winit_030::winit::dpi::PhysicalSize::new(
+                    size.width,
+                    size.height.saturating_sub(1).max(1),
+                ));
+                crate::window_flags::bottom_inset(&m)
+            }
+            None => {
+                w.set_fullscreen(Some(
+                    slint::winit_030::winit::window::Fullscreen::Borderless(None),
+                ));
+                0.0
+            }
+        }
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     w.set_fullscreen(Some(
         slint::winit_030::winit::window::Fullscreen::Borderless(target),
     ));
     w.focus_window();
+    #[cfg(target_os = "windows")]
+    return bottom_inset;
+    #[cfg(not(target_os = "windows"))]
+    0.0
 }
 
 /// Puts the window above the menu bar and Dock, on whichever Space is active (including a
