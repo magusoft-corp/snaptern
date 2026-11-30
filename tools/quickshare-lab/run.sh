@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds and starts the Quick Share lab, then open http://127.0.0.1:7878
+# Builds and starts the Quick Share lab in this terminal (keyboard driven).
+# The same lab is also on http://127.0.0.1:7878 (press w); --web runs without the terminal interface.
 set -e
 cd "$(dirname "$0")"
 LAB=$(pwd)
@@ -18,5 +19,4 @@ echo "Building the rquickshare reference engine (first time takes a few minutes)
 echo "Building the lab..."
 CARGO_TARGET_DIR="$LAB/target" cargo build --release -q
 export QS_LAB_RQS="$LAB/rqs-driver/target/release/rqs-driver"
-( sleep 1; xdg-open http://127.0.0.1:7878 >/dev/null 2>&1 || true ) &
 exec "$LAB/target/release/quickshare-lab" "$@"

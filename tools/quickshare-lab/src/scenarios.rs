@@ -195,9 +195,9 @@ const RECEIVE_SETUP: &[&str] = &[
 const RECEIVE_STEPS: &[&str] = &[
     "Press Start and wait until the lab says 'ready'.",
     "On the phone, open a photo (or the test file) and tap Share > Quick Share.",
-    "Watch for the computer name shown in the lab header and tap it.",
+    "Tap the computer name the lab shows (QS Lab ...) in the phone's list.",
     "Keep the sheet open up to 60 s. Do not retry more than once.",
-    "Press Stop, answer the questions, Save.",
+    "Back here, press s to stop and answer the questions.",
 ];
 
 const SEND_SETUP_OPEN: &[&str] = &[
@@ -213,7 +213,7 @@ const SEND_SETUP_IDLE: &[&str] = &[
 const SEND_STEPS: &[&str] = &[
     "Press Start. The lab looks for the phone and sends the file as soon as it finds it.",
     "If a request appears on the phone, check the PIN and tap Accept.",
-    "Wait up to 60 s. Press Stop, answer, Save.",
+    "Wait up to 60 s. Press s to stop and answer the questions.",
 ];
 
 pub const ALL: &[Scenario] = &[
@@ -230,12 +230,12 @@ pub const ALL: &[Scenario] = &[
         accept_delay: 0,
         setup: &[
             "Phone on the same Wi-Fi as this computer, Bluetooth on.",
-            "Fill in the phone details at the top (IP address helps: phone Settings > Wi-Fi > current network).",
+            "Fill in the phone details first (key p). The IP address helps: phone Settings > Wi-Fi > current network.",
         ],
         steps: &[
             "Press Start and wait 10 s with the phone idle.",
             "Open a photo, tap Share > Quick Share; keep the sheet open for 30 s while watching the Wi-Fi icon.",
-            "Close the sheet, wait 10 s, press Stop, answer, Save.",
+            "Close the sheet, wait 10 s, press s to stop and answer the questions.",
         ],
         questions: OBSERVE_QUESTIONS,
     },
@@ -317,7 +317,7 @@ pub const ALL: &[Scenario] = &[
         steps: &[
             "Press Start, share the VIDEO via Quick Share to the lab's computer name.",
             "The lab accepts only after 45 s - leave the phone alone meanwhile.",
-            "Wait until the phone says done or fails. Press Stop, answer, Save.",
+            "Wait until the phone says done or fails. Press s to stop and answer the questions.",
         ],
         questions: RECEIVE_QUESTIONS,
     },
@@ -413,7 +413,7 @@ pub const ALL: &[Scenario] = &[
         setup: SEND_SETUP_OPEN,
         steps: &[
             "Press Start. When the request appears on the phone, WAIT 20 s, then Accept.",
-            "Wait until the phone says done or fails. Press Stop, answer, Save.",
+            "Wait until the phone says done or fails. Press s to stop and answer the questions.",
         ],
         questions: SEND_QUESTIONS,
     },
@@ -430,7 +430,7 @@ pub const ALL: &[Scenario] = &[
         accept_delay: 0,
         setup: &[
             "Turn on the phone's Wi-Fi hotspot and connect THIS computer to it.",
-            "Phone Bluetooth on, visibility = Everyone. Press Refresh environment before starting.",
+            "Phone Bluetooth on, visibility = Everyone. ",
         ],
         steps: RECEIVE_STEPS,
         questions: RECEIVE_QUESTIONS,
@@ -465,7 +465,7 @@ pub const ALL: &[Scenario] = &[
         payload: Payload::None,
         accept_delay: 0,
         setup: &[
-            "Computer and phone back on the normal Wi-Fi (press Refresh environment).",
+            "Computer and phone back on the normal Wi-Fi.",
             "Phone: turn Bluetooth OFF (Quick Share may ask to turn it on - say no and note it).",
         ],
         steps: RECEIVE_STEPS,

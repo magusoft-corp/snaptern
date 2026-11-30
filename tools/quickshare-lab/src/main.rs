@@ -11,6 +11,7 @@ mod events;
 mod png;
 mod run;
 mod scenarios;
+mod tui;
 
 use events::rec;
 use run::{Run, Setup};
@@ -30,6 +31,55 @@ struct Lab {
 }
 
 impl Lab {
+    fn start(&mut self, id: &str) -> Result<(), String> {
+        if self.running.is_some() {
+            return Err("another scenario is running".into());
+        }
+        let sc = scenarios::find(id).ok_or("unknown scenario")?;
+        let n = self.attempts.iter().filter(|a| a["id"] == sc.id).count() as u32 + 1;
+        match Run::start(sc, n, &self.session, &self.setup) {
+            Ok(r) => {
+                self.running = Some(r);
+                Ok(())
+            }
+            Err(e) => {
+                ev!("lab", "error", "could not start {}: {e}", sc.id);
+                rec().end();
+                Err(e)
+            }
+        }
+    }
+
+    fn stop(&mut self) -> Result<Value, String> {
+        let r = self.running.take().ok_or("nothing is running")?;
+        let (id, attempt, dir) = (r.scenario.id, r.attempt, r.dir.clone());
+        let summary = r.stop(&self.setup);
+        self.attempts.push(json!({
+            "id": id, "attempt": attempt, "dir": dir,
+            "outcome": summary["milestones"]["outcome"], "answers": Value::Null,
+        }));
+        self.save();
+        Ok(summary)
+    }
+
+    fn answer(&mut self, id: &str, attempt: u32, answers: Value) -> bool {
+        let mut found = false;
+        for a in self.attempts.iter_mut() {
+            if a["id"] == id && a["attempt"] == attempt {
+                a["answers"] = answers.clone();
+                if let Some(dir) = a["dir"].as_str() {
+                    let _ = std::fs::write(
+                        PathBuf::from(dir).join("answers.json"),
+                        serde_json::to_vec_pretty(&answers).unwrap_or_default(),
+                    );
+                }
+                found = true;
+            }
+        }
+        self.save();
+        found
+    }
+
     fn save(&self) {
         let state = json!({"setup": self.setup, "attempts": self.attempts});
         let _ = std::fs::write(
@@ -85,10 +135,15 @@ fn open_session(new: bool) -> Lab {
     }
     let session = root.join(stamp());
     let _ = std::fs::create_dir_all(&session);
-    let _ = std::fs::write(
-        session.join("environment.json"),
-        serde_json::to_vec_pretty(&env::snapshot()).unwrap_or_default(),
-    );
+    {
+        let path = session.join("environment.json");
+        std::thread::spawn(move || {
+            let _ = std::fs::write(
+                path,
+                serde_json::to_vec_pretty(&env::snapshot()).unwrap_or_default(),
+            );
+        });
+    }
     let lab = Lab {
         session,
         setup: Setup::default(),
@@ -156,69 +211,24 @@ fn handle(lab: &Mutex<Lab>, mut req: Request) {
         }
         (Method::Post, "/api/start") => {
             let v = body(&mut req);
-            let mut l = lab.lock().unwrap();
-            let result = match (
-                l.running.is_some(),
-                v["id"].as_str().and_then(scenarios::find),
-            ) {
-                (true, _) => Err("another scenario is running".to_string()),
-                (_, None) => Err("unknown scenario".to_string()),
-                (false, Some(sc)) => {
-                    let n = l.attempts.iter().filter(|a| a["id"] == sc.id).count() as u32 + 1;
-                    match Run::start(sc, n, &l.session, &l.setup) {
-                        Ok(r) => {
-                            l.running = Some(r);
-                            Ok(())
-                        }
-                        Err(e) => {
-                            ev!("lab", "error", "could not start {}: {e}", sc.id);
-                            rec().end();
-                            Err(e)
-                        }
-                    }
-                }
-            };
-            json_response(match result {
+            let r = lab.lock().unwrap().start(v["id"].as_str().unwrap_or(""));
+            json_response(match r {
                 Ok(()) => json!({"ok": true}),
                 Err(e) => json!({"ok": false, "error": e}),
             })
         }
-        (Method::Post, "/api/stop") => {
-            let mut l = lab.lock().unwrap();
-            let resp = match l.running.take() {
-                Some(r) => {
-                    let (id, attempt, dir) = (r.scenario.id, r.attempt, r.dir.clone());
-                    let summary = r.stop(&l.setup);
-                    l.attempts.push(json!({
-                        "id": id, "attempt": attempt, "dir": dir,
-                        "outcome": summary["milestones"]["outcome"], "answers": Value::Null,
-                    }));
-                    l.save();
-                    json!({"ok": true, "summary": summary})
-                }
-                None => json!({"ok": false, "error": "nothing is running"}),
-            };
-            json_response(resp)
-        }
+        (Method::Post, "/api/stop") => json_response(match lab.lock().unwrap().stop() {
+            Ok(summary) => json!({"ok": true, "summary": summary}),
+            Err(e) => json!({"ok": false, "error": e}),
+        }),
         (Method::Post, "/api/answers") => {
             let v = body(&mut req);
-            let mut l = lab.lock().unwrap();
-            let (id, attempt) = (v["id"].clone(), v["attempt"].clone());
-            let mut found = false;
-            for a in l.attempts.iter_mut() {
-                if a["id"] == id && a["attempt"] == attempt {
-                    a["answers"] = v["answers"].clone();
-                    if let Some(dir) = a["dir"].as_str() {
-                        let _ = std::fs::write(
-                            PathBuf::from(dir).join("answers.json"),
-                            serde_json::to_vec_pretty(&v["answers"]).unwrap_or_default(),
-                        );
-                    }
-                    found = true;
-                }
-            }
-            l.save();
-            json_response(json!({"ok": found}))
+            let ok = lab.lock().unwrap().answer(
+                v["id"].as_str().unwrap_or(""),
+                v["attempt"].as_u64().unwrap_or(0) as u32,
+                v["answers"].clone(),
+            );
+            json_response(json!({"ok": ok}))
         }
         (Method::Post, "/api/capture") => json_response(match env::enable_capture() {
             Ok(()) => json!({"ok": true}),
@@ -252,17 +262,31 @@ fn main() {
         .unwrap_or(7878);
     let lab = Mutex::new(open_session(args.iter().any(|a| a == "--new")));
     let session = lab.lock().unwrap().session.clone();
-    let server = match Server::http(("127.0.0.1", port)) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("can't listen on 127.0.0.1:{port}: {e}");
-            std::process::exit(1);
-        }
+    // The next free port when another lab is still running.
+    let Some((server, port)) =
+        (port..port + 20).find_map(|p| Server::http(("127.0.0.1", p)).ok().map(|s| (s, p)))
+    else {
+        eprintln!("can't listen on 127.0.0.1:{port}-{}", port + 19);
+        std::process::exit(1);
     };
-    println!("Quick Share lab: http://127.0.0.1:{port}");
-    println!("Recording into {}", session.display());
+    let url = format!("http://127.0.0.1:{port}");
     let lab: &'static Mutex<Lab> = Box::leak(Box::new(lab));
-    for req in server.incoming_requests() {
-        std::thread::spawn(move || handle(lab, req));
+    std::thread::spawn(move || {
+        for req in server.incoming_requests() {
+            std::thread::spawn(move || handle(lab, req));
+        }
+    });
+    use std::io::IsTerminal;
+    if args.iter().any(|a| a == "--web") || !std::io::stdout().is_terminal() {
+        println!("Quick Share lab: {url}");
+        println!("Recording into {}", session.display());
+        loop {
+            std::thread::park();
+        }
     }
+    if let Err(e) = tui::run(lab, url) {
+        eprintln!("terminal interface failed: {e}");
+    }
+    snaptern_share::finish_goodbyes();
+    println!("Recorded into {}", session.display());
 }
