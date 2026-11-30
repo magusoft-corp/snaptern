@@ -12,8 +12,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::background::Images;
-use crate::pixels::{Mapping, straighten};
-use crate::vector::Painter;
+use crate::effects;
+use crate::pixels::{self, Bounds, Mapping, Patch, straighten};
+use crate::vector::{self, Painter};
 use image::RgbaImage;
 use snaptern_core::motion::{Camera, CursorState};
 use snaptern_core::video::{ClickEffect, CursorStyle, MotionStyle};
@@ -72,6 +73,9 @@ pub struct Compositor {
     epoch: u64,
     sprites: Vec<Sprite>,
     cursor: CursorLayer,
+    /// Copies opaque rows of pixel-for-pixel frames instead of filtering them. The result
+    /// is the same; tests turn it off to compare against the filter.
+    copy_unit_rows: bool,
 }
 
 impl fmt::Debug for Compositor {
@@ -117,6 +121,7 @@ impl Compositor {
             scratch,
             sprites: Vec::new(),
             cursor: CursorLayer::default(),
+            copy_unit_rows: true,
             spec,
         }
     }
@@ -204,6 +209,12 @@ impl Compositor {
                 }
             }
         }
+        // Every column reads one source pixel when the content is shown at its own size on
+        // whole pixels, as in a styled export at rest.
+        let unit = self.copy_unit_rows
+            && filter == Filter::Bilinear
+            && count == 1
+            && self.taps[..geo.w].iter().all(|taps| taps.w[2] == 0.0);
         self.epoch += 1;
 
         let cursor_state = state
@@ -233,6 +244,7 @@ impl Compositor {
             filter,
             taps: &self.taps,
             separable,
+            unit,
             epoch: self.epoch,
             cursor: &self.cursor,
             scratch: &self.scratch,
@@ -253,10 +265,58 @@ impl Compositor {
 
 /// Draws the markups visible at source time `t` onto the decoded source frame in place,
 /// including blur, pixelate and spotlight (they sample `source`), so they zoom with the content.
+///
+/// Without such an effect only the area the markups cover is touched: the rest of the
+/// frame is neither copied nor converted.
 pub fn apply_markups(source: &mut RgbaImage, markups: &[Annotation], t: f64) {
     if source.is_empty() || !markups.iter().any(|a| a.is_visible_at(Some(t))) {
         return;
     }
+    let drawn = || {
+        markups.iter().filter(|a| {
+            a.is_visible_at(Some(t)) && a.style.opacity > 0.0 && a.style.opacity.is_finite()
+        })
+    };
+    if drawn().any(|a| effects::samples_beneath(&a.shape)) {
+        return apply_markups_whole(source, markups, t);
+    }
+    let frame = Bounds::image(source);
+    let canvas = Rect::new(0.0, 0.0, source.width() as f32, source.height() as f32);
+    let Some(damage) = drawn()
+        .map(|a| vector::affected_bounds(a, canvas))
+        .reduce(|a, b| a.union(&b))
+        .and_then(|area| Bounds::of(area.inflate(2.0)).intersect(frame))
+    else {
+        return;
+    };
+    // The patch is larger than the damage so shadows and antialiasing at its edge see the
+    // same neighbourhood as a whole-frame draw (the editor repaints the same way).
+    let area = damage
+        .inflate(MARKUP_HALO, MARKUP_HALO)
+        .intersect(frame)
+        .unwrap_or(frame);
+    let mut patch = Patch::copy(source, area).image;
+    pixels::premultiply_image(&mut patch);
+    let scene = crate::Scene {
+        doc: None,
+        canvas,
+        annotations: markups,
+        time: Some(t),
+        skip: None,
+    };
+    with_painter(|painter| {
+        let map = Mapping::IDENTITY.shifted(area.x, area.y);
+        scene.draw(painter, &mut patch, map, markups.len());
+    });
+    straighten(&mut patch);
+    pixels::blit(source, &patch, area, damage);
+}
+
+/// Device pixels around the damaged area that a markup patch also renders.
+const MARKUP_HALO: i32 = 24;
+
+/// Whole-frame markup pass for effects that sample the frame beneath them.
+fn apply_markups_whole(source: &mut RgbaImage, markups: &[Annotation], t: f64) {
     let doc = Document::new(source.clone());
     let scene = crate::Scene {
         doc: Some(&doc),
@@ -265,14 +325,21 @@ pub fn apply_markups(source: &mut RgbaImage, markups: &[Annotation], t: f64) {
         time: Some(t),
         skip: None,
     };
-    crate::premultiply(source);
+    pixels::premultiply_image(source);
+    with_painter(|painter| scene.draw(painter, source, Mapping::IDENTITY, markups.len()));
+    straighten(source);
+}
+
+/// Runs `draw` with this thread's markup painter, which keeps the shadows of one frame
+/// for the next.
+fn with_painter(draw: impl FnOnce(&mut Painter)) {
     thread_local! {
         static PAINTER: std::cell::RefCell<Painter> = std::cell::RefCell::default();
     }
     PAINTER.with_borrow_mut(|painter| {
-        scene.draw(painter, source, Mapping::IDENTITY, markups.len());
+        painter.casts.get_or_insert_default().advance();
+        draw(painter);
     });
-    straighten(source);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1005,6 +1072,8 @@ struct Job<'a> {
     filter: Filter,
     taps: &'a [Taps],
     separable: bool,
+    /// The horizontal taps of the only sub-frame each read a single source pixel.
+    unit: bool,
     epoch: u64,
     cursor: &'a CursorLayer,
     scratch: &'a [Mutex<Scratch>],
@@ -1272,6 +1341,9 @@ impl Job<'_> {
         } else {
             Taps::bilinear(sy, src.y0, src.y1, lo, hi)
         };
+        if self.unit && taps.w[2] == 0.0 && self.unit_row(taps.i[1], (a, b), (ia, ib), qy, dst) {
+            return;
+        }
         let range = if cubic { 0..4 } else { 1..3 };
         let mut slots = [0usize; 4];
         for k in range.clone() {
@@ -1335,6 +1407,52 @@ impl Job<'_> {
                 edge(x, dst, coverage);
             }
         }
+    }
+
+    /// Content columns `[a, b)` of an output row whose pixels each show one pixel of source
+    /// row `row`: an opaque interior is that source row itself, which is also what the
+    /// filter computes with all its weight on one tap. Returns false, having drawn nothing,
+    /// when the interior is empty, translucent or clamped at the edge of the source.
+    fn unit_row(
+        &self,
+        row: i32,
+        (a, b): (usize, usize),
+        (ia, ib): (usize, usize),
+        qy: f32,
+        dst: &mut [u8],
+    ) -> bool {
+        if ib <= ia {
+            return false;
+        }
+        let src = self.src;
+        let xf = &self.subframes[0];
+        let taps = &self.taps[..self.geo.w];
+        let (first, last) = (taps[ia].i[1] as usize, taps[ib - 1].i[1] as usize);
+        if last - first != ib - 1 - ia {
+            return false;
+        }
+        let start = row as usize * src.stride + first * 4;
+        let interior = &src.data[start..start + (ib - ia) * 4];
+        if !pixels::opaque(interior.as_chunks::<4>().0) {
+            return false;
+        }
+        dst[ia * 4..ib * 4].copy_from_slice(interior);
+        for x in (a..ia).chain(ib..b) {
+            let cx = (x as f32 + 0.5) / xf.z + xf.ox;
+            let coverage = self.geo.content.coverage(cx, qy, xf.z);
+            if coverage > 0.0 {
+                let v = src.fetch(taps[x].i[1] as usize, row as usize);
+                let alpha = v[3].clamp(0.0, 255.0);
+                let sample = [
+                    v[0].clamp(0.0, alpha),
+                    v[1].clamp(0.0, alpha),
+                    v[2].clamp(0.0, alpha),
+                    alpha,
+                ];
+                over(&mut dst[x * 4..x * 4 + 4], sample, coverage);
+            }
+        }
+        true
     }
 
     /// Slot holding source row `row` filtered across columns `[a, b)` for sub-frame `j`,
@@ -1922,6 +2040,290 @@ mod pool {
             if state.pending == 0 {
                 shared.done.notify_one();
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use image::Rgba;
+    use snaptern_core::video::CursorStyle;
+    use snaptern_core::{Point, Shape, Style, TextAlign, TimeRange};
+
+    use super::*;
+
+    fn noise(w: u32, h: u32, translucent: bool) -> RgbaImage {
+        RgbaImage::from_fn(w, h, |x, y| {
+            let v = (x * 7919 + y * 104_729).wrapping_mul(2_654_435_761);
+            let a = if translucent && (x / 9 + y / 5) % 3 == 0 {
+                (v >> 24) as u8
+            } else {
+                255
+            };
+            Rgba([v as u8, (v >> 8) as u8, (v >> 16) as u8, a])
+        })
+    }
+
+    fn markup(id: u64, shape: Shape, style: Style) -> Annotation {
+        Annotation::new(id, shape, style)
+    }
+
+    fn markups() -> Vec<Annotation> {
+        let plain = Style {
+            shadow: false,
+            ..Style::default()
+        };
+        let wave = |x0: f32, y0: f32| -> Vec<Point> {
+            (0..60)
+                .map(|i| {
+                    let t = i as f32;
+                    Point::new(x0 + t * 3.0, y0 + (t * 0.4).sin() * 14.0)
+                })
+                .collect()
+        };
+        vec![
+            markup(
+                1,
+                Shape::Rect {
+                    rect: Rect::new(60.0, 40.0, 180.0, 90.0),
+                    corner_radius: 12.0,
+                },
+                Style {
+                    width: 8.0,
+                    ..Style::default()
+                },
+            ),
+            markup(
+                2,
+                Shape::Arrow {
+                    from: Point::new(470.0, 300.0),
+                    to: Point::new(330.0, 170.0),
+                    control: None,
+                    double_headed: false,
+                },
+                Style {
+                    stroke: Color::BLUE,
+                    width: 10.0,
+                    ..Style::default()
+                },
+            ),
+            // Partly outside the frame, so the patch is clipped on two sides.
+            markup(
+                3,
+                Shape::Ellipse {
+                    rect: Rect::new(-40.0, 250.0, 150.0, 120.0),
+                },
+                Style {
+                    fill: Some(Color::rgba(52, 199, 89, 120)),
+                    ..Style::default()
+                },
+            ),
+            markup(
+                4,
+                Shape::Highlighter {
+                    points: wave(250.0, 60.0),
+                },
+                Style {
+                    stroke: Color::YELLOW,
+                    width: 18.0,
+                    ..plain
+                },
+            ),
+            markup(
+                5,
+                Shape::Freehand {
+                    points: wave(330.0, 330.0),
+                },
+                Style {
+                    opacity: 0.6,
+                    ..plain
+                },
+            ),
+            markup(
+                6,
+                Shape::Text {
+                    origin: Point::new(120.0, 180.0),
+                    text: "Patch".into(),
+                    font_size: 28.0,
+                    bold: true,
+                    align: TextAlign::Left,
+                    background: Some(Color::BLACK),
+                },
+                Style::default(),
+            ),
+            markup(
+                7,
+                Shape::Counter {
+                    center: Point::new(500.0, 30.0),
+                    number: 3,
+                    radius: 16.0,
+                },
+                Style::default(),
+            ),
+            markup(
+                8,
+                Shape::Line {
+                    from: Point::new(20.0, 20.0),
+                    to: Point::new(200.0, 28.0),
+                },
+                Style {
+                    hand_drawn: true,
+                    ..plain
+                },
+            ),
+        ]
+    }
+
+    #[test]
+    fn markup_patches_match_the_whole_frame_pass() {
+        let frame = noise(520, 360, false);
+        let all = markups();
+        let mut timed = all.clone();
+        timed[1].time = Some(TimeRange {
+            start: 2.0,
+            end: 3.0,
+        });
+        let singles = all.iter().map(|a| vec![a.clone()]);
+        let sets = singles.chain([all[..2].to_vec(), all.clone(), timed]);
+        for set in sets {
+            let ids: Vec<_> = set.iter().map(|a| a.id).collect();
+            let mut expected = frame.clone();
+            apply_markups_whole(&mut expected, &set, 1.0);
+            assert_ne!(expected.as_raw(), frame.as_raw(), "{ids:?} drew nothing");
+            let mut actual = frame.clone();
+            apply_markups(&mut actual, &set, 1.0);
+            assert!(
+                actual.as_raw() == expected.as_raw(),
+                "markups {ids:?} differ"
+            );
+        }
+    }
+
+    #[test]
+    fn markups_leave_the_rest_of_a_translucent_frame_alone() {
+        let frame = noise(520, 360, true);
+        let mut drawn = frame.clone();
+        apply_markups(&mut drawn, &markups()[..1], 1.0);
+        assert_ne!(drawn.get_pixel(64, 80), frame.get_pixel(64, 80));
+        for (x, y) in [(0, 0), (400, 200), (519, 359), (30, 300)] {
+            assert_eq!(drawn.get_pixel(x, y), frame.get_pixel(x, y), "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn shadows_kept_from_the_last_frame_match_a_fresh_draw() {
+        let fresh = |frame: &RgbaImage, set: &[Annotation]| {
+            let mut drawn = frame.clone();
+            std::thread::scope(|scope| {
+                scope.spawn(|| apply_markups(&mut drawn, set, 1.0));
+            });
+            drawn
+        };
+        let all = markups();
+        let mut recoloured = all.clone();
+        recoloured[0].style.stroke = Color::BLUE;
+        let mut thinner = all.clone();
+        thinner[1].style.width = 4.0;
+        let large = (520, 360);
+        let frames = [
+            (large, all.clone()),
+            (large, all.clone()),
+            (large, recoloured),
+            (large, all[..1].to_vec()),
+            // The same rectangle, now cut off by the right and bottom edges.
+            ((200, 100), all[..1].to_vec()),
+            (large, all.clone()),
+            (large, thinner),
+            (large, all),
+        ];
+        for (i, ((w, h), set)) in frames.iter().enumerate() {
+            let mut raw = noise(*w, *h, i % 3 == 2).into_raw();
+            raw.rotate_left(i * 68);
+            let frame = RgbaImage::from_raw(*w, *h, raw).unwrap();
+            let mut actual = frame.clone();
+            apply_markups(&mut actual, set, 1.0);
+            assert_ne!(actual.as_raw(), frame.as_raw(), "frame {i} drew nothing");
+            assert!(
+                actual.as_raw() == fresh(&frame, set).as_raw(),
+                "frame {i} differs from a fresh draw"
+            );
+        }
+    }
+
+    fn unit_spec(source: (u32, u32), backdrop: Backdrop) -> ComposeSpec {
+        let padding = if backdrop.enabled {
+            backdrop.padding as u32
+        } else {
+            0
+        };
+        ComposeSpec {
+            source,
+            crop: None,
+            backdrop,
+            output: (source.0 + 2 * padding, source.1 + 2 * padding),
+            images: Default::default(),
+            cursor: CursorStyle::default(),
+        }
+    }
+
+    #[test]
+    fn unit_rows_match_the_filter() {
+        let styled = Backdrop {
+            enabled: true,
+            padding: 32.0,
+            corner_radius: 14.0,
+            shadow: 0.6,
+            ..Backdrop::default()
+        };
+        let square = Backdrop {
+            corner_radius: 0.0,
+            ..styled.clone()
+        };
+        let bordered = Backdrop {
+            border: Some(snaptern_core::Border {
+                width: 3.0,
+                color: Color::rgba(255, 255, 255, 180),
+            }),
+            ..styled.clone()
+        };
+        let state = |cursor| FrameState {
+            camera: Camera::IDENTITY,
+            prev_camera: None,
+            cursor,
+            prev_cursor: None,
+            blur: MotionStyle::default(),
+            fast: false,
+        };
+        let cursor = CursorState {
+            x: 130.0,
+            y: 90.0,
+            opacity: 1.0,
+            scale: 1.0,
+            tilt: 0.0,
+            shape: 0,
+            click: None,
+        };
+        let cases = [
+            (styled.clone(), false, None),
+            (styled.clone(), true, None),
+            (styled, false, Some(cursor)),
+            (square, false, None),
+            (bordered, true, None),
+        ];
+        for (index, (backdrop, translucent, cursor)) in cases.into_iter().enumerate() {
+            let source = noise(320, 200, translucent);
+            let spec = unit_spec(source.dimensions(), backdrop);
+            let state = state(cursor);
+            let mut copied = Compositor::new(spec.clone());
+            let fast = copied.frame(&source, &state).clone();
+            let unit = copied.taps[..copied.geo.w]
+                .iter()
+                .all(|taps| taps.w[2] == 0.0);
+            assert!(unit, "case {index} is not shown pixel for pixel");
+            let mut filtered = Compositor::new(spec);
+            filtered.copy_unit_rows = false;
+            let slow = filtered.frame(&source, &state);
+            assert!(fast.as_raw() == slow.as_raw(), "case {index} differs");
         }
     }
 }

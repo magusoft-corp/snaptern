@@ -228,6 +228,19 @@ fn incremental_frames_match_full_redraws() {
         *dim = 0.55;
     }
     check(&doc, None, None, "spotlight dim");
+    for i in 0..4 {
+        doc.get_mut(ids.spotlight).unwrap().translate(31., -13.);
+        check(
+            &doc,
+            Some(ids.spotlight),
+            None,
+            &format!("drag spotlight {i}"),
+        );
+    }
+    doc.get_mut(ids.spotlight)
+        .unwrap()
+        .move_handle(0, p(140., 60.));
+    check(&doc, Some(ids.spotlight), None, "resize spotlight");
     doc.get_mut(ids.rect).unwrap().hidden = true;
     check(&doc, None, None, "hide");
     doc.get_mut(ids.rect).unwrap().hidden = false;

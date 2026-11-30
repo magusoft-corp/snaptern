@@ -799,7 +799,7 @@ impl EditorWin {
         let frame = renderer.frame(&ed.doc, plan.viewport, None, ed.editing);
         let img = match plan.rotation {
             snaptern_core::Rotation::None => self.canvas_buffers.borrow_mut().image(frame),
-            rotation => crate::imaging::to_slint(&view::rotate_buffer(frame.clone(), rotation)),
+            rotation => crate::imaging::to_slint(&view::rotate_buffer(frame, rotation)),
         };
         self.window.set_canvas_image(img);
         self.window.set_image_rect(er(plan.screen));

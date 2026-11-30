@@ -108,6 +108,150 @@ pub(crate) fn apply(
     }
 }
 
+/// Where a shadowed annotation is drawn: the mapping, the clip and the size of the target.
+type Placement = (Mapping, Rect, (u32, u32));
+
+/// The patch of a shadowed annotation and its blurred alpha, which depend on the annotation
+/// and where it is drawn but not on the pixels beneath.
+#[derive(Debug)]
+struct Rendered {
+    patch: RgbaImage,
+    mask: Option<Vec<u8>>,
+}
+
+/// Shadowed annotations as the last frame drew them. A video draws the same markups at the
+/// same place frame after frame, so their patches are kept instead of blurred again.
+#[derive(Debug, Default)]
+pub(crate) struct CastCache {
+    kept: Vec<(Annotation, Placement, Rendered, u64)>,
+    frame: u64,
+}
+
+impl CastCache {
+    /// Most patch and mask bytes held between frames.
+    const BUDGET: usize = 8 << 20;
+
+    /// Starts a frame, dropping what the frame before it did not draw.
+    pub fn advance(&mut self) {
+        self.kept.retain(|kept| kept.3 == self.frame);
+        self.frame += 1;
+    }
+
+    fn take(&mut self, annotation: &Annotation, at: Placement) -> Option<(Annotation, Rendered)> {
+        let index = self
+            .kept
+            .iter()
+            .position(|kept| kept.1 == at && kept.0 == *annotation)?;
+        let (owner, _, rendered, _) = self.kept.swap_remove(index);
+        Some((owner, rendered))
+    }
+
+    fn keep(&mut self, annotation: Annotation, at: Placement, rendered: Rendered) {
+        let bytes = |r: &Rendered| r.patch.as_raw().len() + r.mask.as_ref().map_or(0, Vec::len);
+        let held: usize = self.kept.iter().map(|kept| bytes(&kept.2)).sum();
+        if held + bytes(&rendered) <= Self::BUDGET {
+            self.kept.push((annotation, at, rendered, self.frame));
+        }
+    }
+}
+
+/// A shadowed annotation rendered into a patch, ready to be laid over a target.
+struct Cast<'a> {
+    patch: &'a RgbaImage,
+    /// Target area the patch covers.
+    area: Bounds,
+    /// Blurred alpha of the patch and the target area the shadow falls on.
+    shadow: Option<(&'a [u8], Bounds)>,
+    /// How far the shadow drops, in device pixels.
+    dy: f32,
+    /// Target area the annotation itself falls on.
+    drawn: Option<Bounds>,
+    clip: Rect,
+}
+
+impl Cast<'_> {
+    /// Lays the shadow, then the annotation, over `target`.
+    fn composite(&self, target: &mut RgbaImage, threads: usize) {
+        let spans = [self.shadow.map(|shadow| shadow.1), self.drawn];
+        let Some((first, end)) = spans
+            .into_iter()
+            .flatten()
+            .map(|bounds| (bounds.y, bounds.bottom))
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+        else {
+            return;
+        };
+        // Shadow colour is black at 63/255; the vertical offset is fractional.
+        let cover_x: Vec<f32> = self.shadow.map_or(Vec::new(), |(_, dest)| {
+            (dest.x..dest.right)
+                .map(|x| pixels::rect_coverage(self.clip, x, dest.y.max(self.clip.y.ceil() as i32)))
+                .collect()
+        });
+        let stride = target.width() as usize * 4;
+        let rows = &mut target.as_mut()[first as usize * stride..end as usize * stride];
+        pixels::par_bands(rows, stride, threads, |band, rows| {
+            for (i, row) in rows.chunks_exact_mut(stride).enumerate() {
+                let y = first + (band + i) as i32;
+                self.shade(row, y, &cover_x);
+                self.body(row, y);
+            }
+        });
+    }
+
+    fn shade(&self, target: &mut [u8], y: i32, cover_x: &[f32]) {
+        let Some((mask, dest)) = self
+            .shadow
+            .filter(|(_, dest)| y >= dest.y && y < dest.bottom)
+        else {
+            return;
+        };
+        let (w, h) = (self.area.width() as usize, self.area.height() as i32);
+        let source_y = y as f32 - self.dy - self.area.y as f32;
+        let top = source_y.floor();
+        let lower = ((source_y - top) * 256.0) as u32;
+        let top = top as i32;
+        let row = |y: i32| (0..h).contains(&y).then(|| &mask[y as usize * w..][..w]);
+        let (upper_row, lower_row) = (row(top), row(top + 1));
+        if upper_row.is_none() && lower_row.is_none() {
+            return;
+        }
+        let cover_y = pixels::rect_coverage(self.clip, dest.x.max(self.clip.x.ceil() as i32), y);
+        // 63/255 shadow alpha, row coverage and the 1/(256·255) interpolation
+        // scale folded into one 24-bit fixed-point factor.
+        let strength = 63.0 * cover_y / (256.0 * 255.0) * (1u32 << 24) as f32;
+        for (i, x) in (dest.x..dest.right).enumerate() {
+            let mx = (x - self.area.x) as usize;
+            let a = upper_row.map_or(0, |r| u32::from(r[mx])) * (256 - lower)
+                + lower_row.map_or(0, |r| u32::from(r[mx])) * lower;
+            if a == 0 {
+                continue;
+            }
+            let factor = (strength * cover_x[i]) as u64;
+            let shade = ((u64::from(a) * factor + (1 << 23)) >> 24).min(255) as u8;
+            let keep = 255 - shade;
+            let dst = &mut target[x as usize * 4..][..4];
+            for channel in &mut dst[..3] {
+                *channel = mul_alpha(*channel, keep);
+            }
+            dst[3] = shade + mul_alpha(dst[3], keep);
+        }
+    }
+
+    fn body(&self, target: &mut [u8], y: i32) {
+        let Some(drawn) = self.drawn.filter(|drawn| y >= drawn.y && y < drawn.bottom) else {
+            return;
+        };
+        let w = self.area.width() as usize;
+        let from = ((y - self.area.y) as usize * w + (drawn.x - self.area.x) as usize) * 4;
+        let len = drawn.width() as usize * 4;
+        let source = self.patch.as_raw()[from..from + len].as_chunks::<4>().0;
+        let target = target[drawn.x as usize * 4..][..len].as_chunks_mut::<4>().0;
+        for (dst, src) in target.iter_mut().zip(source) {
+            over(dst, *src, 255);
+        }
+    }
+}
+
 pub(crate) struct Stage<'a> {
     pub painter: &'a mut Painter,
     pub target: &'a mut RgbaImage,
@@ -203,75 +347,44 @@ impl Stage<'_> {
             return;
         };
 
-        let mut patch = RgbaImage::new(area.width(), area.height());
-        let clip = self.clip.translate(-area.x as f32, -area.y as f32);
-        let scratch = self.painter.scratch();
-        scratch.begin(&patch, self.map.shifted(area.x, area.y), Some(clip));
-        scratch.annotation(annotation);
-        scratch.finish(&mut patch);
-        let (w, h) = (area.width() as usize, area.height() as usize);
-
-        if let Some(dest) = shadow {
-            let mut mask: Vec<u8> = patch.pixels().map(|pixel| pixel[3]).collect();
-            blur_channel(&mut mask, w, h, radii_x, radii_y);
-            // Shadow colour is black at 63/255; the vertical offset is fractional.
-            let cover_x: Vec<f32> = (dest.x..dest.right)
-                .map(|x| pixels::rect_coverage(self.clip, x, dest.y.max(self.clip.y.ceil() as i32)))
-                .collect();
-            let stride = self.target.width() as usize * 4;
-            let target = self.target.as_mut();
-            for y in dest.y..dest.bottom {
-                let source_y = y as f32 - dy - area.y as f32;
-                let top = source_y.floor();
-                let lower = ((source_y - top) * 256.0) as u32;
-                let top = top as i32;
-                let row = |y: i32| {
-                    (0..h as i32)
-                        .contains(&y)
-                        .then(|| &mask[y as usize * w..][..w])
-                };
-                let (upper_row, lower_row) = (row(top), row(top + 1));
-                if upper_row.is_none() && lower_row.is_none() {
-                    continue;
-                }
-                let cover_y =
-                    pixels::rect_coverage(self.clip, dest.x.max(self.clip.x.ceil() as i32), y);
-                // 63/255 shadow alpha, row coverage and the 1/(256·255) interpolation
-                // scale folded into one 24-bit fixed-point factor.
-                let strength = 63.0 * cover_y / (256.0 * 255.0) * (1u32 << 24) as f32;
-                for (i, x) in (dest.x..dest.right).enumerate() {
-                    let mx = (x - area.x) as usize;
-                    let a = upper_row.map_or(0, |r| u32::from(r[mx])) * (256 - lower)
-                        + lower_row.map_or(0, |r| u32::from(r[mx])) * lower;
-                    if a == 0 {
-                        continue;
-                    }
-                    let factor = (strength * cover_x[i]) as u64;
-                    let shade = ((u64::from(a) * factor + (1 << 23)) >> 24).min(255) as u8;
-                    let at = y as usize * stride + x as usize * 4;
-                    let keep = 255 - shade;
-                    let dst = &mut target[at..at + 4];
-                    for channel in &mut dst[..3] {
-                        *channel = mul_alpha(*channel, keep);
-                    }
-                    dst[3] = shade + mul_alpha(dst[3], keep);
-                }
+        let at = (self.map, self.clip, self.target.dimensions());
+        let kept = self
+            .painter
+            .casts
+            .as_mut()
+            .and_then(|casts| casts.take(annotation, at));
+        let (owner, rendered) = match kept {
+            Some((owner, rendered)) => (Some(owner), rendered),
+            None => {
+                let mut patch = RgbaImage::new(area.width(), area.height());
+                let clip = self.clip.translate(-area.x as f32, -area.y as f32);
+                let scratch = self.painter.scratch();
+                scratch.begin(&patch, self.map.shifted(area.x, area.y), Some(clip));
+                scratch.annotation(annotation);
+                scratch.finish(&mut patch);
+                let mask = shadow.map(|_| {
+                    let alphas = patch.as_raw().as_chunks::<4>().0;
+                    let mut mask: Vec<u8> = alphas.iter().map(|pixel| pixel[3]).collect();
+                    let (w, h) = (area.width() as usize, area.height() as usize);
+                    blur_channel(&mut mask, w, h, radii_x, radii_y);
+                    mask
+                });
+                (None, Rendered { patch, mask })
             }
-        }
-
-        if let Some(drawn) = drawn {
-            let stride = self.target.width() as usize * 4;
-            let target = self.target.as_mut();
-            for y in drawn.y..drawn.bottom {
-                let row = (y - area.y) as usize * w * 4;
-                for x in drawn.x..drawn.right {
-                    let from = row + (x - area.x) as usize * 4;
-                    let src = patch.as_raw()[from..from + 4].try_into().unwrap();
-                    let at = y as usize * stride + x as usize * 4;
-                    let dst: &mut [u8; 4] = (&mut target[at..at + 4]).try_into().unwrap();
-                    over(dst, src, 255);
-                }
-            }
+        };
+        let cast = Cast {
+            patch: &rendered.patch,
+            area,
+            shadow: rendered.mask.as_deref().zip(shadow),
+            dy,
+            drawn,
+            clip: self.clip,
+        };
+        let threads = pixels::threads_for(rendered.patch.as_raw().len() / 4);
+        cast.composite(self.target, threads);
+        if let Some(casts) = &mut self.painter.casts {
+            let owner = owner.unwrap_or_else(|| annotation.clone());
+            casts.keep(owner, at, rendered);
         }
     }
 
@@ -333,21 +446,60 @@ fn spotlight(stage: &mut Stage<'_>, rect: Rect, dim: f32) {
         .min(rect.height / stage.map.sy / 2.0);
     let rx = corner * stage.map.sx;
     let ry = corner * stage.map.sy;
+    dim_around(stage.target, bounds, rect, rx, ry, dim);
+}
+
+/// Darkens the colours of `bounds` by `dim`, except inside the rounded `rect`.
+fn dim_around(target: &mut RgbaImage, bounds: Bounds, rect: Rect, rx: f32, ry: f32, dim: f32) {
+    let factor = |lit: f32| alpha(1.0 - dim * (1.0 - lit));
+    let (dark, lit) = (factor(0.0), factor(1.0));
     let cutout = Bounds::of(rect);
-    for y in bounds.y..bounds.bottom {
-        for x in bounds.x..bounds.right {
-            let lit = if x >= cutout.x && x < cutout.right && y >= cutout.y && y < cutout.bottom {
-                pixels::rounded_coverage(rect, rx, ry, x, y)
-            } else {
-                0.0
-            };
-            let factor = alpha(1.0 - dim * (1.0 - lit));
-            let dst = &mut stage.target.get_pixel_mut(x as u32, y as u32).0;
-            for channel in &mut dst[..3] {
+    let cutout = (cutout.x < cutout.right && cutout.y < cutout.bottom).then_some(cutout);
+    // Only the corners and the pixels the edges cross are partly lit. They all lie in a
+    // frame this wide along the inside of the cutout.
+    let frame = (rx.max(ry).ceil() as i32).max(0) + 1;
+    let shade = |row: &mut [u8], from: i32, to: i32, factor: u8| {
+        let (from, to) = (from.max(bounds.x), to.min(bounds.right));
+        if from >= to || factor == 255 {
+            return;
+        }
+        let pixels = &mut row[from as usize * 4..to as usize * 4];
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            for channel in &mut pixel[..3] {
                 *channel = mul_alpha(*channel, factor);
             }
         }
-    }
+    };
+    let stride = target.width() as usize * 4;
+    let rows = &mut target.as_mut()[bounds.y as usize * stride..bounds.bottom as usize * stride];
+    let threads = pixels::threads_for((bounds.width() * bounds.height()) as usize);
+    pixels::par_bands(rows, stride, threads, |first, band| {
+        for (i, row) in band.chunks_exact_mut(stride).enumerate() {
+            let y = bounds.y + (first + i) as i32;
+            let Some(cutout) = cutout.filter(|cutout| y >= cutout.y && y < cutout.bottom) else {
+                shade(row, bounds.x, bounds.right, dark);
+                continue;
+            };
+            shade(row, bounds.x, cutout.x, dark);
+            shade(row, cutout.right, bounds.right, dark);
+            let edge = |row: &mut [u8], from: i32, to: i32| {
+                for x in from.max(bounds.x)..to.min(bounds.right) {
+                    let factor = factor(pixels::rounded_coverage(rect, rx, ry, x, y));
+                    for channel in &mut row[x as usize * 4..][..3] {
+                        *channel = mul_alpha(*channel, factor);
+                    }
+                }
+            };
+            let (left, right) = (cutout.x + frame, cutout.right - frame);
+            if y < cutout.y + frame || y >= cutout.bottom - frame || left >= right {
+                edge(row, cutout.x, cutout.right);
+            } else {
+                edge(row, cutout.x, left);
+                shade(row, left, right, lit);
+                edge(row, right, cutout.right);
+            }
+        }
+    });
 }
 
 fn circle_rect(center: Point, radius: f32) -> Rect {
@@ -530,7 +682,30 @@ fn box_blur(image: &mut RgbaImage, horizontal: [i32; 3], vertical: [i32; 3]) {
 /// Separable three-box blur of a single 8-bit channel. Pixels outside the
 /// buffer count as zero, which is exact when the buffer has a transparent margin
 /// at least as wide as the combined radii.
+/// Three box blurs of a one-channel image, in bands of rows on several threads. A band
+/// is blurred together with the rows above and below that its result depends on.
 fn blur_channel(data: &mut Vec<u8>, width: usize, height: usize, rx: [i32; 3], ry: [i32; 3]) {
+    let reach = ry
+        .iter()
+        .map(|&radius| radius.max(0) as usize)
+        .sum::<usize>();
+    let threads = pixels::threads_for(data.len()).min(height / (2 * reach + 1));
+    if threads <= 1 || width == 0 {
+        return blur_band(data, width, height, rx, ry);
+    }
+    let input = std::mem::take(data);
+    let mut output = vec![0u8; input.len()];
+    pixels::par_bands(&mut output, width, threads, |first, band| {
+        let from = first.saturating_sub(reach);
+        let to = (first + band.len() / width + reach).min(height);
+        let mut part = input[from * width..to * width].to_vec();
+        blur_band(&mut part, width, to - from, rx, ry);
+        band.copy_from_slice(&part[(first - from) * width..][..band.len()]);
+    });
+    *data = output;
+}
+
+fn blur_band(data: &mut Vec<u8>, width: usize, height: usize, rx: [i32; 3], ry: [i32; 3]) {
     let mut scratch = vec![0u8; data.len()];
     let mut sums = vec![0u32; width];
     for (x, y) in rx.into_iter().zip(ry) {
@@ -634,6 +809,140 @@ fn box_pass(input: &RgbaImage, output: &mut RgbaImage, radius: i32, vertical: bo
                 sum[channel] += u32::from(incoming[channel]);
                 sum[channel] -= u32::from(outgoing[channel]);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use image::Rgba;
+
+    use super::*;
+
+    /// The dimming computed pixel by pixel, which the spans of `dim_around` must match.
+    fn dim_by_pixel(
+        target: &mut RgbaImage,
+        bounds: Bounds,
+        rect: Rect,
+        rx: f32,
+        ry: f32,
+        dim: f32,
+    ) {
+        let cutout = Bounds::of(rect);
+        for y in bounds.y..bounds.bottom {
+            for x in bounds.x..bounds.right {
+                let lit = if x >= cutout.x && x < cutout.right && y >= cutout.y && y < cutout.bottom
+                {
+                    pixels::rounded_coverage(rect, rx, ry, x, y)
+                } else {
+                    0.0
+                };
+                let factor = alpha(1.0 - dim * (1.0 - lit));
+                let dst = &mut target.get_pixel_mut(x as u32, y as u32).0;
+                for channel in &mut dst[..3] {
+                    *channel = mul_alpha(*channel, factor);
+                }
+            }
+        }
+    }
+
+    fn noise(w: u32, h: u32, seed: u32) -> RgbaImage {
+        RgbaImage::from_fn(w, h, |x, y| {
+            let v = (x ^ seed)
+                .wrapping_mul(2_654_435_761)
+                .wrapping_add(y.wrapping_mul(40_503))
+                >> 7;
+            Rgba([v as u8, (v >> 8) as u8, (v >> 16) as u8, (v >> 3) as u8])
+        })
+    }
+
+    #[test]
+    fn banded_blur_matches_a_single_pass() {
+        let (w, h) = (520, 300);
+        let image = noise(w, h, 5);
+        let mask: Vec<u8> = image.pixels().map(|pixel| pixel[3]).collect();
+        for (rx, ry) in [
+            ([3, 3, 2], [4, 3, 3]),
+            ([0, 2, 0], [9, 0, 8]),
+            ([5, 5, 4], [0, 0, 0]),
+        ] {
+            let (mut banded, mut whole) = (mask.clone(), mask.clone());
+            blur_channel(&mut banded, w as usize, h as usize, rx, ry);
+            blur_band(&mut whole, w as usize, h as usize, rx, ry);
+            assert!(banded == whole, "radii {rx:?} {ry:?} differ");
+        }
+    }
+
+    #[test]
+    fn shadow_composite_does_not_depend_on_threads() {
+        let target = noise(400, 300, 1);
+        let patch = noise(200, 150, 2);
+        let mask: Vec<u8> = noise(200, 150, 3).pixels().map(|pixel| pixel[1]).collect();
+        let bounds = |x, y, right, bottom| Bounds {
+            x,
+            y,
+            right,
+            bottom,
+        };
+        let cast = Cast {
+            patch: &patch,
+            area: bounds(100, 80, 300, 230),
+            shadow: Some((mask.as_slice(), bounds(104, 90, 300, 236))),
+            dy: 5.3,
+            drawn: Some(bounds(110, 85, 290, 225)),
+            clip: Rect::new(20.5, 10.25, 350.0, 280.0),
+        };
+        let (mut single, mut threaded) = (target.clone(), target.clone());
+        cast.composite(&mut single, 1);
+        cast.composite(&mut threaded, 5);
+        assert!(single != target);
+        assert!(single == threaded);
+    }
+
+    #[test]
+    fn spotlight_spans_match_per_pixel_dimming() {
+        let (w, h) = (520, 300);
+        let image = RgbaImage::from_fn(w, h, |x, y| {
+            let v = x
+                .wrapping_mul(2_654_435_761)
+                .wrapping_add(y.wrapping_mul(40_503))
+                >> 7;
+            Rgba([
+                v as u8,
+                (v >> 8) as u8,
+                (v >> 16) as u8,
+                255 - (v % 3) as u8,
+            ])
+        });
+        let whole = Bounds::image(&image);
+        let part = Bounds {
+            x: 37,
+            y: 21,
+            right: 400,
+            bottom: 280,
+        };
+        let cases = [
+            (whole, Rect::new(60.3, 40.7, 300.4, 150.2), 8.4, 8.4, 0.6),
+            (whole, Rect::new(60.0, 40.0, 300.0, 150.0), 0.0, 0.0, 1.0),
+            (part, Rect::new(10.5, 5.25, 420.0, 200.0), 12.0, 7.5, 0.35),
+            (whole, Rect::new(-40.0, -30.0, 900.0, 600.0), 9.0, 9.0, 0.5),
+            (whole, Rect::new(200.2, 100.9, 11.0, 6.5), 5.5, 3.25, 0.8),
+            (whole, Rect::new(200.0, 100.0, 0.0, 0.0), 0.0, 0.0, 0.7),
+            (
+                whole,
+                Rect::new(300.0, 200.0, -80.0, -50.0),
+                -9.0,
+                -9.0,
+                0.7,
+            ),
+            (part, Rect::new(450.0, 290.0, 60.0, 40.0), 9.0, 9.0, 0.6),
+            (whole, Rect::new(60.3, 40.7, 300.4, 150.2), 8.4, 8.4, 0.0),
+        ];
+        for (index, (bounds, rect, rx, ry, dim)) in cases.into_iter().enumerate() {
+            let (mut spans, mut reference) = (image.clone(), image.clone());
+            dim_around(&mut spans, bounds, rect, rx, ry, dim);
+            dim_by_pixel(&mut reference, bounds, rect, rx, ry, dim);
+            assert!(spans == reference, "case {index} differs");
         }
     }
 }

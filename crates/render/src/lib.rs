@@ -237,7 +237,7 @@ pub fn export(doc: &Document) -> RgbaImage {
             && doc.state.base_offset == Point::default()
             && doc.base.dimensions() == (size.width, size.height)
         {
-            premultiply(&mut flat);
+            pixels::premultiply_image(&mut flat);
         }
         flat = backdrop::apply(flat, &doc.state.backdrop, &doc.images);
         pixels::straighten(&mut flat);
@@ -248,14 +248,6 @@ pub fn export(doc: &Document) -> RgbaImage {
         pixels::straighten(&mut flat);
     }
     flat
-}
-
-fn premultiply(image: &mut RgbaImage) {
-    for [r, g, b, a] in image.as_mut().as_chunks_mut::<4>().0 {
-        for channel in [r, g, b] {
-            *channel = pixels::mul_alpha(*channel, *a);
-        }
-    }
 }
 
 /// Annotations visible at `t` on a transparent `width × height` canvas.
@@ -485,16 +477,27 @@ fn render_tiles(width: u32, height: u32, mut draw: impl FnMut(Bounds) -> RgbaIma
         });
     }
     let mut output = RgbaImage::new(width, height);
-    for y in (0..height).step_by(SIDE as usize) {
-        for x in (0..width).step_by(SIDE as usize) {
+    let whole = Bounds::image(&output);
+    render_region(&mut output, whole, draw);
+    output
+}
+
+/// Draws `region` of `output` in tiles and leaves the pixels outside it alone.
+fn render_region(
+    output: &mut RgbaImage,
+    region: Bounds,
+    mut draw: impl FnMut(Bounds) -> RgbaImage,
+) {
+    const SIDE: i32 = TILE_SIDE as i32;
+    for y in (region.y..region.bottom).step_by(SIDE as usize) {
+        for x in (region.x..region.right).step_by(SIDE as usize) {
             let tile = Bounds {
-                x: x as i32,
-                y: y as i32,
-                right: x.saturating_add(SIDE).min(width) as i32,
-                bottom: y.saturating_add(SIDE).min(height) as i32,
+                x,
+                y,
+                right: x.saturating_add(SIDE).min(region.right),
+                bottom: y.saturating_add(SIDE).min(region.bottom),
             };
-            imageops::replace(&mut output, &draw(tile), i64::from(x), i64::from(y));
+            imageops::replace(output, &draw(tile), i64::from(x), i64::from(y));
         }
     }
-    output
 }
