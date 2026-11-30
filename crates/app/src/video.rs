@@ -279,20 +279,9 @@ fn confirm_in_turn(mut windows: Vec<Rc<Editor>>, done: crate::app::CloseDecision
 
 /// Clicks from the cursor track recorded next to `video`, in video pixels.
 fn recorded_clicks(video: &Path, width: u32, height: u32) -> Vec<Click> {
-    let Ok(track) = CursorTrack::load(&cursor::cursor_track_path(video)) else {
-        return Vec::new();
-    };
-    let sx = width as f32 / track.width.max(1) as f32;
-    let sy = height as f32 / track.height.max(1) as f32;
-    track
-        .clicks()
-        .into_iter()
-        .map(|c| Click {
-            x: c.x * sx,
-            y: c.y * sy,
-            ..c
-        })
-        .collect()
+    CursorTrack::load(&cursor::cursor_track_path(video))
+        .map(|t| t.clicks_in(width, height))
+        .unwrap_or_default()
 }
 
 fn friendly_error(error: &MediaError) -> (String, String) {
@@ -758,36 +747,13 @@ impl Editor {
             .filter(|m| m.is_visible_at(Some(st.position)))
             .map(|m| model::scaled(m, scale))
             .collect();
-        let ripples: Vec<(f64, Click)> = if st.project.shows_clicks() {
-            st.project
-                .clicks
-                .iter()
-                .filter(|c| c.t <= st.position && st.position - c.t < cursor::RIPPLE_SECONDS)
-                .map(|c| ((st.position - c.t) / cursor::RIPPLE_SECONDS, *c))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let image = if visible.is_empty() && ripples.is_empty() {
+        let image = if visible.is_empty() {
             crate::imaging::to_slint(frame)
         } else {
             let mut composed = frame.clone();
-            if !visible.is_empty() {
-                let overlay =
-                    snaptern_render::render_overlay(&visible, frame.width(), frame.height(), None);
-                model::blend_over(&mut composed, &overlay);
-            }
-            let height = (st.project.height as f32 * scale).round() as u32;
-            for (progress, click) in ripples {
-                let ripple = snaptern_media::click_ripple(progress, height);
-                let half = i64::from(ripple.width() / 2);
-                model::blend_at(
-                    &mut composed,
-                    &ripple,
-                    (click.x * scale).round() as i64 - half,
-                    (click.y * scale).round() as i64 - half,
-                );
-            }
+            let overlay =
+                snaptern_render::render_overlay(&visible, frame.width(), frame.height(), None);
+            model::blend_over(&mut composed, &overlay);
             crate::imaging::to_slint(&composed)
         };
         self.window.set_frame(image);

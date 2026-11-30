@@ -277,27 +277,6 @@ pub fn next_counter(markups: &[Annotation]) -> u32 {
         + 1
 }
 
-/// Draws `img` (straight alpha) onto the opaque `frame` with its top-left corner at `(x, y)`.
-pub fn blend_at(frame: &mut RgbaImage, img: &RgbaImage, x: i64, y: i64) {
-    for (ix, iy, p) in img.enumerate_pixels() {
-        let a = u32::from(p.0[3]);
-        let (fx, fy) = (x + i64::from(ix), y + i64::from(iy));
-        if a == 0
-            || fx < 0
-            || fy < 0
-            || fx >= i64::from(frame.width())
-            || fy >= i64::from(frame.height())
-        {
-            continue;
-        }
-        let dst = frame.get_pixel_mut(fx as u32, fy as u32);
-        for c in 0..3 {
-            dst.0[c] =
-                ((u32::from(p.0[c]) * a + u32::from(dst.0[c]) * (255 - a) + 127) / 255) as u8;
-        }
-    }
-}
-
 /// Draws `overlay` (straight alpha) over the opaque `frame`.
 pub fn blend_over(frame: &mut RgbaImage, overlay: &RgbaImage) {
     if frame.dimensions() != overlay.dimensions() {
@@ -492,16 +471,6 @@ mod tests {
         assert_eq!(format_size(4_240_000.0), "4.2 MB");
         assert_eq!(format_size(123_400_000.0), "123 MB");
         assert_eq!(format_size(1_400_000_000.0), "1.4 GB");
-    }
-
-    #[test]
-    fn blending_at_an_offset_clips_to_the_frame() {
-        let mut frame = RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255]));
-        let dot = RgbaImage::from_pixel(2, 2, image::Rgba([255, 255, 255, 255]));
-        blend_at(&mut frame, &dot, 3, -1);
-        assert_eq!(frame.get_pixel(3, 0).0, [255, 255, 255, 255]);
-        assert_eq!(frame.get_pixel(2, 0).0, [0, 0, 0, 255]);
-        assert_eq!(frame.get_pixel(3, 1).0, [0, 0, 0, 255]);
     }
 
     #[test]

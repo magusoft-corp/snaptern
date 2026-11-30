@@ -391,6 +391,7 @@ pub fn apply_style(
     track: Option<&CursorTrack>,
     warnings: &mut Vec<String>,
 ) -> anyhow::Result<()> {
+    project.clicks = track.map_or_else(Vec::new, |t| t.clicks_in(project.width, project.height));
     if let Some([x, y, w, h]) = style.crop {
         let frame = Rect::new(0.0, 0.0, project.width as f32, project.height as f32);
         let crop = Rect::new(x, y, w, h)
@@ -703,6 +704,9 @@ fn apply_cursor(
         }
         _ => {}
     }
+    if c.click_effect != ClickEffect::None && project.clicks.is_empty() {
+        warnings.push("no clicks were recorded with this video; click effects show nothing".into());
+    }
     Ok(())
 }
 
@@ -744,10 +748,7 @@ impl StyledFrames {
             images: pictures,
             cursor: project.cursor,
         };
-        let cursor = match (project.cursor.mode, track) {
-            (CursorMode::Styled, Some(t)) => Some(CursorPath::build(t, &project.cursor, project)),
-            _ => None,
-        };
+        let cursor = CursorPath::for_project(project, track);
         Ok(Self {
             compositor: snaptern_render::Compositor::new(spec),
             camera: CameraTrack::build(project, track),

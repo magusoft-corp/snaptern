@@ -597,6 +597,43 @@ fn style_spec_resolves_into_the_project() {
 }
 
 /// Exports through the compositor.
+/// Click effects reach the export when the pointer stays as recorded (no other styling).
+#[test]
+fn click_effects_with_the_recorded_cursor() {
+    let export = |click: &str, name: &str| {
+        video_ops::edit(&EditParams {
+            end: Some(2.0),
+            output: out(name),
+            style: VideoStyleSpec {
+                cursor: Some(CursorSpec {
+                    mode: Some("recorded".into()),
+                    click: Some(click.into()),
+                    click_color: Some("#FF0000FF".into()),
+                    ..CursorSpec::default()
+                }),
+                ..VideoStyleSpec::default()
+            },
+            ..edit(recording())
+        })
+        .unwrap()
+    };
+    let ring = export("ring", "click-ring.mp4");
+    let none = export("none", "click-none.mp4");
+    assert!(ring.warnings.is_empty(), "{:?}", ring.warnings);
+    // The click is at 1 s at (200, 120).
+    let area = [150, 70, 100, 100];
+    let during = diff(
+        &frame_at(&ring.path, 1.15),
+        &frame_at(&none.path, 1.15),
+        area,
+    );
+    let before = diff(&frame_at(&ring.path, 0.5), &frame_at(&none.path, 0.5), area);
+    assert!(
+        during > before + 2.0,
+        "no click effect: {during} vs {before}"
+    );
+}
+
 #[test]
 fn edit_with_backdrop_and_auto_zoom() {
     let r = video_ops::edit(&EditParams {
