@@ -1,5 +1,24 @@
 [
   {
+    "version": "0.7.3",
+    "tag": "v0.7.3",
+    "date": "2026-11-30T13:24:02+01:00",
+    "changes": [
+      {
+        "kind": "New",
+        "text": "A bottom bar in the capture overlay picks Area, Screen, Window or Freeform, and switches between screenshot and recording"
+      },
+      {
+        "kind": "Fixed",
+        "text": "A big or full-screen selection no longer blocks drawing a new one: drag anywhere outside the handles to start over"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Windows installs from the MSI update themselves instead of saying the folder can't be changed"
+      }
+    ]
+  },
+  {
     "version": "0.7.2",
     "tag": "v0.7.2",
     "date": "2026-11-30T12:28:04+01:00",
