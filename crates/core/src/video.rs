@@ -535,10 +535,7 @@ impl VideoProject {
 
     /// No cuts, no visible markups and no styling: a stream copy reproduces it exactly.
     pub fn is_plain_trim(&self) -> bool {
-        self.cuts.is_empty()
-            && self.markups.iter().all(|m| m.hidden)
-            && !self.is_styled()
-            && !self.shows_clicks()
+        self.cuts.is_empty() && self.markups.iter().all(|m| m.hidden) && !self.is_styled()
     }
 
     /// Visible part of the source in whole pixels: the crop clamped to the frame (at least
@@ -590,9 +587,10 @@ impl VideoProject {
     }
 
     /// True when export must compose frames: a crop, an enabled backdrop, an enabled zoom,
-    /// a non-recorded cursor mode or a speed change.
+    /// a non-recorded cursor mode, click effects or a speed change.
     pub fn is_styled(&self) -> bool {
         self.crop.is_some()
+            || self.shows_clicks()
             || self.backdrop.enabled
             || self.zooms.iter().any(|z| !z.disabled)
             || self.cursor.mode != CursorMode::Recorded
@@ -691,6 +689,21 @@ mod tests {
         assert!(p.is_styled() && !p.is_plain_trim());
         let back: VideoProject = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(back, p);
+    }
+
+    #[test]
+    fn click_effects_are_composed() {
+        let mut p = VideoProject::new("a.mp4".into(), 10.0, 640, 480);
+        p.cursor.click_effect = ClickEffect::Ring;
+        assert!(!p.is_styled(), "no clicks recorded");
+        p.clicks = vec![Click {
+            t: 1.0,
+            x: 10.0,
+            y: 20.0,
+        }];
+        assert!(p.is_styled() && !p.is_plain_trim());
+        p.cursor.click_effect = ClickEffect::None;
+        assert!(!p.is_styled() && p.is_plain_trim());
     }
 
     #[test]

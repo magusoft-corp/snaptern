@@ -122,6 +122,20 @@ impl CursorTrack {
         self.samples.iter().any(|s| s.buttons != 0)
     }
 
+    /// [`Self::clicks`] in the pixels of a `width` × `height` video.
+    pub fn clicks_in(&self, width: u32, height: u32) -> Vec<Click> {
+        let sx = width as f32 / self.width.max(1) as f32;
+        let sy = height as f32 / self.height.max(1) as f32;
+        self.clicks()
+            .into_iter()
+            .map(|c| Click {
+                x: c.x * sx,
+                y: c.y * sy,
+                ..c
+            })
+            .collect()
+    }
+
     /// Every moment a button went down (a press while another button is held counts too).
     pub fn clicks(&self) -> Vec<Click> {
         let mut out = Vec::new();

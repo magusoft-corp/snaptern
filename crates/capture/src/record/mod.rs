@@ -231,7 +231,7 @@ impl Recorder {
             rec.audio = audio;
             match rec.start_segment() {
                 Ok(began) => {
-                    rec.clock.run_from(began);
+                    rec.start_clock(began);
                     last_err = None;
                     break;
                 }
@@ -271,8 +271,41 @@ impl Recorder {
         self.output.with_file_name(format!("{stem}.part{n}.mp4"))
     }
 
-    /// Spawns ffmpeg for the next segment; returns when capture began (input opened).
-    fn start_segment(&mut self) -> Result<Instant, CaptureError> {
+    /// Runs the timeline from `began`, or from when ffmpeg opens its input when it had not
+    /// yet (e.g. a Wayland stream whose first frame is late): the video starts there, and a
+    /// clock started earlier would put the cursor track out of step with it.
+    fn start_clock(&self, began: Option<Instant>) {
+        if let Some(began) = began {
+            self.clock.run_from(began);
+            return;
+        }
+        let (process, clock) = (Arc::clone(&self.process), Arc::clone(&self.clock));
+        let watch = move || loop {
+            {
+                let mut guard = process.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(p) = guard.as_mut() else { return };
+                if !p.is_running() {
+                    return;
+                }
+                if p.stderr_tail().contains("Input #0") {
+                    clock.run_from(Instant::now());
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        if let Err(e) = std::thread::Builder::new()
+            .name("record-start".into())
+            .spawn(watch)
+        {
+            log::warn!("{e}");
+            self.clock.run_from(Instant::now());
+        }
+    }
+
+    /// Spawns ffmpeg for the next segment; returns when capture began (input opened), or
+    /// `None` when ffmpeg had not opened its input after [`START_TIMEOUT`].
+    fn start_segment(&mut self) -> Result<Option<Instant>, CaptureError> {
         let path = self.segment_path(self.next_segment);
         self.next_segment += 1;
         let args = args::segment_args(&self.video, &self.audio, self.encoder, self.fps, &path);
@@ -312,7 +345,7 @@ impl Recorder {
             std::thread::sleep(Duration::from_millis(15));
         }
         self.segments.push(path);
-        Ok(began.unwrap_or(spawned))
+        Ok(began)
     }
 
     fn lock_process(&self) -> std::sync::MutexGuard<'_, Option<FfmpegProcess>> {
@@ -360,7 +393,7 @@ impl Recorder {
         match self.start_segment() {
             Ok(began) => {
                 self.paused = false;
-                self.clock.run_from(began);
+                self.start_clock(began);
             }
             Err(e) => {
                 log::error!("could not resume recording: {e}");

@@ -3,7 +3,8 @@
 //! A thread polls the pointer at ~60 Hz. Button edges come from an event source where the
 //! platform has one (XInput2 raw events on X11, "pressed since last poll" counters on macOS
 //! and Windows), so clicks shorter than the poll interval are not lost. On Wayland the
-//! position and shape come from the screen-cast stream's cursor metadata ([`CursorFeed`]).
+//! position and shape come from the screen-cast stream's cursor metadata ([`CursorFeed`])
+//! and the buttons from the mouse devices in `/dev/input` (readable by the `input` group).
 
 use super::Clock;
 pub use snaptern_core::cursor::{
@@ -263,7 +264,16 @@ impl Tracker {
         cursor_in_video: bool,
     ) -> Option<Tracker> {
         let mut source = match feed {
-            Some(feed) => Source::Feed(feed),
+            Some(feed) => {
+                let buttons = evdev::Buttons::open();
+                if buttons.is_none() {
+                    log::warn!(
+                        "clicks are not recorded: no readable mouse in /dev/input \
+                         (add the user to the input group)"
+                    );
+                }
+                Source::Feed(feed, buttons)
+            }
             None => Source::System(PointerSource::open()?),
         };
         let stop = Arc::new(AtomicBool::new(false));
@@ -311,22 +321,153 @@ impl Tracker {
 
 enum Source {
     System(PointerSource),
-    Feed(CursorFeed),
+    Feed(CursorFeed, Option<evdev::Buttons>),
 }
 
 impl Source {
     fn poll(&mut self) -> Option<Poll> {
         match self {
             Source::System(s) => s.poll(),
-            Source::Feed(feed) => {
+            Source::Feed(feed, buttons) => {
+                let (held, edges) = buttons.as_mut().map(|b| b.poll()).unwrap_or_default();
                 let f = *feed.lock().unwrap_or_else(|e| e.into_inner());
-                f.valid.then(|| Poll {
+                f.valid.then_some(Poll {
                     x: f.x,
                     y: f.y,
+                    buttons: held,
+                    edges,
                     shape: f.shape,
-                    ..Poll::default()
                 })
             }
+        }
+    }
+}
+
+/// Mouse buttons read from the input devices: Wayland gives apps no global pointer buttons.
+#[cfg(target_os = "linux")]
+mod evdev {
+    use super::Edge;
+    use std::fs::File;
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    const EV_KEY: u16 = 1;
+    const BTN_LEFT: u16 = 0x110;
+    const BTN_RIGHT: u16 = 0x111;
+    const BTN_MIDDLE: u16 = 0x112;
+    /// `KEY_MAX + 1` bits.
+    const KEY_BYTES: usize = 0x300 / 8;
+    const EVENT_SIZE: usize = std::mem::size_of::<libc::input_event>();
+
+    /// The devices with a left button (mice, touchpads) that this user may read.
+    pub(crate) struct Buttons {
+        devices: Vec<File>,
+        held: u8,
+    }
+
+    impl Buttons {
+        pub fn open() -> Option<Buttons> {
+            let devices: Vec<File> = std::fs::read_dir("/dev/input")
+                .ok()?
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("event"))
+                .filter_map(|e| {
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+                        .open(e.path())
+                        .ok()
+                })
+                .filter(has_left_button)
+                .collect();
+            (!devices.is_empty()).then_some(Buttons { devices, held: 0 })
+        }
+
+        /// Buttons held now and the changes since the previous poll.
+        pub fn poll(&mut self) -> (u8, Vec<Edge>) {
+            let mut edges = Vec::new();
+            let mut buf = [0u8; EVENT_SIZE * 64];
+            for device in &mut self.devices {
+                while let Ok(n) = device.read(&mut buf) {
+                    if n < EVENT_SIZE {
+                        break;
+                    }
+                    edges.extend(parse(&buf[..n]));
+                }
+            }
+            for e in &edges {
+                if e.down {
+                    self.held |= e.bit;
+                } else {
+                    self.held &= !e.bit;
+                }
+            }
+            (self.held, edges)
+        }
+    }
+
+    fn has_left_button(device: &File) -> bool {
+        let mut bits = [0u8; KEY_BYTES];
+        // EVIOCGBIT(EV_KEY, KEY_BYTES)
+        let request = (2u64 << 30)
+            | ((KEY_BYTES as u64) << 16)
+            | (u64::from(b'E') << 8)
+            | (0x20 + u64::from(EV_KEY));
+        // SAFETY: the kernel writes at most KEY_BYTES bytes into `bits`.
+        let r = unsafe { libc::ioctl(device.as_raw_fd(), request as _, bits.as_mut_ptr()) };
+        r >= 0 && bits[usize::from(BTN_LEFT / 8)] & (1 << (BTN_LEFT % 8)) != 0
+    }
+
+    /// Button edges in a buffer of `input_event`s (key repeats are ignored).
+    pub(super) fn parse(bytes: &[u8]) -> Vec<Edge> {
+        bytes
+            .as_chunks::<EVENT_SIZE>()
+            .0
+            .iter()
+            .filter_map(|e| {
+                let at = EVENT_SIZE - 8;
+                let kind = u16::from_ne_bytes([e[at], e[at + 1]]);
+                let code = u16::from_ne_bytes([e[at + 2], e[at + 3]]);
+                let value = i32::from_ne_bytes([e[at + 4], e[at + 5], e[at + 6], e[at + 7]]);
+                let bit = match code {
+                    BTN_LEFT => 1,
+                    BTN_RIGHT => 2,
+                    BTN_MIDDLE => 4,
+                    _ => return None,
+                };
+                (kind == EV_KEY && value != 2).then_some(Edge {
+                    bit,
+                    down: value == 1,
+                })
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn event(kind: u16, code: u16, value: i32) -> Vec<u8> {
+        let mut e = vec![0u8; EVENT_SIZE];
+        let at = EVENT_SIZE - 8;
+        e[at..at + 2].copy_from_slice(&kind.to_ne_bytes());
+        e[at + 2..at + 4].copy_from_slice(&code.to_ne_bytes());
+        e[at + 4..].copy_from_slice(&value.to_ne_bytes());
+        e
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod evdev {
+    use super::Edge;
+
+    pub(crate) struct Buttons;
+
+    impl Buttons {
+        pub fn open() -> Option<Buttons> {
+            None
+        }
+
+        pub fn poll(&mut self) -> (u8, Vec<Edge>) {
+            (0, Vec::new())
         }
     }
 }
@@ -723,6 +864,29 @@ mod tests {
                 .collect(),
             shape: shape::ARROW,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn evdev_button_events_become_edges() {
+        let mut bytes = evdev::event(1, 0x110, 1);
+        bytes.extend(evdev::event(0, 0, 0));
+        bytes.extend(evdev::event(1, 0x110, 2));
+        bytes.extend(evdev::event(1, 0x1e, 1));
+        bytes.extend(evdev::event(2, 0x110, 1));
+        bytes.extend(evdev::event(1, 0x111, 1));
+        bytes.extend(evdev::event(1, 0x110, 0));
+        assert_eq!(
+            evdev::parse(&bytes),
+            [
+                Edge { bit: 1, down: true },
+                Edge { bit: 2, down: true },
+                Edge {
+                    bit: 1,
+                    down: false
+                },
+            ]
+        );
     }
 
     #[test]

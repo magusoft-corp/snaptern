@@ -8,7 +8,8 @@
 use crate::cursor::{CursorSample, CursorTrack, shape};
 use crate::geom::Rect;
 use crate::video::{
-    ClickEffect, CursorSmoothing, CursorStyle, VideoProject, ZoomMotion, ZoomSegment, ZoomTarget,
+    ClickEffect, CursorMode, CursorSmoothing, CursorStyle, VideoProject, ZoomMotion, ZoomSegment,
+    ZoomTarget,
 };
 
 /// Critically/under/over-damped spring parameterised like SwiftUI.
@@ -789,6 +790,30 @@ fn remove_shakes(track: &CursorTrack) -> Vec<CursorSample> {
 }
 
 impl CursorPath {
+    /// What a composed frame draws of the cursor: the styled pointer when the track allows
+    /// it (editable recording, `Styled`), otherwise only the click effects, centred where the
+    /// recorded pointer clicked. `None` when there is nothing to draw.
+    pub fn for_project(project: &VideoProject, track: Option<&CursorTrack>) -> Option<CursorPath> {
+        let track = track.filter(|t| !t.samples.is_empty())?;
+        if project.cursor.mode == CursorMode::Styled && !track.cursor_in_video {
+            return Some(Self::build(track, &project.cursor, project));
+        }
+        if project.cursor.click_effect == ClickEffect::None {
+            return None;
+        }
+        let style = CursorStyle {
+            smoothing: CursorSmoothing::Off,
+            hide_when_idle: false,
+            loop_to_start: false,
+            ..project.cursor
+        };
+        let mut path = Self::build(track, &style, project);
+        for s in &mut path.samples {
+            s.opacity = 0.0;
+        }
+        Some(path)
+    }
+
     /// Filters shakes (reversals < 1.5 % within 100 ms), runs the spring chosen by
     /// `style.smoothing` with lag compensation, blends back to the raw position ±150 ms
     /// around button transitions and during drags (tip exact at every press), and applies

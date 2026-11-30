@@ -486,6 +486,9 @@ pub fn cursor_model(project: &VideoProject, track: Option<&CursorTrack>) -> Vide
         Some(_) if c.mode == CursorMode::Recorded => {
             "This recording has no pointer in its picture, so Recorded shows none. Choose Styled to draw it."
         }
+        Some(t) if c.click_effect != ClickEffect::None && !t.has_clicks() => {
+            "No clicks were recorded with this video, so there are no click effects to show."
+        }
         Some(_) => "",
     };
     VideoCursorModel {
@@ -751,13 +754,10 @@ struct Timelines {
 
 impl Timelines {
     fn build(project: &VideoProject, track: Option<&CursorTrack>) -> Self {
-        let cursor = track
-            .filter(|_| project.cursor.mode == CursorMode::Styled)
-            .map(|t| CursorPath::build(t, &project.cursor, project));
         Self {
             key: TimelineKey::of(project),
             camera: CameraTrack::build(project, track),
-            cursor,
+            cursor: CursorPath::for_project(project, track),
         }
     }
 
@@ -1132,7 +1132,10 @@ impl Editor {
         let mut st = self.state.borrow_mut();
         let mut sty = self.style.borrow_mut();
         match saved {
-            Some(project) => {
+            Some(mut project) => {
+                // Recorded with the video, not saved in the project.
+                project.clicks = std::mem::take(&mut st.project.clicks);
+                project.keys = std::mem::take(&mut st.project.keys);
                 st.next_id = project.markups.iter().map(|m| m.id).max().unwrap_or(0) + 1;
                 sty.opened = Some(Some(project.clone()));
                 st.project = project;
@@ -2373,5 +2376,108 @@ mod tests {
             corner[0] > 200 && corner[1] < 60 && corner[2] > 200,
             "{corner:?}"
         );
+    }
+
+    /// A black clip with a cursor track that sits still, then presses at 1.0 s.
+    fn cursor_clip(dir: &Path) -> Option<(PathBuf, CursorTrack)> {
+        let ffmpeg = snaptern_media::ffmpeg_path()?;
+        let clip = dir.join("cursor.mp4");
+        let ok = std::process::Command::new(ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("color=c=black:duration=2:size=640x360:rate=30")
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(&clip)
+            .status()
+            .ok()?
+            .success();
+        if !ok {
+            return None;
+        }
+        let sample = |t: f64, buttons: u8| snaptern_core::cursor::CursorSample {
+            t,
+            x: 320.0,
+            y: 180.0,
+            buttons,
+            shape: 0,
+        };
+        let track = CursorTrack {
+            version: snaptern_core::cursor::CURSOR_TRACK_VERSION,
+            width: 640,
+            height: 360,
+            samples: vec![sample(0.0, 0), sample(1.0, 1), sample(1.1, 0)],
+            cursor_in_video: false,
+        };
+        track
+            .save(&snaptern_core::cursor::cursor_track_path(&clip))
+            .unwrap();
+        Some((clip, track))
+    }
+
+    /// Light pixels in a square of `r` around (`x`, `y`).
+    fn bright_near(frame: &RgbaImage, x: u32, y: u32, r: u32) -> usize {
+        let (w, h) = frame.dimensions();
+        let mut n = 0;
+        for py in y.saturating_sub(r)..(y + r).min(h) {
+            for px in x.saturating_sub(r)..(x + r).min(w) {
+                let p = frame.get_pixel(px, py).0;
+                if p[0] > 60 && p[1] > 60 && p[2] > 60 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn styled_cursor_and_clicks_reach_the_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((clip, track)) = cursor_clip(dir.path()) else {
+            eprintln!("skipped: ffmpeg not found");
+            return;
+        };
+        let info = snaptern_media::probe(&clip).unwrap();
+        let mut p = VideoProject::new(clip, info.duration, info.width, info.height);
+        p.clicks = track.clicks();
+        p.cursor.mode = CursorMode::Styled;
+        p.cursor.click_effect = ClickEffect::Ripple;
+        p.cursor.size = 2.0;
+        let output = dir.path().join("styled.mp4");
+        export_styled(&p, &ExportOptions::default(), &output, &mut |_| true).unwrap();
+        let before = snaptern_media::extract_frame(&output, 0.5, 640).unwrap();
+        let during = snaptern_media::extract_frame(&output, 1.2, 640).unwrap();
+        let cursor = bright_near(&before, 330, 200, 30);
+        assert!(cursor > 20, "no cursor drawn: {cursor}");
+        let ring_before = bright_near(&before, 320, 180, 80) - cursor;
+        let ring = bright_near(&during, 320, 180, 80);
+        assert!(
+            ring > ring_before + 50,
+            "no click effect: {ring} vs {ring_before}"
+        );
+    }
+
+    #[test]
+    fn recorded_cursor_clicks_reach_a_styled_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((clip, track)) = cursor_clip(dir.path()) else {
+            eprintln!("skipped: ffmpeg not found");
+            return;
+        };
+        let info = snaptern_media::probe(&clip).unwrap();
+        let mut p = VideoProject::new(clip, info.duration, info.width, info.height);
+        p.clicks = track.clicks();
+        p.cursor.mode = CursorMode::Recorded;
+        p.cursor.click_effect = ClickEffect::Ripple;
+        p.backdrop.enabled = true;
+        p.backdrop.padding = 0.0;
+        p.backdrop.corner_radius = 0.0;
+        p.backdrop.shadow = 0.0;
+        assert!(p.is_styled());
+        let output = dir.path().join("recorded.mp4");
+        export_styled(&p, &ExportOptions::default(), &output, &mut |_| true).unwrap();
+        let out = snaptern_media::probe(&output).unwrap();
+        let during = snaptern_media::extract_frame(&output, 1.2, out.width).unwrap();
+        let (cx, cy) = (out.width / 2, out.height / 2);
+        let ring = bright_near(&during, cx, cy, 80);
+        assert!(ring > 50, "no click effect: {ring}");
     }
 }
