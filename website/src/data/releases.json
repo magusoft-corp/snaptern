@@ -1,5 +1,52 @@
 [
   {
+    "version": "0.7.2",
+    "tag": "v0.7.2",
+    "date": "2026-11-30T12:28:04+01:00",
+    "changes": [
+      {
+        "kind": "New",
+        "text": "Setting to close the editor after copying (Settings › General › After Capture)"
+      },
+      {
+        "kind": "New",
+        "text": "Thicker 8 px default stroke, rounded rectangle corners and bigger heads on long arrows"
+      },
+      {
+        "kind": "Faster",
+        "text": "Scrolling capture preview stitches up to 16x faster and uses a fifth of the memory"
+      },
+      {
+        "kind": "Faster",
+        "text": "Large images open in the editor up to 6x faster"
+      },
+      {
+        "kind": "Faster",
+        "text": "Smoother dragging of annotations, especially spotlight, blur and shadows"
+      },
+      {
+        "kind": "Faster",
+        "text": "Panning a zoomed image only redraws the newly exposed edges"
+      },
+      {
+        "kind": "Faster",
+        "text": "Image export with a backdrop, video export, scrub previews and thumbnails"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Selection handles sit just outside the shape instead of covering the stroke you are adjusting"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Dragging a corner past the opposite edge flips the shape instead of getting stuck"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Pen, highlighter and step tools draw over a selected shape instead of grabbing it"
+      }
+    ]
+  },
+  {
     "version": "0.7.1",
     "tag": "v0.7.1",
     "date": "2026-11-29T21:32:25+01:00",

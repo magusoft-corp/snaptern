@@ -44,6 +44,7 @@ Snaptern is also an image viewer: open one or more images and use ← / → to m
 | C | Crop | I | Color picker |
 
 Shift keeps lines at 45° and shapes square.
+Drag the handles just outside a selected shape to resize it; a corner dragged past the opposite edge flips the shape. Pen, highlighter and step always draw, even over a selected shape.
 The inspector on the right sets color, width, fill, opacity, line style, hand-drawn style and shadow.
 **Backdrop** adds a wallpaper, gradient, color or picture background, padding, corners, inset and shadow.
 **Color** shows the picked color as HEX, RGB, HSL and OKLCH and checks contrast (WCAG and APCA).
@@ -53,7 +54,7 @@ Paste or drop another image to combine screenshots on one canvas.
 - **Remove background** cuts out the subject.
 - **Pin** keeps a screenshot floating above other windows. Scroll to resize it and press Esc to close it.
 
-Cmd+Z undoes, Cmd+C copies, Cmd+S saves, and Shift+Cmd+S saves a `.snaptern` project that stays editable later.
+Cmd+Z undoes, Cmd+C copies (with **Close the editor after copying** in Settings › General the window then closes), Cmd+S saves, and Shift+Cmd+S saves a `.snaptern` project that stays editable later.
 
 ## Edit a recording
 
