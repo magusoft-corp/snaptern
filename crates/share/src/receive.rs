@@ -375,12 +375,19 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
 fn handle(stream: TcpStream, id: u64, shared: &Arc<Shared>) -> Result<(), Error> {
     let cancel = Arc::new(AtomicBool::new(false));
     let mut c = conn::accept_as_server(stream, cancel.clone())?;
-    conn::exchange_paired_keys(&mut c)?;
     // Galaxy phones sometimes send their own consent frame before the introduction.
-    let SharingFrame::Introduction { files, texts } = c
-        .reader
-        .next_sharing_where(|f| matches!(f, SharingFrame::Introduction { .. }))?
-    else {
+    let introduction = conn::exchange_paired_keys(&mut c).and_then(|()| {
+        c.reader
+            .next_sharing_where(|f| matches!(f, SharingFrame::Introduction { .. }))
+    });
+    let SharingFrame::Introduction { files, texts } = (match introduction {
+        Ok(f) => f,
+        Err(e) => {
+            // Say goodbye properly so the phone ends its side instead of waiting.
+            c.writer.disconnect();
+            return Err(e);
+        }
+    }) else {
         unreachable!("only introductions are accepted")
     };
     if files.is_empty() || !texts.is_empty() {
@@ -599,6 +606,138 @@ mod tests {
             name: name.into(),
             kind,
         }
+    }
+
+    /// Galaxy order seen in a 500 MB transfer: introduction, its own consent, a progress
+    /// update, then the file with a bandwidth-upgrade retry and keep-alives in between.
+    #[test]
+    fn ignores_upgrade_retries_and_keep_alives_between_file_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut config = ReceiverConfig::new(device("Desk", DeviceKind::Laptop), dir.path().into());
+        config.advertise = false;
+        config.bind = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        config.port = 0;
+        let receiver = Receiver::start(config, move |e| {
+            let _ = tx.send(e);
+        })
+        .unwrap();
+        let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, receiver.port())).unwrap();
+        let mut phone = connect_as_client(
+            stream,
+            &device("Galaxy", DeviceKind::Phone),
+            device("Desk", DeviceKind::Laptop),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        conn::exchange_paired_keys(&mut phone).unwrap();
+        let w = phone.writer.clone();
+        let body: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
+        let (payload_id, size) = (77, body.len() as i64);
+        w.send_sharing(&SharingFrame::Introduction {
+            files: vec![FileMetadata {
+                name: "clip.mp4".into(),
+                kind: 2,
+                payload_id,
+                size,
+                mime_type: "video/mp4".into(),
+                id: 9,
+            }],
+            texts: Vec::new(),
+        })
+        .unwrap();
+        w.send_sharing(&SharingFrame::Response(Consent::Accept))
+            .unwrap();
+        let wait = Duration::from_secs(10);
+        let request = loop {
+            if let ReceiveEvent::Request(r) = rx.recv_timeout(wait).unwrap() {
+                break r;
+            }
+        };
+        receiver.respond(request.id, true);
+        phone
+            .reader
+            .next_sharing_where(|f| matches!(f, SharingFrame::Response(_)))
+            .unwrap();
+        w.send_sharing(&SharingFrame::Other(7)).unwrap();
+        let half = body.len() / 2;
+        let chunk = |offset: usize, data: &[u8], flags| {
+            OfflineFrame::PayloadTransfer(PayloadTransfer {
+                id: payload_id,
+                payload_type: offline::PAYLOAD_FILE,
+                total_size: size,
+                offset: offset as i64,
+                flags,
+                body: data.to_vec(),
+                control: false,
+            })
+        };
+        w.send(&chunk(0, &body[..half], 0)).unwrap();
+        w.send(&OfflineFrame::Other(12)).unwrap();
+        w.send(&OfflineFrame::KeepAlive { ack: false }).unwrap();
+        w.send(&chunk(half, &body[half..], 0)).unwrap();
+        w.send(&chunk(body.len(), &[], offline::FLAG_LAST_CHUNK))
+            .unwrap();
+        let paths = loop {
+            match rx.recv_timeout(wait).unwrap() {
+                ReceiveEvent::Received { paths, .. } => break paths,
+                ReceiveEvent::Failed { error, .. } => panic!("{error}"),
+                _ => {}
+            }
+        };
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), body);
+    }
+
+    /// A Galaxy that stops waiting for its user sends its answer and hangs up before the
+    /// empty closing chunk; the sender must still read the answer.
+    #[test]
+    fn sender_reads_an_answer_cut_short_by_a_hang_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shot.png");
+        std::fs::write(&file, b"png").unwrap();
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let phone = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut c = conn::accept_as_server(stream, Arc::new(AtomicBool::new(false))).unwrap();
+            conn::exchange_paired_keys(&mut c).unwrap();
+            c.reader
+                .next_sharing_where(|f| matches!(f, SharingFrame::Introduction { .. }))
+                .unwrap();
+            let answer = SharingFrame::Response(Consent::TimedOut).encode();
+            c.writer
+                .send(&OfflineFrame::PayloadTransfer(PayloadTransfer {
+                    id: 5,
+                    payload_type: offline::PAYLOAD_BYTES,
+                    total_size: answer.len() as i64,
+                    offset: 0,
+                    flags: 0,
+                    body: answer,
+                    control: false,
+                }))
+                .unwrap();
+            c.writer.disconnect();
+            c.reader.drain(Duration::from_secs(2));
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _t = crate::send_files(
+            vec![addr],
+            device("Desk", DeviceKind::Laptop),
+            device("Galaxy", DeviceKind::Phone),
+            vec![file],
+            move |e| {
+                let _ = tx.send(e);
+            },
+        );
+        let end = loop {
+            match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                crate::SendEvent::Failed(why) => break why,
+                crate::SendEvent::Sent | crate::SendEvent::Declined(_) => panic!("wrong end"),
+                _ => {}
+            }
+        };
+        assert!(end.contains("stopped waiting"), "{end}");
+        phone.join().unwrap();
     }
 
     /// A Galaxy S24 (Android 17) sometimes sends its own consent frame and a progress

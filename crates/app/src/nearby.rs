@@ -766,8 +766,12 @@ fn refresh_settings() {
     });
 }
 
+/// Galaxy and Pixel phones leave Wi-Fi while their share sheet is open when sharing with
+/// Apple devices is on, so they can't find computers on the network.
+const PHONE_TIP: &str = " A phone that doesn't list this computer: close and reopen its share sheet, or turn off “Share with Apple devices” in its Quick Share settings so it stays on Wi-Fi.";
+
 fn receive_status() -> String {
-    RECEIVING.with(|r| match r.borrow().as_ref() {
+    let status = RECEIVING.with(|r| match r.borrow().as_ref() {
         None => "Off: nobody can send files to this computer.".into(),
         Some(r) => match r.until {
             Some(until) => {
@@ -784,7 +788,12 @@ fn receive_status() -> String {
                 r.name
             ),
         },
-    })
+    });
+    if RECEIVING.with(|r| r.borrow().is_some()) {
+        status + PHONE_TIP
+    } else {
+        status
+    }
 }
 
 fn airdrop_status() -> (bool, String) {
@@ -1143,8 +1152,10 @@ const WAKE_HINT: &str = "Nearby Android phones and tablets appear by themselves 
 fn hidden_note(count: usize) -> String {
     match count {
         0 => String::new(),
-        1 => "A device nearby is hidden. On it, open Quick Share and set who can share with it to Everyone.".into(),
-        n => format!("{n} devices nearby are hidden. On the one you want, open Quick Share and set who can share with it to Everyone."),
+        // Phones set to Everyone also announce themselves hidden until the Bluetooth
+        // wake-up reaches them, which takes a few seconds.
+        1 => "A device nearby is hidden. If its Quick Share is visible to everyone, it appears in a few seconds; otherwise open Quick Share on it and set who can share with it to Everyone.".into(),
+        n => format!("{n} devices nearby are hidden. Those visible to everyone appear in a few seconds; on the others, open Quick Share and set who can share with it to Everyone."),
     }
 }
 

@@ -71,6 +71,8 @@ pub enum Error {
     Declined,
     #[error("cancelled")]
     Cancelled,
+    #[error("the other device didn't answer in time")]
+    TimedOut,
     #[error("network discovery failed: {0}")]
     Mdns(String),
     #[error("{0}")]

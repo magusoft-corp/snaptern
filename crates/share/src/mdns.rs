@@ -285,12 +285,24 @@ impl Advertiser {
             .register(service.clone())
             .map_err(|e| Error::Mdns(e.to_string()))?;
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        // A name taken by another responder gets renamed to "… (2)", which phones don't
+        // read as a Quick Share endpoint; say so in the log instead of failing silently.
+        let monitor = daemon.monitor().ok();
         let thread = std::thread::Builder::new()
             .name("nearby-announce".into())
             .spawn(move || {
                 let started = std::time::Instant::now();
                 let delay = || reannounce_delay(started.elapsed());
                 while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(delay()) {
+                    for event in monitor.iter().flat_map(|m| m.try_iter()) {
+                        if let mdns_sd::DaemonEvent::NameChange(c) = event {
+                            log::warn!(
+                                "mDNS: {} was renamed to {} because the name is taken",
+                                c.original,
+                                c.new_name
+                            );
+                        }
+                    }
                     // Registering the same service again announces it right away.
                     if let Err(e) = daemon.register(service.clone()) {
                         log::debug!("mDNS: announcing again failed: {e}");

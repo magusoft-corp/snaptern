@@ -11,6 +11,10 @@ use crate::Error;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const SERVICE_UUID: &str = "0000fe2c-0000-1000-8000-00805f9b34fb";
 
+/// Advertising interval of the wake-up, in milliseconds.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const INTERVAL_MS: u32 = 100;
+
 /// The 24 service-data bytes: a fixed "someone is sharing" header, then ten random bytes.
 pub fn service_data() -> Vec<u8> {
     let mut data = vec![0xFC, 0x12, 0x8E, 0x01, 0x42, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -83,6 +87,18 @@ mod linux {
         #[zbus(property, name = "Type")]
         fn kind(&self) -> String {
             "broadcast".into()
+        }
+
+        /// 100 ms instead of BlueZ's default 1.28 s: Android scans in short windows, and
+        /// a sparse beacon took a Galaxy S24 14-28 s to notice (rquickshare: ~3 s).
+        #[zbus(property)]
+        fn min_interval(&self) -> u32 {
+            super::INTERVAL_MS
+        }
+
+        #[zbus(property)]
+        fn max_interval(&self) -> u32 {
+            super::INTERVAL_MS
         }
 
         #[zbus(property)]
@@ -191,5 +207,14 @@ mod tests {
         assert_eq!(&a[..5], &[0xFC, 0x12, 0x8E, 0x01, 0x42]);
         assert!(a[5..14].iter().all(|&x| x == 0));
         assert_ne!(a[14..], b[14..], "the tail is random");
+    }
+
+    /// The beacon must fit a legacy advertisement (31 bytes): BlueZ sends anything larger
+    /// as an extended advertisement, which phones scanning for Quick Share don't hear.
+    #[test]
+    fn beacon_fits_a_legacy_advertisement() {
+        // AD structure: length, type 0x16 (service data), 16-bit UUID, data.
+        let ad = 1 + 1 + 2 + super::service_data().len();
+        assert!(ad <= 31, "{ad} bytes");
     }
 }

@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 const CHUNK: usize = 512 * 1024;
 /// Per address; a device may announce several and only some are reachable.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long the receiving user has to accept (`kReadResponseFrameTimeout` in Google's
+/// Nearby Sharing).
+const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 
 /// Progress of one transfer, in order. Exactly one of `Sent`, `Declined`, `Cancelled` or
 /// `Failed` ends it.
@@ -133,10 +136,16 @@ fn run(
             texts: Vec::new(),
         })?;
         on_event(SendEvent::WaitingForAccept { pin: c.pin.clone() });
+        // Google's senders wait 60 s for the answer; keep-alives alone don't extend it.
+        c.reader.set_deadline(Some(Instant::now() + ANSWER_LIMIT));
         let answer = c
             .reader
             .next_sharing_where(|f| matches!(f, SharingFrame::Response(_)));
+        c.reader.set_deadline(None);
         match answer {
+            Err(Error::Closed) => Err(Error::Protocol(
+                "the other device closed the request before answering",
+            )),
             // A cancel frame from the receiver means no; our own cancel stays a cancel.
             Err(Error::Cancelled) if !cancel.load(Ordering::Relaxed) => Err(Error::Declined),
             Err(e) => Err(e),
@@ -147,9 +156,9 @@ fn run(
             Ok(SharingFrame::Response(Consent::UnsupportedType)) => Err(Error::Protocol(
                 "the other device can't receive this kind of file",
             )),
-            Ok(SharingFrame::Response(Consent::TimedOut)) => {
-                Err(Error::Protocol("the other device didn't answer in time"))
-            }
+            Ok(SharingFrame::Response(Consent::TimedOut)) => Err(Error::Protocol(
+                "the other device stopped waiting for someone to accept",
+            )),
             Ok(_) => Err(Error::Declined),
         }
     })();

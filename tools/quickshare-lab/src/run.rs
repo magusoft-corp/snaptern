@@ -307,6 +307,10 @@ impl Run {
                         }
                         Err(e) => ev!("ble", "warn", "Snaptern wake-up failed: {e}"),
                     },
+                    Wake::Slow => match ble::advertise_slow() {
+                        Ok(a) => guards.push(Box::new(a)),
+                        Err(e) => ev!("ble", "warn", "old-style wake-up failed: {e}"),
+                    },
                     Wake::Aggressive => match ble::advertise_aggressive() {
                         Ok(a) => guards.push(Box::new(a)),
                         Err(e) => ev!("ble", "warn", "aggressive wake-up failed: {e}"),

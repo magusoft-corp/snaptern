@@ -323,8 +323,70 @@ impl AdvObject {
     }
 }
 
+const SLOW_PATH: &str = "/org/snaptern/qslab/advertisement1";
+
+/// What Snaptern sent before round 2: a broadcast with BlueZ's default interval (1.28 s).
+struct SlowAdv {
+    data: Vec<u8>,
+}
+
+#[zbus::interface(name = "org.bluez.LEAdvertisement1")]
+impl SlowAdv {
+    fn release(&self) {}
+
+    #[zbus(property, name = "Type")]
+    fn kind(&self) -> String {
+        "broadcast".into()
+    }
+
+    #[zbus(property)]
+    fn service_data(&self) -> HashMap<String, OwnedValue> {
+        let v = OwnedValue::try_from(Value::from(self.data.clone())).unwrap();
+        HashMap::from([(FE2C.to_string(), v)])
+    }
+}
+
+/// The wake-up as Snaptern sent it before round 2 (no interval set: 1.28 s).
+pub fn advertise_slow() -> Result<Advertisement, String> {
+    let data = snaptern_share::lab::wake_service_data();
+    let conn = zbus::blocking::connection::Builder::system()
+        .map_err(|e| e.to_string())?
+        .method_timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let (adapter, _) = adapter(&conn)?;
+    conn.object_server()
+        .at(SLOW_PATH, SlowAdv { data: data.clone() })
+        .map_err(|e| e.to_string())?;
+    let m = Proxy::new(
+        &conn,
+        "org.bluez",
+        adapter.as_str().to_owned(),
+        "org.bluez.LEAdvertisingManager1",
+    )
+    .map_err(|e| e.to_string())?;
+    let options: HashMap<&str, Value> = HashMap::new();
+    m.call_method(
+        "RegisterAdvertisement",
+        &(ObjectPath::from_static_str_unchecked(SLOW_PATH), options),
+    )
+    .map_err(|e| e.to_string())?;
+    ev!(
+        "ble",
+        "info",
+        "old-style wake-up advertising: broadcast, default interval, {}",
+        hex(&data)
+    );
+    Ok(Advertisement {
+        conn,
+        adapter,
+        path: SLOW_PATH,
+    })
+}
+
 /// The "aggressive" wake-up: rquickshare's fixed bytes, connectable, UUID listed, 100 ms.
 pub struct Advertisement {
+    path: &'static str,
     conn: Connection,
     adapter: OwnedObjectPath,
 }
@@ -369,7 +431,11 @@ pub fn advertise_aggressive() -> Result<Advertisement, String> {
         "aggressive wake-up advertising: peripheral, UUID FE2C, 100 ms, {}",
         hex(&data)
     );
-    Ok(Advertisement { conn, adapter })
+    Ok(Advertisement {
+        conn,
+        adapter,
+        path: ADV_PATH,
+    })
 }
 
 impl Drop for Advertisement {
@@ -382,9 +448,10 @@ impl Drop for Advertisement {
         ) {
             let _ = m.call_method(
                 "UnregisterAdvertisement",
-                &(ObjectPath::from_static_str_unchecked(ADV_PATH),),
+                &(ObjectPath::from_static_str_unchecked(self.path),),
             );
         }
-        let _ = self.conn.object_server().remove::<AdvObject, _>(ADV_PATH);
+        let _ = self.conn.object_server().remove::<AdvObject, _>(self.path);
+        let _ = self.conn.object_server().remove::<SlowAdv, _>(self.path);
     }
 }

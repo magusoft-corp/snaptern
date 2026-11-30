@@ -45,6 +45,8 @@ pub enum Wake {
     None,
     /// The app's Bluetooth wake-up (BlueZ broadcast, random tail).
     Snaptern,
+    /// Snaptern's wake-up before round 2: broadcast at BlueZ's default 1.28 s interval.
+    Slow,
     /// rquickshare's exact bytes, connectable "peripheral" type, service UUID listed,
     /// 100 ms interval.
     Aggressive,
@@ -116,6 +118,65 @@ const PHONE_RESULT_SEND: &[&str] = &[
 ];
 
 const YES_NO: &[&str] = &["Yes", "No", "Not shown"];
+
+const APPLE: Question = Question {
+    id: "apple_toggle",
+    text: "Phone's Quick Share setting 'Share with Apple devices' during this attempt:",
+    options: &["ON", "OFF", "Not sure"],
+};
+
+const RECEIVE_QUESTIONS_2: &[Question] = &[
+    Question {
+        id: "seen",
+        text: "Did the lab's computer name appear in the phone's Quick Share list? How fast?",
+        options: SEEN_OPTIONS,
+    },
+    Question {
+        id: "phone_result",
+        text: "What happened on the phone after tapping it?",
+        options: PHONE_RESULT_RECEIVE,
+    },
+    APPLE,
+    Question {
+        id: "notes",
+        text: "Anything else (messages on the phone, Wi-Fi icon changes)?",
+        options: &[],
+    },
+];
+
+const SEND_QUESTIONS_2: &[Question] = &[
+    Question {
+        id: "phone_result",
+        text: "What happened on the phone?",
+        options: &[
+            "Received - file saved on phone",
+            "Request shown, I declined",
+            "Request shown, it disappeared / failed",
+            "No request appeared on the phone",
+        ],
+    },
+    Question {
+        id: "prompt_secs",
+        text: "If a request appeared, how long after pressing Start?",
+        options: &[
+            "Under 5 s",
+            "5-15 s",
+            "15-30 s",
+            "More than 30 s",
+            "Did not appear",
+        ],
+    },
+    Question {
+        id: "lab_message",
+        text: "If it failed: what did the lab's status/log say at the end (copy the FAILED line or describe)?",
+        options: &[],
+    },
+    Question {
+        id: "notes",
+        text: "Anything else?",
+        options: &[],
+    },
+];
 
 const RECEIVE_QUESTIONS: &[Question] = &[
     Question {
@@ -218,8 +279,169 @@ const SEND_STEPS: &[&str] = &[
 
 pub const ALL: &[Scenario] = &[
     Scenario {
+        id: "V1",
+        group: "Round 2 · Verify the fixes",
+        title: "Receive: fixed Snaptern, 'Share with Apple devices' OFF - run 5 times",
+        goal: "Confirms the frame-order fix: the Galaxy sometimes sends its consent before the file list, which made Snaptern drop the connection. Expect every attempt to arrive.",
+        direction: Direction::Receive,
+        engine: Engine::Snaptern,
+        announce: Announce::Builtin,
+        wake: Wake::None,
+        payload: Payload::None,
+        accept_delay: 0,
+        setup: &[
+            "Quit the Snaptern app (or turn its Receive off) so the phone only lists the lab.",
+            "Phone: same Wi-Fi, Bluetooth on, Quick Share visibility Everyone, 'Share with Apple devices' OFF.",
+        ],
+        steps: &[
+            "Press Enter, then send a photo from the phone to the lab's name.",
+            "Press s when the phone says done (or fails), answer, and repeat until you have 5 attempts.",
+        ],
+        questions: RECEIVE_QUESTIONS_2,
+    },
+    Scenario {
+        id: "V2",
+        group: "Round 2 · Verify the fixes",
+        title: "Receive with 'Share with Apple devices' ON - run 2 times",
+        goal: "Checks whether the phone leaves Wi-Fi while the share sheet is open when sharing with Apple devices is on (round 1 suggested so).",
+        direction: Direction::Receive,
+        engine: Engine::Snaptern,
+        announce: Announce::Builtin,
+        wake: Wake::None,
+        payload: Payload::None,
+        accept_delay: 0,
+        setup: &["Phone: 'Share with Apple devices' ON, everything else as in V1."],
+        steps: &[
+            "Press Enter, open the share sheet on a photo, Quick Share, and watch the phone's Wi-Fi icon.",
+            "Tap the lab's name if it appears (wait up to 60 s, do not reopen the sheet). Press s, answer. Repeat once.",
+        ],
+        questions: RECEIVE_QUESTIONS_2,
+    },
+    Scenario {
+        id: "V3",
+        group: "Round 2 · Verify the fixes",
+        title: "Receive a big video, computer accepts after 45 s - run 2 times",
+        goal: "Round 1 never really tested this (an old receiver accepted at once). Shows what the phone does while waiting for the computer and whether a large transfer completes.",
+        direction: Direction::Receive,
+        engine: Engine::Snaptern,
+        announce: Announce::Builtin,
+        wake: Wake::None,
+        payload: Payload::None,
+        accept_delay: 45,
+        setup: &["'Share with Apple devices' OFF. A video of 100 MB or more on the phone."],
+        steps: &[
+            "Press Enter, share the video to the lab's name. The lab accepts after 45 s - leave the phone alone.",
+            "Wait until the phone says done or fails. Press s, answer. Repeat once.",
+        ],
+        questions: RECEIVE_QUESTIONS_2,
+    },
+    Scenario {
+        id: "V4",
+        group: "Round 2 · Verify the fixes",
+        title: "Send, phone idle: NEW Bluetooth wake-up (100 ms) - run 3 times",
+        goal: "Snaptern's wake-up now repeats every 100 ms instead of every 1.28 s; rquickshare (which woke the phone in ~3 s) was the reference. Expect the request within a few seconds.",
+        direction: Direction::Send,
+        engine: Engine::Snaptern,
+        announce: Announce::None,
+        wake: Wake::Snaptern,
+        payload: Payload::Small,
+        accept_delay: 0,
+        setup: &[
+            "Phone unlocked on the HOME SCREEN, Quick Share not open, phone ~1 m from the computer.",
+            "Wait 3 minutes after any other send scenario before each attempt (the phone remembers recent wake-ups). Alternate V4 and V5.",
+        ],
+        steps: &[
+            "Press Enter. When the request appears on the phone, tap Accept.",
+            "Press s when the phone has the file (or after 60 s), answer.",
+        ],
+        questions: SEND_QUESTIONS_2,
+    },
+    Scenario {
+        id: "V5",
+        group: "Round 2 · Verify the fixes",
+        title: "Send, phone idle: OLD Bluetooth wake-up (1.28 s) - run 3 times",
+        goal: "The same send with the wake-up as Snaptern sent it before, for comparison with V4.",
+        direction: Direction::Send,
+        engine: Engine::Snaptern,
+        announce: Announce::None,
+        wake: Wake::Slow,
+        payload: Payload::Small,
+        accept_delay: 0,
+        setup: &[
+            "Same as V4: phone on the home screen, ~1 m away, 3 minutes after the previous send. Alternate V4 and V5.",
+        ],
+        steps: &[
+            "Press Enter. When the request appears on the phone, tap Accept.",
+            "Press s when the phone has the file (or after 60 s), answer.",
+        ],
+        questions: SEND_QUESTIONS_2,
+    },
+    Scenario {
+        id: "V6",
+        group: "Round 2 · Verify the fixes",
+        title: "Send, wait about 25 s before accepting - run 2 times",
+        goal: "Round 1: the phone dropped the request after 30 s and Snaptern only said 'closed the connection'. Shows the phone's real time limit and that Snaptern now reports why.",
+        direction: Direction::Send,
+        engine: Engine::Snaptern,
+        announce: Announce::None,
+        wake: Wake::Snaptern,
+        payload: Payload::Large,
+        accept_delay: 0,
+        setup: &["Phone unlocked; you may open Quick Share on it to speed things up."],
+        steps: &[
+            "Press Enter. When the request appears, count 25 s, then tap Accept (attempt 2: wait 35 s instead).",
+            "Wait until done or failed, press s, answer (copy the lab's FAILED line if any).",
+        ],
+        questions: SEND_QUESTIONS_2,
+    },
+    Scenario {
+        id: "V7",
+        group: "Round 2 · Verify the fixes",
+        title: "Send, then DECLINE on the phone - run once",
+        goal: "Checks Snaptern reports a decline as a decline.",
+        direction: Direction::Send,
+        engine: Engine::Snaptern,
+        announce: Announce::None,
+        wake: Wake::Snaptern,
+        payload: Payload::Small,
+        accept_delay: 0,
+        setup: &["Phone unlocked."],
+        steps: &["Press Enter. When the request appears, tap Decline. Press s, answer."],
+        questions: SEND_QUESTIONS_2,
+    },
+    Scenario {
+        id: "V8",
+        group: "Round 2 · Verify the fixes",
+        title: "Receive: Wi-Fi-only announcement (optional, 2 times)",
+        goal: "Round 1 could not compare announcers (old receivers kept answering). Same as V1 with the announcement limited to the Wi-Fi address.",
+        direction: Direction::Receive,
+        engine: Engine::Snaptern,
+        announce: Announce::WifiOnly,
+        wake: Wake::None,
+        payload: Payload::None,
+        accept_delay: 0,
+        setup: &["As V1 ('Share with Apple devices' OFF)."],
+        steps: RECEIVE_STEPS,
+        questions: RECEIVE_QUESTIONS_2,
+    },
+    Scenario {
+        id: "V9",
+        group: "Round 2 · Verify the fixes",
+        title: "Receive: Avahi announcement (optional, 2 times)",
+        goal: "Same as V1 with the system's Avahi daemon announcing instead of Snaptern's own responder.",
+        direction: Direction::Receive,
+        engine: Engine::Snaptern,
+        announce: Announce::Avahi,
+        wake: Wake::None,
+        payload: Payload::None,
+        accept_delay: 0,
+        setup: &["As V1 ('Share with Apple devices' OFF)."],
+        steps: RECEIVE_STEPS,
+        questions: RECEIVE_QUESTIONS_2,
+    },
+    Scenario {
         id: "E1",
-        group: "0 · Baseline",
+        group: "Round 1 · 0 · Baseline",
         title: "Radio check: what the phone sends when you open Quick Share",
         goal: "Records the phone's Bluetooth beacons and mDNS queries and whether it stays on Wi-Fi while the share sheet is open. Nothing is announced by the computer.",
         direction: Direction::Observe,
@@ -241,7 +463,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         id: "R1",
-        group: "A · Phone → computer",
+        group: "Round 1 · A · Phone → computer",
         title: "Receive: Snaptern as shipped",
         goal: "Baseline. The app's receiver and its mDNS announcement on all real interfaces (Wi-Fi, mobile broadband, IPv6).",
         direction: Direction::Receive,
@@ -256,7 +478,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         id: "R2",
-        group: "A · Phone → computer",
+        group: "Round 1 · A · Phone → computer",
         title: "Receive: Wi-Fi-only announcement + re-announce on phone beacon",
         goal: "Same receiver, announced only with the Wi-Fi IPv4 address and re-announced the moment the phone's Bluetooth beacon is heard.",
         direction: Direction::Receive,
@@ -271,7 +493,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         id: "R3",
-        group: "A · Phone → computer",
+        group: "Round 1 · A · Phone → computer",
         title: "Receive: announced through the system's Avahi daemon",
         goal: "Same receiver, announced by Avahi (the system mDNS service) instead of an in-app responder that shares port 5353 with it.",
         direction: Direction::Receive,
@@ -286,7 +508,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         id: "R4",
-        group: "A · Phone → computer",
+        group: "Round 1 · A · Phone → computer",
         title: "Receive: rquickshare (reference implementation)",
         goal: "An independent open-source implementation on the same computer and network. If this works where Snaptern fails, the difference is in Snaptern.",
         direction: Direction::Receive,
@@ -301,7 +523,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         id: "R5",
-        group: "A · Phone → computer",
+        group: "Round 1 · A · Phone → computer",
         title: "Receive: big video, computer waits 45 s before accepting",
         goal: "Keeps the connection idle at the consent step longer than Android's keep-alive timeout, then moves a large file. Tests keep-alives and throughput.",
         direction: Direction::Receive,
@@ -323,7 +545,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         id: "R6",
-        group: "A · Phone → computer",
+        group: "Round 1 · A · Phone → computer",
         title: "Receive: phone's 'Share with Apple devices' turned OFF",
         goal: "Recent Pixel and Galaxy phones leave Wi-Fi when the share sheet opens if sharing with Apple devices is on. Repeats R1 with it off.",
         direction: Direction::Receive,
@@ -341,7 +563,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         id: "S1",
-        group: "B · Computer → phone",
+        group: "Round 1 · B · Computer → phone",
         title: "Send: Snaptern, phone's Quick Share screen open, no Bluetooth",
         goal: "Baseline send when the phone is already discoverable. Isolates discovery and the protocol from the Bluetooth wake-up.",
         direction: Direction::Send,
@@ -356,7 +578,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         id: "S2",
-        group: "B · Computer → phone",
+        group: "Round 1 · B · Computer → phone",
         title: "Send: Snaptern with its Bluetooth wake-up, phone idle",
         goal: "The app as shipped: the computer must wake the phone over Bluetooth so it appears on Wi-Fi.",
         direction: Direction::Send,
@@ -371,7 +593,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         id: "S3",
-        group: "B · Computer → phone",
+        group: "Round 1 · B · Computer → phone",
         title: "Send: Snaptern with an aggressive Bluetooth wake-up, phone idle",
         goal: "Wake-up variant: connectable advertisement, service UUID listed, fixed bytes as rquickshare sends, 100 ms interval.",
         direction: Direction::Send,
@@ -386,7 +608,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         id: "S4",
-        group: "B · Computer → phone",
+        group: "Round 1 · B · Computer → phone",
         title: "Send: rquickshare (reference), phone idle",
         goal: "Reference implementation with its own Bluetooth wake-up (bluer) and discovery.",
         direction: Direction::Send,
@@ -401,7 +623,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         id: "S5",
-        group: "B · Computer → phone",
+        group: "Round 1 · B · Computer → phone",
         title: "Send: 150 MB file, wait 20 s before accepting on the phone",
         goal: "Long consent wait and a large transfer from the computer: keep-alives and throughput on the sending side.",
         direction: Direction::Send,
@@ -419,7 +641,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         id: "N1",
-        group: "C · Other networks and radios",
+        group: "Round 1 · C · Other networks and radios",
         title: "Receive over the phone's hotspot",
         goal: "Takes the home router out of the picture (client isolation, multicast filtering, band steering).",
         direction: Direction::Receive,
@@ -437,7 +659,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         id: "N2",
-        group: "C · Other networks and radios",
+        group: "Round 1 · C · Other networks and radios",
         title: "Send over the phone's hotspot, phone idle",
         goal: "Send direction without the router.",
         direction: Direction::Send,
@@ -455,7 +677,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         id: "N3",
-        group: "C · Other networks and radios",
+        group: "Round 1 · C · Other networks and radios",
         title: "Receive with the PHONE's Bluetooth off",
         goal: "Whether the phone finds the computer over Wi-Fi alone. Reconnect the computer to the normal Wi-Fi first.",
         direction: Direction::Receive,
@@ -473,7 +695,7 @@ pub const ALL: &[Scenario] = &[
     },
     Scenario {
         id: "N4",
-        group: "C · Other networks and radios",
+        group: "Round 1 · C · Other networks and radios",
         title: "Send with the phone's Quick Share screen open and its Bluetooth off",
         goal: "Send direction over Wi-Fi alone. Turn the phone's Bluetooth back on afterwards.",
         direction: Direction::Send,

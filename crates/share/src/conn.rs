@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 
 /// Largest frame accepted from the network (NearDrop uses the same bound).
 pub const MAX_FRAME: usize = 5 * 1024 * 1024;
-/// Android drops connections that stay silent; it sends a keep-alive every 10 s itself.
+/// Android drops connections that stay silent; it sends a keep-alive every 5 s itself
+/// (Galaxy S24, Android 17) and counts any frame it reads as a sign of life.
 const KEEP_ALIVE_EVERY: Duration = Duration::from_secs(10);
 /// How often a blocked read wakes up to send keep-alives and notice cancellation.
 const POLL: Duration = Duration::from_millis(500);
@@ -167,7 +168,11 @@ pub struct Reader {
     writer: Writer,
     cancel: Arc<AtomicBool>,
     bytes_payloads: HashMap<i64, Vec<u8>>,
+    /// BYTES payloads delivered once complete, whose closing empty chunk may still come.
+    finished_bytes: Vec<i64>,
     last_read: Instant,
+    /// Give up waiting at this moment even while the other side sends keep-alives.
+    deadline: Option<Instant>,
 }
 
 impl Reader {
@@ -179,7 +184,9 @@ impl Reader {
             writer,
             cancel,
             bytes_payloads: HashMap::new(),
+            finished_bytes: Vec::new(),
             last_read: Instant::now(),
+            deadline: None,
         })
     }
 
@@ -197,6 +204,9 @@ impl Reader {
                     self.last_read = Instant::now();
                 }
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    if self.deadline.is_some_and(|d| Instant::now() >= d) {
+                        return Err(Error::TimedOut);
+                    }
                     if self.last_read.elapsed() > SILENCE_LIMIT {
                         return Err(Error::Protocol("the other device stopped responding"));
                     }
@@ -265,19 +275,37 @@ impl Reader {
         }
     }
 
+    /// Collects a BYTES payload. It is complete when it reaches its announced size: phones
+    /// may hang up right after the data, before the empty closing chunk (a Galaxy did so
+    /// with its last answer), so the closing chunk is not waited for and is dropped later.
     fn add_bytes_chunk(&mut self, p: PayloadTransfer) -> Result<Option<Vec<u8>>, Error> {
         if p.total_size < 0 || p.total_size as usize > MAX_FRAME {
             return Err(Error::Protocol("payload too large"));
+        }
+        if self.finished_bytes.contains(&p.id) {
+            if p.flags & offline::FLAG_LAST_CHUNK != 0 {
+                self.finished_bytes.retain(|id| *id != p.id);
+            }
+            return Ok(None);
         }
         let buf = self.bytes_payloads.entry(p.id).or_default();
         if p.offset != buf.len() as i64 || buf.len() + p.body.len() > p.total_size as usize {
             return Err(Error::Protocol("payload chunk out of order"));
         }
         buf.extend_from_slice(&p.body);
-        if p.flags & offline::FLAG_LAST_CHUNK != 0 {
+        let last = p.flags & offline::FLAG_LAST_CHUNK != 0;
+        if last || buf.len() == p.total_size as usize {
+            if !last {
+                self.finished_bytes.push(p.id);
+            }
             return Ok(self.bytes_payloads.remove(&p.id));
         }
         Ok(None)
+    }
+
+    /// Fails [`Error::TimedOut`] when nothing but keep-alives arrived by `deadline`.
+    pub fn set_deadline(&mut self, deadline: Option<Instant>) {
+        self.deadline = deadline;
     }
 
     /// The next sharing frame, failing on anything else.
