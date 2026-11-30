@@ -113,7 +113,7 @@ impl Probe {
         };
         Probe {
             os: Os::current(),
-            arch: std::env::consts::ARCH.to_string(),
+            arch: machine_arch().to_string(),
             exe,
             appimage: var("APPIMAGE"),
             appdir: var("APPDIR"),
@@ -148,6 +148,38 @@ impl Install {
             Install::Msi { exe } => exe.parent().unwrap_or(exe),
         }
     }
+}
+
+/// The CPU the package should be built for. An Intel build running under Rosetta on Apple
+/// silicon reports Apple silicon, so updating moves it to the native package.
+pub fn machine_arch() -> &'static str {
+    native_arch(std::env::consts::ARCH, translated_by_rosetta())
+}
+
+fn native_arch(build: &'static str, rosetta: bool) -> &'static str {
+    if rosetta { "aarch64" } else { build }
+}
+
+#[cfg(target_os = "macos")]
+fn translated_by_rosetta() -> bool {
+    let mut value: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    // Missing on Intel Macs, where the call fails and nothing is translated.
+    let ok = unsafe {
+        libc::sysctlbyname(
+            c"sysctl.proc_translated".as_ptr(),
+            (&raw mut value).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    } == 0;
+    ok && value == 1
+}
+
+#[cfg(not(target_os = "macos"))]
+fn translated_by_rosetta() -> bool {
+    false
 }
 
 /// Detects the running installation.
@@ -330,6 +362,20 @@ fn msi_installed() -> bool {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn rosetta_updates_to_the_apple_silicon_package() {
+        assert_eq!(native_arch("x86_64", true), "aarch64");
+        assert_eq!(native_arch("x86_64", false), "x86_64");
+        assert_eq!(native_arch("aarch64", false), "aarch64");
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn native_arm_build_is_not_translated() {
+        assert!(!translated_by_rosetta());
+        assert_eq!(machine_arch(), "aarch64");
+    }
 
     fn probe(os: Os, exe: &Path) -> Probe {
         Probe {

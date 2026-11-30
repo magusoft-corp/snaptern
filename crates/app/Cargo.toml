@@ -26,7 +26,7 @@ snaptern-share.workspace = true
 image.workspace = true
 anyhow.workspace = true
 log.workspace = true
-slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software", "software-renderer-systemfonts", "accessibility", "unstable-winit-030", "raw-window-handle-06"] }
+slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "software-renderer-systemfonts", "accessibility", "unstable-winit-030", "raw-window-handle-06"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
 global-hotkey = "0.10"
@@ -65,11 +65,18 @@ x11rb = { version = "0.13", features = ["xfixes"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+# Skia draws through Metal. femtovg needs OpenGL, which macOS deprecated, and whose window
+# surface can stop presenting frames until the window is resized. Without unstable-wgpu-30 the
+# Metal surface never calls rendering notifiers, which --startup-probe waits on.
+slint = { version = "~1.19", default-features = false, features = ["renderer-skia", "unstable-wgpu-30"] }
 # The macOS FFmpeg build has no libjxl: JPEG XL goes through a linked libjxl there.
 snaptern-media = { workspace = true, features = ["libjxl"] }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSURL", "NSThread"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSPasteboard", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+slint = { version = "~1.19", default-features = false, features = ["renderer-femtovg"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_DataExchange", "Win32_System_Registry", "Win32_System_Console", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Threading", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com"] }

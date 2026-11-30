@@ -35,7 +35,7 @@ Keep them stable; you may add functions and fields, but do not remove or rename 
 - **ML:** `ort` with `load-dynamic`; `libonnxruntime` ships next to the binary (`ORT_DYLIB_PATH` is set at startup). Models load lazily and are released after idle.
   Lite bundle: PP-OCRv5 mobile detection + English and Latin recognition + U²-Netp. Extra models can be dropped into `<data_dir>/models`.
 - **Packaging:** hand-written GitHub Actions on native runners (no cross-compiling): `.dmg` (macOS arm64/x64), MSI + portable zip (Windows x64/arm64), AppImage + tar.gz (Linux x64/aarch64).
-- **Slint:** `~1.19`, Cupertino style set in `build.rs`, winit backend with femtovg (GL) renderer, software renderer as fallback and for headless screenshots.
+- **Slint:** `~1.19`, Cupertino style set in `build.rs`, winit backend with femtovg (GL) renderer on Windows and Linux and Skia (Metal) on macOS, software renderer as fallback and for headless screenshots.
 
 ## Pinned versions and API notes
 
