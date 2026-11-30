@@ -25,7 +25,7 @@ mod x11;
 use image::RgbaImage;
 use std::path::PathBuf;
 
-pub use record::camera::{CameraRecorder, camera_supported};
+pub use record::camera::{CAMERA_START_TIMEOUT, CameraRecorder, camera_supported};
 pub use record::cursor::{CursorSample, CursorTrack, cursor_track_path};
 pub use record::keys::{KeyRecorder, keystrokes_supported};
 pub use record::{

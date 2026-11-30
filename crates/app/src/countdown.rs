@@ -47,7 +47,10 @@ pub fn run_with_hint(seconds: u32, hint: Option<String>, then: impl FnOnce() + '
             d.y as f32 + (d.height as f32 - h) / 2.0,
         ));
     }
-    window.on_cancel(cancel);
+    window.on_cancel(|| {
+        cancel();
+        crate::recording::release_unused_camera();
+    });
     if with_flags(Flags::HUD, || window.show()).is_err() {
         then();
         return;

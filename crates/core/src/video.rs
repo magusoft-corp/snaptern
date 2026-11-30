@@ -403,13 +403,17 @@ impl KeystrokeStyle {
     }
 }
 
+/// Longest time a webcam video may start before its screen recording (seconds).
+const MAX_CAMERA_LEAD: f64 = 3600.0;
+
 /// `<stem>.camera.mp4` next to the source: the webcam recorded with it.
 pub fn camera_path(source: &Path) -> PathBuf {
     source.with_extension("camera.mp4")
 }
 
 /// Seconds of the screen recording that had passed when its webcam video started, saved by
-/// the recorder in `<stem>.camera.json` (0 when unknown).
+/// the recorder in `<stem>.camera.json` (0 when unknown). Negative when the camera was
+/// opened before the screen started (its video then begins earlier).
 pub fn camera_offset(source: &Path) -> f64 {
     #[derive(Deserialize)]
     struct Timing {
@@ -418,7 +422,7 @@ pub fn camera_offset(source: &Path) -> f64 {
     std::fs::read(source.with_extension("camera.json"))
         .ok()
         .and_then(|d| serde_json::from_slice::<Timing>(&d).ok())
-        .map_or(0.0, |t| t.offset.clamp(0.0, 10.0))
+        .map_or(0.0, |t| t.offset.clamp(-MAX_CAMERA_LEAD, 10.0))
 }
 
 /// Writes the timing read by [`camera_offset`].
@@ -606,6 +610,23 @@ impl VideoProject {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_offset_may_be_negative() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("rec.mp4");
+        assert_eq!(camera_offset(&source), 0.0, "unknown");
+        save_camera_offset(&source, -0.4).unwrap();
+        assert_eq!(
+            camera_offset(&source),
+            -0.4,
+            "camera opened before the screen"
+        );
+        save_camera_offset(&source, 1.25).unwrap();
+        assert_eq!(camera_offset(&source), 1.25);
+        save_camera_offset(&source, 99.0).unwrap();
+        assert_eq!(camera_offset(&source), 10.0);
+    }
 
     #[test]
     fn segments_with_cuts() {
