@@ -237,6 +237,9 @@ export component OverlayWindow inherits Window {
 
     // Frozen screen (physical pixels) and physical pixels per logical pixel.
     in property <image> screen;
+    // Logical size of the display the frozen screen shows.
+    in property <length> screen-width: root.width;
+    in property <length> screen-height: root.height;
     // 0 area, 1 window, 2 color picker, 3 OCR, 4 record, 5 scrolling
     in property <int> mode: 0;
     in property <bool> window-mode;
@@ -265,6 +268,8 @@ export component OverlayWindow inherits Window {
     in property <bool> hud-visible;
     // Height of the menu bar or notch strip at the top of this display (set on macOS).
     in property <length> top-inset: 16px;
+    // Height of the taskbar at the bottom of this display (set on Windows).
+    in property <length> bottom-inset: 0px;
 
     // Pointer and loupe.
     in property <bool> pointer-inside;
@@ -334,10 +339,11 @@ export component OverlayWindow inherits Window {
         keys.focus();
     }
 
+    // Drawn at the display's size, which the window can be a pixel short of (Windows).
     Image {
         source: screen;
-        width: root.width;
-        height: root.height;
+        width: screen-width;
+        height: screen-height;
         image-fit: fill;
     }
 
@@ -595,7 +601,7 @@ export component OverlayWindow inherits Window {
     property <length> bar-margin: 20px;
     // Hidden while dragging, and once quick markup is drawn (the selection is locked then).
     property <bool> bar-shown: bar-visible && !dragging && !markup-visible && mode != 2;
-    property <length> bar-top: bar-shown ? root.height - bar-margin - bar-height : root.height;
+    property <length> bar-top: bar-shown ? root.height - bottom-inset - bar-margin - bar-height : root.height;
     property <bool> bar-has-modes: mode == 0 || mode == 1 || mode == 3 || mode == 4;
     if bar-shown: bar := HudPanel {
         x: (root.width - self.width) / 2;
@@ -735,7 +741,7 @@ export component OverlayWindow inherits Window {
     if has-selection && hud-visible: hud := HudPanel {
         property <length> gap: 10px;
         x: min(max(8px, sel-x + (sel-w - self.width) / 2), root.width - self.width - 8px);
-        property <length> floor: min(root.height - 8px, bar-top - gap);
+        property <length> floor: min(root.height - bottom-inset - 8px, bar-top - gap);
         y: sel-y + sel-h + gap + self.height <= floor ? sel-y + sel-h + gap
             : sel-y - gap - self.height >= 8px ? sel-y - gap - self.height
             : min(sel-y + sel-h, floor) - gap - self.height;

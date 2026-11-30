@@ -219,7 +219,47 @@ fn handle(id: &str) {
         "quit" => return app.quit(),
         _ => return,
     };
+    // Windows fades the menu out, the clicked item last: a capture started right away
+    // freezes it into the screenshot.
+    #[cfg(target_os = "windows")]
+    if matches!(cmd, Command::Capture(..) | Command::Record(..)) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
+        return when_menu_gone(deadline, Box::new(move || app.dispatch(cmd)));
+    }
     app.dispatch(cmd);
+}
+
+/// Runs `f` once no menu or menu fade is on screen (or at `deadline`).
+#[cfg(target_os = "windows")]
+fn when_menu_gone(deadline: std::time::Instant, f: Box<dyn FnOnce()>) {
+    if std::time::Instant::now() >= deadline || !menu_on_screen() {
+        f();
+        return;
+    }
+    slint::Timer::single_shot(std::time::Duration::from_millis(15), move || {
+        when_menu_gone(deadline, f)
+    });
+}
+
+/// Whether a popup menu (`#32768`) or the window fading out its clicked item is visible.
+#[cfg(target_os = "windows")]
+fn menu_on_screen() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, IsWindowVisible};
+    ["#32768", "SysFader", "SysFadeWin"].iter().any(|class| {
+        let class: Vec<u16> = class.encode_utf16().chain([0]).collect();
+        let mut w = std::ptr::null_mut();
+        loop {
+            // SAFETY: NUL-terminated class name; `w` is null or a window it returned.
+            w = unsafe { FindWindowExW(std::ptr::null_mut(), w, class.as_ptr(), std::ptr::null()) };
+            if w.is_null() {
+                return false;
+            }
+            // SAFETY: `w` was just returned by FindWindowExW.
+            if unsafe { IsWindowVisible(w) } != 0 {
+                return true;
+            }
+        }
+    })
 }
 
 /// Switches the Record item to "Stop Recording" while a recording runs.
