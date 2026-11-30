@@ -270,22 +270,29 @@ impl View {
 
     /// The part of the frame visible on screen, as a renderer viewport. `scale` is the
     /// window's device pixel ratio so the result is crisp on HiDPI screens.
+    ///
+    /// The frame origin snaps to whole device pixels, so a pan moves the image by
+    /// whole pixels: a fully visible frame keeps the same viewport (nothing to
+    /// re-render) and a clipped one shifts it, which the renderer reuses.
     pub fn render_plan(&self, scale: f32) -> Option<RenderPlan> {
-        let area = Rect::new(0.0, 0.0, self.area.0, self.area.1);
-        let screen = self.frame_on_screen().intersect(&area)?;
-        // Snap to whole logical pixels so the image isn't resampled again by Slint.
-        let screen = Rect::from_points(
-            Point::new(screen.x.floor(), screen.y.floor()),
-            Point::new(screen.right().ceil(), screen.bottom().ceil()),
-        );
-        let a = self.canvas_point(screen.x, screen.y);
-        let b = self.canvas_point(screen.right(), screen.bottom());
+        let k = self.zoom * scale;
+        let (w, h) = self.display_size();
+        let ox = (self.offset.x * scale).round();
+        let oy = (self.offset.y * scale).round();
+        let x0 = ox.max(0.0);
+        let y0 = oy.max(0.0);
+        let x1 = (ox + w * k).min(self.area.0 * scale).ceil();
+        let y1 = (oy + h * k).min(self.area.1 * scale).ceil();
+        if x1 <= x0 || y1 <= y0 || !k.is_finite() || k <= 0.0 {
+            return None;
+        }
+        let a = self.display_to_canvas(Point::new((x0 - ox) / k, (y0 - oy) / k));
+        let b = self.display_to_canvas(Point::new((x1 - ox) / k, (y1 - oy) / k));
         let source = Rect::from_points(a, b);
         if source.is_empty() {
             return None;
         }
-        let mut px_w = screen.width * scale;
-        let mut px_h = screen.height * scale;
+        let (mut px_w, mut px_h) = (x1 - x0, y1 - y0);
         let limit = px_w.max(px_h) / MAX_BUFFER_SIDE;
         if limit > 1.0 {
             px_w /= limit;
@@ -302,7 +309,7 @@ impl View {
                 width: (width.round() as u32).max(1),
                 height: (height.round() as u32).max(1),
             },
-            screen,
+            screen: Rect::new(x0 / scale, y0 / scale, (x1 - x0) / scale, (y1 - y0) / scale),
             rotation: self.rotation,
         })
     }

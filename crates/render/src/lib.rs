@@ -10,7 +10,9 @@
 //! * [`text_size`] measures text for hit-testing and text-box layout.
 //! * [`warm_up`] loads fonts on the calling thread ahead of the first text frame.
 //! * [`render_background`], [`background_thumbnail`], [`backdrop_layer`] and
-//!   [`wallpaper_names`] draw every `Background` kind and the backdrop layer (WP2).
+//!   [`wallpaper_names`] draw every `Background` kind and the backdrop layer (WP2);
+//!   [`content_mask`] is the coverage of the content inside the card, as [`frame_content`]
+//!   applies it.
 //! * [`Compositor`] composes styled video frames from [`ComposeSpec`] + [`FrameState`];
 //!   [`apply_markups`] burns markups into a source frame; [`cursor_sprite`] draws the
 //!   vector cursors (WP3).
@@ -28,7 +30,9 @@
 //!   grown by any blur, pixelate or magnifier above them that samples those pixels.
 //!   Dragging one annotation in a 1080p view with ~20 others takes about 1–3 ms.
 //! * Selection handles and `skip` changes are diffed the same way.
-//! * Changing `viewport` (zoom, pan, window resize), the canvas size, the base image
+//! * Panning by whole device pixels at the same scale keeps the pixels still in view
+//!   and composes only the newly exposed edges.
+//! * Any other `viewport` change (zoom, window resize), the canvas size, the base image
 //!   or `base_offset` recomposes the whole view (tens of ms at 1080p). Adding or
 //!   replacing an embedded image (`doc.images`) also recomposes everything.
 //!
@@ -51,8 +55,8 @@ use image::{RgbaImage, imageops};
 use snaptern_core::{Annotation, AnnotationId, Document, Point, Rect, Rotation, Shape};
 
 pub use background::{
-    Images, backdrop_layer, background_thumbnail, edge_color, frame_content, render_background,
-    wallpaper_names,
+    Images, backdrop_layer, background_thumbnail, content_mask, edge_color, frame_content,
+    render_background, wallpaper_names,
 };
 pub use camera::{camera_rect, draw_camera};
 pub use compose::{ComposeSpec, Compositor, FrameState, apply_markups};
@@ -133,11 +137,11 @@ impl CanvasRenderer {
             ));
         };
         self.uncached = None;
-        if !self
-            .cache
-            .as_ref()
-            .is_some_and(|cache| cache.matches(doc, viewport))
-        {
+        let reused = self.cache.as_mut().is_some_and(|cache| {
+            cache.matches(doc, viewport)
+                || cache.scroll(doc, viewport, map, &scene, &mut self.painter)
+        });
+        if !reused {
             // Release the old buffers before allocating new ones.
             self.cache = None;
             self.cache = Some(EditorCache::new(
@@ -411,6 +415,48 @@ impl<'a> Scene<'a> {
         });
         Patch { bounds, image }
     }
+}
+
+/// [`render_tiles`] split into full-width bands drawn on `threads` threads.
+/// Bands start on multiples of 64 rows, so the pixel grid matches the single-tile render.
+fn render_bands(
+    width: u32,
+    height: u32,
+    threads: usize,
+    draw: impl Fn(Bounds) -> RgbaImage + Sync,
+) -> RgbaImage {
+    if threads <= 1 || width > TILE_SIDE {
+        return render_tiles(width, height, draw);
+    }
+    let band = height
+        .div_ceil(threads as u32)
+        .next_multiple_of(64)
+        .min(TILE_SIDE);
+    let bands: Vec<Bounds> = (0..height)
+        .step_by(band as usize)
+        .map(|y| Bounds {
+            x: 0,
+            y: y as i32,
+            right: width as i32,
+            bottom: y.saturating_add(band).min(height) as i32,
+        })
+        .collect();
+    let parts: Vec<RgbaImage> = std::thread::scope(|scope| {
+        let draw = &draw;
+        let handles: Vec<_> = bands
+            .iter()
+            .map(|&b| scope.spawn(move || draw(b)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("band render panicked"))
+            .collect()
+    });
+    let mut raw = Vec::with_capacity(width as usize * height as usize * 4);
+    for part in parts {
+        raw.extend_from_slice(part.as_raw());
+    }
+    RgbaImage::from_raw(width, height, raw).expect("bands cover the image")
 }
 
 /// Vello uses 16-bit device dimensions. The common path draws directly into a

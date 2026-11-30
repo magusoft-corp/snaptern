@@ -281,7 +281,7 @@ impl Painter {
             return;
         }
         let length_limit = length * if double { 0.36 } else { 0.62 };
-        let head = (f64::from(pen.width) * 3.5 + 3.0).min(length_limit);
+        let head = arrow_head_length(f64::from(pen.width), length).min(length_limit);
         // Stop the round shaft inside each filled head, including when the curve
         // has a short or degenerate tangent at an endpoint.
         let inset = head * 0.58;
@@ -301,7 +301,8 @@ impl Painter {
             ..pen
         };
         self.stroke(&shaft, pen);
-        let half_width = (head * 0.48).min(f64::from(pen.width) * 1.65 + 1.5);
+        let width = f64::from(pen.width);
+        let half_width = head * 0.48_f64.min((width * 1.65 + 1.5) / (width * 3.5 + 3.0));
         self.path(
             &arrowhead(b, curve.eval(t1), head, half_width),
             pen.color,
@@ -579,6 +580,14 @@ pub(crate) fn smoothed(points: &[Point], width: f32) -> Option<BezPath> {
     }
     path.line_to(current);
     Some(path)
+}
+
+/// Head length for an arrow of `length` px: short arrows keep the base head,
+/// longer ones grow it up to twice the base, a cap set by the stroke width.
+fn arrow_head_length(width: f64, length: f64) -> f64 {
+    let base = width * 3.5 + 3.0;
+    let excess = (length - base * 4.0).max(0.0);
+    base * (2.0 - (-excess / (base * 10.0)).exp())
 }
 
 fn arrowhead(tip: kurbo::Point, shaft: kurbo::Point, length: f64, width: f64) -> BezPath {

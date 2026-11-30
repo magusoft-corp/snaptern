@@ -14,7 +14,7 @@ use snaptern_core::{Backdrop, Background, Color, ImageId, Rect};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub use crate::backdrop::{edge_color, frame_content};
+pub use crate::backdrop::{content_mask, edge_color, frame_content};
 
 /// Pictures that `Background::Image` refers to, keyed like `Document::images`.
 pub type Images = BTreeMap<ImageId, Arc<RgbaImage>>;
@@ -296,7 +296,7 @@ trait Source: Sync {
     }
 }
 
-fn threads_for(work: usize) -> usize {
+pub(crate) fn threads_for(work: usize) -> usize {
     if work < 120_000 {
         return 1;
     }
@@ -307,7 +307,11 @@ fn threads_for(work: usize) -> usize {
 
 /// Runs `f(row_index, row)` over the rows of `data` (rows of `row_len` items), in parallel
 /// for large buffers. Results don't depend on the split.
-fn par_rows<T: Send>(data: &mut [T], row_len: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+pub(crate) fn par_rows<T: Send>(
+    data: &mut [T],
+    row_len: usize,
+    f: impl Fn(usize, &mut [T]) + Sync,
+) {
     if row_len == 0 {
         return;
     }

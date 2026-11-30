@@ -58,6 +58,33 @@ impl Mapping {
         ])
     }
 
+    /// Inverse of [`Mapping::rect`]: device rect to canvas rect.
+    pub fn canvas_rect(self, rect: Rect) -> Rect {
+        Rect::new(
+            (rect.x - self.tx) / self.sx,
+            (rect.y - self.ty) / self.sy,
+            rect.width / self.sx,
+            rect.height / self.sy,
+        )
+    }
+
+    /// Whole-pixel shift that takes a `width × height` device area drawn with `self`
+    /// to where `other` draws it, if the two differ only by that shift.
+    pub fn translation(self, other: Self, width: u32, height: u32) -> Option<(i32, i32)> {
+        let shift = |x: f32, y: f32| {
+            let canvas = Point::new((x - self.tx) / self.sx, (y - self.ty) / self.sy);
+            let moved = other.point(canvas);
+            (moved.x - x, moved.y - y)
+        };
+        let (ax, ay) = shift(0.0, 0.0);
+        let (bx, by) = shift(width as f32, height as f32);
+        let (dx, dy) = (ax.round(), ay.round());
+        [ax - dx, bx - dx, ay - dy, by - dy]
+            .iter()
+            .all(|error| error.abs() < 0.01)
+            .then_some((dx as i32, dy as i32))
+    }
+
     pub fn shifted(self, x: i32, y: i32) -> Self {
         Self {
             tx: self.tx - x as f32,
@@ -102,6 +129,15 @@ impl Bounds {
             bottom: self.bottom.min(other.bottom),
         };
         (bounds.x < bounds.right && bounds.y < bounds.bottom).then_some(bounds)
+    }
+
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            x: self.x.min(other.x),
+            y: self.y.min(other.y),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
     }
 
     pub fn width(self) -> u32 {

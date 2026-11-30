@@ -6026,6 +6026,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "snaptern-bench"
+version = "0.7.1"
+dependencies = [
+ "image",
+ "libc",
+ "qrcode",
+ "serde",
+ "serde_json",
+ "snaptern-capture",
+ "snaptern-core",
+ "snaptern-media",
+ "snaptern-ml",
+ "snaptern-render",
+ "strsim",
+]
+
+[[package]]
 name = "snaptern-capture"
 version = "0.7.1"
 dependencies = [

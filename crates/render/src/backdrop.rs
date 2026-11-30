@@ -1,9 +1,9 @@
-use image::RgbaImage;
+use image::{GrayImage, RgbaImage};
 use snaptern_core::{Backdrop, BackdropLayout, Background, Color, CornerStyle, Rect};
 use vello_cpu::peniko::Gradient;
 
 use crate::{
-    background::{Images, render_background},
+    background::{Images, par_rows, render_background},
     pixels::{self, Bounds, Mapping, alpha, mul_alpha, over, rect_coverage, rounded_coverage},
     vector::{Painter, paint},
 };
@@ -216,6 +216,27 @@ pub fn frame_content(
     }
 }
 
+/// Alpha of the content mask that [`frame_content`] draws through, for a `width × height`
+/// target (`frame` and `content` in its pixels): 255 inside the content, 0 outside.
+pub fn content_mask(
+    backdrop: &Backdrop,
+    frame: Rect,
+    content: Rect,
+    width: u32,
+    height: u32,
+) -> GrayImage {
+    let mut data = vec![0u8; width as usize * height as usize];
+    if content.width > 0.0 && content.height > 0.0 {
+        let mask = Mask::new(backdrop, frame, content);
+        par_rows(&mut data, width as usize, |y, row| {
+            for (x, out) in row.iter_mut().enumerate() {
+                *out = alpha(mask.coverage(x as i32, y as i32));
+            }
+        });
+    }
+    GrayImage::from_raw(width, height, data).expect("mask size")
+}
+
 /// Coverage of the content: its own rounded rect (radius reduced by the inset), clipped
 /// inside the border.
 struct Mask {
@@ -329,7 +350,8 @@ pub(crate) fn card_coverage(rect: Rect, radius: f32, style: CornerStyle, x: i32,
 
 /// Opaque Solid/Gradient background through the vector painter (the original path).
 pub(crate) fn vector_background(bg: &Background, width: u32, height: u32) -> RgbaImage {
-    let mut image = crate::render_tiles(width, height, |tile| {
+    let threads = crate::background::threads_for(width as usize * height as usize);
+    let mut image = crate::render_bands(width, height, threads, |tile| {
         let mut target = RgbaImage::new(tile.width(), tile.height());
         let mut painter = Painter::default();
         painter.begin(&target, Mapping::IDENTITY.shifted(tile.x, tile.y), None);
@@ -380,6 +402,19 @@ fn layer_premultiplied(
     frame: Rect,
     images: &Images,
     hidden: Option<Bounds>,
+) -> RgbaImage {
+    let threads = crate::background::threads_for(width as usize * height as usize);
+    layer_in_bands(backdrop, width, height, frame, images, hidden, threads)
+}
+
+fn layer_in_bands(
+    backdrop: &Backdrop,
+    width: u32,
+    height: u32,
+    frame: Rect,
+    images: &Images,
+    hidden: Option<Bounds>,
+    threads: usize,
 ) -> RgbaImage {
     let vector = matches!(
         backdrop.background,
@@ -462,7 +497,7 @@ fn layer_premultiplied(
         target
     };
     let Some(hole) = hidden.and_then(whole_tiles) else {
-        return crate::render_tiles(width, height, draw);
+        return crate::render_bands(width, height, threads, draw);
     };
     let mut output = RgbaImage::new(width, height);
     let (right, bottom) = (width as i32, height as i32);
@@ -664,6 +699,38 @@ mod tests {
                     apply(image.clone(), &backdrop, &Images::new()),
                     blended(image, &backdrop),
                     "{backdrop:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn banded_layer_matches_single_pass() {
+        for background in [
+            Backdrop::default().background,
+            Background::Wallpaper {
+                name: "aurora".into(),
+            },
+        ] {
+            let backdrop = Backdrop {
+                enabled: true,
+                background,
+                inset: 6.0,
+                border: Some(Border {
+                    width: 2.0,
+                    color: Color::rgba(255, 255, 255, 200),
+                }),
+                ..Backdrop::default()
+            };
+            let frame = Rect::new(80.3, 60.7, 940.0, 610.0);
+            let layer = |threads| {
+                layer_in_bands(&backdrop, 1100, 730, frame, &Images::new(), None, threads)
+            };
+            let single = layer(1);
+            for threads in [2, 5] {
+                assert!(
+                    layer(threads) == single,
+                    "{threads} bands differ from one pass"
                 );
             }
         }

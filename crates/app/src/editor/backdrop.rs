@@ -13,7 +13,7 @@ use crate::{BackdropTile, EdBackdropView, EdRect};
 use image::RgbaImage;
 use slint::{ComponentHandle, ModelRc, Timer, VecModel};
 use snaptern_core::{Backdrop, Background, Color, ImageId, Rect};
-use snaptern_render::{Images, backdrop_layer, frame_content};
+use snaptern_render::{Images, backdrop_layer, content_mask};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -526,18 +526,11 @@ fn render_preview(key: PreviewKey, card: Rect, content: Rect, images: &Images) -
     let x1 = (card.right().ceil().max(0.0) as u32).clamp(x0, w);
     let y1 = (card.bottom().ceil().max(0.0) as u32).clamp(y0, h);
     let (cw, ch) = (x1 - x0, y1 - y0);
-    let mut mask = RgbaImage::new(cw, ch);
     let shift = |r: Rect| Rect::new(r.x - x0 as f32, r.y - y0 as f32, r.width, r.height);
-    frame_content(
-        &mut mask,
-        &key.backdrop,
-        shift(card),
-        shift(content),
-        &RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])),
-    );
+    let mask = content_mask(&key.backdrop, shift(card), shift(content), cw, ch);
     let mut cap = image::imageops::crop_imm(&layer, x0, y0, cw, ch).to_image();
-    for (pixel, m) in cap.pixels_mut().zip(mask.pixels()) {
-        pixel[3] = 255 - m[3];
+    for (pixel, m) in cap.pixels_mut().zip(mask.as_raw()) {
+        pixel[3] = 255 - m;
     }
     Preview {
         key,

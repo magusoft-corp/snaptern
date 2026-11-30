@@ -223,7 +223,7 @@ impl Default for UpdateCheck {
 }
 
 /// Current settings schema version; older files are migrated in [`Settings::load_from`].
-pub const SETTINGS_VERSION: u32 = 2;
+pub const SETTINGS_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -251,6 +251,8 @@ pub struct Settings {
     pub auto_copy: bool,
     pub auto_save: bool,
     pub after_capture: AfterCapture,
+    /// The editor's Copy button also closes the editor window.
+    pub close_editor_after_copy: bool,
     pub show_cursor: bool,
     pub window_shadow: bool,
     pub delay_seconds: u32,
@@ -328,6 +330,7 @@ impl Default for Settings {
             auto_copy: true,
             auto_save: false,
             after_capture: AfterCapture::Notify,
+            close_editor_after_copy: false,
             show_cursor: false,
             window_shadow: true,
             delay_seconds: 0,
@@ -347,7 +350,7 @@ impl Default for Settings {
             use_physical_pixels: false,
             launch_at_login: true,
             counter: 0,
-            default_stroke_width: 4.0,
+            default_stroke_width: 8.0,
             default_color: "#FF3B30".into(),
             updates: UpdateCheck::default(),
             background_hint_shown: false,
@@ -477,6 +480,7 @@ impl Settings {
     /// Moves values that were still the old defaults to the current defaults; values the
     /// user changed are kept.
     pub fn migrate(&mut self) {
+        let from = self.version;
         if let Some(show) = self.legacy_record_show_cursor.take()
             && !show
         {
@@ -505,8 +509,11 @@ impl Settings {
             }
             self.launch_at_login = true;
             self.auto_copy = true;
-            self.version = SETTINGS_VERSION;
         }
+        if from < 3 && self.default_stroke_width == 4.0 {
+            self.default_stroke_width = 8.0;
+        }
+        self.version = SETTINGS_VERSION;
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -627,6 +634,18 @@ mod tests {
             Settings::load_from(&path).record_cursor,
             RecordCursor::Editable
         );
+    }
+
+    #[test]
+    fn old_default_stroke_width_moves_to_eight() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.json");
+        std::fs::write(&path, r#"{"version":2,"default_stroke_width":4.0}"#).unwrap();
+        assert_eq!(Settings::load_from(&path).default_stroke_width, 8.0);
+        std::fs::write(&path, r#"{"version":2,"default_stroke_width":3.0}"#).unwrap();
+        assert_eq!(Settings::load_from(&path).default_stroke_width, 3.0);
+        std::fs::write(&path, r#"{"version":3,"default_stroke_width":4.0}"#).unwrap();
+        assert_eq!(Settings::load_from(&path).default_stroke_width, 4.0);
     }
 
     #[test]

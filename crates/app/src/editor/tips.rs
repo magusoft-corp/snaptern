@@ -278,7 +278,7 @@ fn frame_doc(preview: Preview, t: f32, doc: &mut Document) -> Option<u64> {
                 let id = doc.add(
                     Shape::Rect {
                         rect: r,
-                        corner_radius: 0.0,
+                        corner_radius: super::rect_corner_radius(style(Tool::Rect).width),
                     },
                     style(Tool::Rect),
                 );
@@ -328,7 +328,7 @@ fn frame_doc(preview: Preview, t: f32, doc: &mut Document) -> Option<u64> {
                 let shape = match tool {
                     Tool::Rect => Shape::Rect {
                         rect,
-                        corner_radius: 0.0,
+                        corner_radius: super::rect_corner_radius(style(Tool::Rect).width),
                     },
                     Tool::Ellipse => Shape::Ellipse { rect },
                     Tool::Spotlight => Shape::Spotlight { rect, dim: 0.6 },

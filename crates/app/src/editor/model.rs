@@ -5,8 +5,8 @@ use image::RgbaImage;
 use snaptern_core::annotation::recognize_shape;
 use snaptern_core::color::{average_color, darkest_color};
 use snaptern_core::{
-    AnnotationId, Color, DocState, Document, History, LineStyle, Point, Rect, Shape, Style,
-    TextAlign,
+    Annotation, AnnotationId, Color, DocState, Document, History, LineStyle, Point, Rect, Shape,
+    Style, TextAlign,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -262,6 +262,8 @@ enum Drag {
     Handle {
         id: AnnotationId,
         index: usize,
+        /// Where the shown handle sits relative to the point it moves (see [`handle_points`]).
+        offset: Point,
     },
     CropNew {
         start: Point,
@@ -315,6 +317,8 @@ pub struct Editor {
     base_redo: Vec<Option<Arc<RgbaImage>>>,
     pub tool: Tool,
     pub selected: Option<AnnotationId>,
+    /// Gap between a shape and its handles in canvas pixels ([`HANDLE_GAP`] screen pixels).
+    pub handle_gap: f32,
     styles: HashMap<Tool, Style>,
     amounts: HashMap<Tool, f32>,
     pub text: TextDefaults,
@@ -341,10 +345,114 @@ pub struct Editor {
     saved: (DocState, Arc<RgbaImage>),
 }
 
+/// Corner radius of a new rectangle drawn with a `width` stroke.
+pub fn rect_corner_radius(width: f32) -> f32 {
+    (width * 2.0).max(12.0)
+}
+
+/// Screen pixels between a shape's outline and its selection handles.
+pub const HANDLE_GAP: f32 = 2.0;
+
+/// Where the handles of `a` are shown and grabbed: [`Annotation::handles`] moved out of
+/// the shape by half its stroke plus `gap` (canvas pixels), so they never cover it.
+pub fn handle_points(a: &Annotation, gap: f32) -> Vec<Point> {
+    a.handles()
+        .iter()
+        .zip(handle_offsets(a, gap))
+        .map(|(h, o)| Point::new(h.x + o.x, h.y + o.y))
+        .collect()
+}
+
+fn handle_offsets(a: &Annotation, gap: f32) -> Vec<Point> {
+    let half = a.style.width.max(0.0) / 2.0;
+    match &a.shape {
+        Shape::Arrow { from, to, .. } | Shape::Line { from, to } | Shape::Measure { from, to } => {
+            let d = half + gap;
+            let away = |p: &Point, other: &Point| {
+                let len = p.distance(*other);
+                if len < 1e-3 {
+                    Point::new(0.0, 0.0)
+                } else {
+                    Point::new((p.x - other.x) / len * d, (p.y - other.y) / len * d)
+                }
+            };
+            let mut v = vec![away(from, to), away(to, from)];
+            // The arrow's bend handle stays on the curve.
+            v.resize(a.handles().len(), Point::new(0.0, 0.0));
+            v
+        }
+        Shape::Rect { .. }
+        | Shape::Ellipse { .. }
+        | Shape::Blur { .. }
+        | Shape::Pixelate { .. }
+        | Shape::Redact { .. }
+        | Shape::Spotlight { .. }
+        | Shape::Image { .. } => {
+            let stroked = matches!(a.shape, Shape::Rect { .. } | Shape::Ellipse { .. });
+            let d = gap + if stroked { half } else { 0.0 };
+            vec![
+                Point::new(-d, -d),
+                Point::new(d, -d),
+                Point::new(d, d),
+                Point::new(-d, d),
+            ]
+        }
+        _ => vec![Point::new(0.0, 0.0); a.handles().len()],
+    }
+}
+
+/// The box of a shape resized by its four corner handles
+/// (top-left, top-right, bottom-right, bottom-left).
+fn corner_rect(shape: &Shape) -> Option<Rect> {
+    match shape {
+        Shape::Rect { rect, .. }
+        | Shape::Ellipse { rect }
+        | Shape::Blur { rect, .. }
+        | Shape::Pixelate { rect, .. }
+        | Shape::Redact { rect }
+        | Shape::Spotlight { rect, .. }
+        | Shape::Image { rect, .. } => Some(*rect),
+        _ => None,
+    }
+}
+
+/// Where corner handle `index` of `rect` goes for a pointer at `p` grabbed `offset` away
+/// from the corner. Dragged past the opposite edge, the handle becomes the mirrored corner
+/// and its grab offset mirrors with it, so the shape grows on the other side instead of
+/// sliding along with the pointer. Returns the corner, its new index and offset.
+fn flip_corner(rect: Rect, index: usize, p: Point, offset: Point) -> (Point, usize, Point) {
+    let (mut right, mut bottom) = (matches!(index, 1 | 2), matches!(index, 2 | 3));
+    let anchor_x = if right { rect.x } else { rect.right() };
+    let anchor_y = if bottom { rect.y } else { rect.bottom() };
+    let (x, ox) = flip_axis(p.x, offset.x, anchor_x, &mut right);
+    let (y, oy) = flip_axis(p.y, offset.y, anchor_y, &mut bottom);
+    let index = match (right, bottom) {
+        (false, false) => 0,
+        (true, false) => 1,
+        (true, true) => 2,
+        (false, true) => 3,
+    };
+    (Point::new(x, y), index, Point::new(ox, oy))
+}
+
+/// One axis of [`flip_corner`]. `after` says the corner sits right of (or below) the
+/// fixed `anchor` edge. Between the two sides the size stays zero.
+fn flip_axis(p: f32, offset: f32, anchor: f32, after: &mut bool) -> (f32, f32) {
+    let on_side = |after: bool, v: f32| if after { v >= anchor } else { v <= anchor };
+    if on_side(*after, p - offset) {
+        (p - offset, offset)
+    } else if on_side(!*after, p + offset) {
+        *after = !*after;
+        (p + offset, -offset)
+    } else {
+        (anchor, offset)
+    }
+}
+
 pub fn default_style(tool: Tool) -> Style {
     let base = Style::default();
     match tool {
-        Tool::Arrow => Style { width: 5.0, ..base },
+        Tool::Arrow => Style { width: 8.0, ..base },
         Tool::Highlighter => Style {
             stroke: Color::YELLOW,
             width: 20.0,
@@ -352,7 +460,7 @@ pub fn default_style(tool: Tool) -> Style {
             ..base
         },
         Tool::Pen => Style {
-            width: 4.0,
+            width: 8.0,
             shadow: false,
             ..base
         },
@@ -570,6 +678,7 @@ impl Editor {
             base_redo: Vec::new(),
             tool: Tool::Arrow,
             selected: None,
+            handle_gap: HANDLE_GAP,
             styles,
             amounts,
             text: TextDefaults {
@@ -604,7 +713,7 @@ impl Editor {
             Tool::Text,
         ] {
             let s = self.styles.get_mut(&tool).unwrap();
-            if width > 0.0 && tool != Tool::Arrow {
+            if width > 0.0 {
                 s.width = width;
             }
             if let Some(c) = color {
@@ -1239,14 +1348,36 @@ impl Editor {
         matches!(self.drag, Some(Drag::Freehand { .. }))
     }
 
-    /// Index of the selection handle under `p`, if any.
-    fn handle_at(&self, p: Point, tol: f32) -> Option<(AnnotationId, usize)> {
+    /// The selected shape a press at `p` moves instead of drawing, with a drawing tool:
+    /// one that tool made. Pens always draw, so strokes can be drawn over each other,
+    /// and steps always place a new one.
+    pub fn grab_at(&self, p: Point, tol: f32) -> Option<AnnotationId> {
+        self.grabbable(self.doc.hit_test(p, tol))
+    }
+
+    fn grabbable(&self, hit: Option<AnnotationId>) -> Option<AnnotationId> {
+        if matches!(self.tool, Tool::Pen | Tool::Highlighter | Tool::Counter) {
+            return None;
+        }
+        hit.filter(|id| {
+            Some(*id) == self.selected
+                && self
+                    .doc
+                    .get(*id)
+                    .is_some_and(|a| Tool::for_shape(&a.shape) == self.tool)
+        })
+    }
+
+    /// Index of the selection handle under `p` and its offset, if any.
+    fn handle_at(&self, p: Point, tol: f32) -> Option<(AnnotationId, usize, Point)> {
         let id = self.selected?;
         let a = self.doc.get(id)?;
+        let offsets = handle_offsets(a, self.handle_gap);
         a.handles()
             .iter()
-            .position(|h| h.distance(p) <= tol)
-            .map(|i| (id, i))
+            .zip(&offsets)
+            .position(|(h, o)| Point::new(h.x + o.x, h.y + o.y).distance(p) <= tol)
+            .map(|i| (id, i, offsets[i]))
     }
 
     /// `tol` is the hit tolerance in canvas pixels (a few screen pixels / zoom).
@@ -1271,7 +1402,7 @@ impl Editor {
         }
         // Selection handles win (curve arrows, resize shapes), but with a drawing tool only
         // for a shape that tool made: a redact drag next to a selected blur is a new box.
-        if let Some((id, index)) = self.handle_at(p, tol).filter(|(id, _)| {
+        if let Some((id, index, offset)) = self.handle_at(p, tol).filter(|(id, _, _)| {
             self.tool == Tool::Select
                 || self
                     .doc
@@ -1279,7 +1410,7 @@ impl Editor {
                     .is_some_and(|a| Tool::for_shape(&a.shape) == self.tool)
         }) {
             self.begin_gesture();
-            self.drag = Some(Drag::Handle { id, index });
+            self.drag = Some(Drag::Handle { id, index, offset });
             return Outcome::None;
         }
         let hit = self.doc.hit_test(p, tol);
@@ -1342,15 +1473,7 @@ impl Editor {
                 Outcome::None
             }
             tool => {
-                // Grab the selected shape when clicking on it with the tool that made it;
-                // another tool draws a new shape there.
-                if let Some(id) = hit.filter(|id| {
-                    Some(*id) == self.selected
-                        && self
-                            .doc
-                            .get(*id)
-                            .is_some_and(|a| Tool::for_shape(&a.shape) == tool)
-                }) {
+                if let Some(id) = self.grabbable(hit) {
                     self.begin_gesture();
                     self.drag = Some(Drag::Move { id, last: p });
                     return Outcome::None;
@@ -1414,7 +1537,7 @@ impl Editor {
             },
             Tool::Rect => Shape::Rect {
                 rect,
-                corner_radius: 0.0,
+                corner_radius: rect_corner_radius(self.styles[&Tool::Rect].width),
             },
             Tool::Ellipse => Shape::Ellipse { rect },
             Tool::Blur => Shape::Blur {
@@ -1492,8 +1615,20 @@ impl Editor {
                 }
                 self.drag = Some(Drag::Move { id, last: p });
             }
-            Drag::Handle { id, index } => {
-                if let Some(a) = self.doc.get_mut(id) {
+            Drag::Handle { id, index, offset } => {
+                if let Some(rect) = self.doc.get(id).and_then(|a| corner_rect(&a.shape)) {
+                    let (corner, flipped, offset) = flip_corner(rect, index, p, offset);
+                    // Still relative to the old corner, whose opposite is the fixed one.
+                    if let Some(a) = self.doc.get_mut(id) {
+                        a.move_handle(index, corner);
+                    }
+                    self.drag = Some(Drag::Handle {
+                        id,
+                        index: flipped,
+                        offset,
+                    });
+                } else if let Some(a) = self.doc.get_mut(id) {
+                    let p = Point::new(p.x - offset.x, p.y - offset.y);
                     let target = match (&a.shape, mods.shift, index) {
                         (
                             Shape::Arrow { from, to, .. }
@@ -1892,6 +2027,69 @@ mod tests {
         e.pointer_down(Point::new(a.0, a.1), 4.0, mods);
         e.pointer_move(Point::new((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), mods);
         e.pointer_up(Point::new(b.0, b.1), mods);
+    }
+
+    #[test]
+    fn the_pen_draws_over_its_stroke_instead_of_moving_it() {
+        let mut e = editor();
+        e.set_tool(Tool::Pen);
+        drag(&mut e, (20.0, 100.0), (200.0, 100.0), M);
+        let stroke = e.doc.state.annotations[0].clone();
+        assert!(e.grab_at(Point::new(110.0, 100.0), 4.0).is_none());
+        drag(&mut e, (110.0, 100.0), (110.0, 180.0), M);
+        assert_eq!(e.doc.state.annotations.len(), 2);
+        assert_eq!(e.doc.state.annotations[0], stroke);
+        // The rectangle tool still grabs its selected rectangle.
+        e.set_tool(Tool::Rect);
+        drag(&mut e, (40.0, 40.0), (140.0, 90.0), M);
+        assert!(e.grab_at(Point::new(40.0, 60.0), 4.0).is_some());
+    }
+
+    #[test]
+    fn corner_handles_flip_past_the_opposite_edge() {
+        let mut e = editor();
+        e.set_tool(Tool::Rect);
+        e.edit_width(8.0);
+        drag(&mut e, (50.0, 50.0), (150.0, 120.0), M);
+        let id = e.selected.unwrap();
+        let rect = |e: &Editor| corner_rect(&e.doc.get(id).unwrap().shape).unwrap();
+        // Width 8 and a 2px gap put the bottom-right handle 6px out from the corner.
+        e.pointer_down(Point::new(156.0, 126.0), 4.0, M);
+        // Up past the top edge: the shape grows upward from y = 50, redrawn on every move.
+        for y in [100.0, 60.0, 20.0, 0.0] {
+            let generation = e.generation;
+            e.pointer_move(Point::new(156.0, y), M);
+            assert!(e.generation > generation, "no redraw at y = {y}");
+        }
+        let r = rect(&e);
+        assert_eq!((r.x, r.y, r.right(), r.bottom()), (50.0, 6.0, 150.0, 50.0));
+        // Then left past the left edge, and back down past the bottom edge again.
+        e.pointer_move(Point::new(0.0, 0.0), M);
+        let r = rect(&e);
+        assert_eq!((r.x, r.y, r.right(), r.bottom()), (6.0, 6.0, 50.0, 50.0));
+        e.pointer_move(Point::new(156.0, 126.0), M);
+        e.pointer_up(Point::new(156.0, 126.0), M);
+        let r = rect(&e);
+        assert_eq!(
+            (r.x, r.y, r.right(), r.bottom()),
+            (50.0, 50.0, 150.0, 120.0)
+        );
+    }
+
+    #[test]
+    fn handles_sit_outside_the_stroke_and_drag_without_jumping() {
+        let mut e = editor();
+        e.set_tool(Tool::Rect);
+        e.edit_width(8.0);
+        drag(&mut e, (50.0, 50.0), (150.0, 120.0), M);
+        let a = e.doc.state.annotations[0].clone();
+        // Half the 8 px stroke plus the 2 px gap outside the bottom-right corner.
+        assert_eq!(handle_points(&a, 2.0)[2], Point::new(156.0, 126.0));
+        drag(&mut e, (156.0, 126.0), (166.0, 136.0), M);
+        let Shape::Rect { rect, .. } = e.doc.state.annotations[0].shape else {
+            panic!("not a rect");
+        };
+        assert_eq!((rect.right(), rect.bottom()), (160.0, 130.0));
     }
 
     #[test]
