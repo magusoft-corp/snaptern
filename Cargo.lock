@@ -5988,6 +5988,7 @@ dependencies = [
  "open",
  "qrcode",
  "raw-window-handle",
+ "resvg",
  "rfd",
  "ring",
  "semver",

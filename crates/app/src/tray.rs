@@ -2,7 +2,8 @@
 //!
 //! Linux uses the pure-Rust StatusNotifierItem backend (`ksni`): no GTK thread, works on
 //! KDE, most wlroots panels and GNOME with the AppIndicator extension. macOS shows a
-//! template icon in the menu bar. The app keeps running with no windows open.
+//! template icon in the menu bar, and Lucide glyphs next to the menu items. The app keeps
+//! running with no windows open.
 
 use crate::app::App;
 use crate::cli::{CaptureMode, Command};
@@ -11,18 +12,18 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::str::FromStr;
 use tray_icon::menu::{
-    CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, accelerator::Accelerator,
+    CheckMenuItem, IconMenuItem, Menu, MenuEvent, PredefinedMenuItem, accelerator::Accelerator,
 };
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 struct Tray {
     app: Weak<App>,
     _icon: TrayIcon,
-    record_item: MenuItem,
+    record_item: IconMenuItem,
     /// "Receive from Nearby Devices" (nearby.rs).
     nearby_item: CheckMenuItem,
     /// Items with a global shortcut, and the shortcuts their hints show.
-    accelerated: Vec<(MenuItem, KeysOf)>,
+    accelerated: Vec<(IconMenuItem, KeysOf)>,
     shown: Hotkeys,
 }
 
@@ -55,9 +56,22 @@ fn accelerator(keys: &str) -> Option<Accelerator> {
     Accelerator::from_str(keys).ok()
 }
 
-fn item(id: &str, text: &str, accel: Option<&str>) -> MenuItem {
-    MenuItem::with_id(id, text, true, accel.and_then(accelerator))
+fn item(id: &str, text: &str, accel: Option<&str>) -> IconMenuItem {
+    let item = IconMenuItem::with_id(id, text, true, None, accel.and_then(accelerator));
+    set_icon(&item, id);
+    item
 }
+
+/// Draws the glyph for `icon` (a menu item id, or "stop") as a template image, so macOS
+/// tints it for the menu and the highlighted row like its own menu icons.
+#[cfg(target_os = "macos")]
+fn set_icon(item: &IconMenuItem, icon: &str) {
+    item.set_icon_templated(menu_icon::render(icon));
+}
+
+/// Windows and Linux menus keep their plain text items.
+#[cfg(not(target_os = "macos"))]
+fn set_icon(_: &IconMenuItem, _: &str) {}
 
 /// Reads one shortcut from the settings.
 type KeysOf = fn(&Hotkeys) -> &String;
@@ -93,7 +107,7 @@ pub fn sync_accelerators(hotkeys: &Hotkeys) {
 fn build(app: &Rc<App>) -> anyhow::Result<()> {
     let hk = app.settings.borrow().hotkeys.clone();
     let menu = Menu::new();
-    let accelerated: Vec<(MenuItem, KeysOf)> = ACCELERATED
+    let accelerated: Vec<(IconMenuItem, KeysOf)> = ACCELERATED
         .iter()
         .map(|(id, title, keys)| (item(id, title, Some(keys(&hk))), *keys))
         .collect();
@@ -218,6 +232,7 @@ pub fn set_recording(recording: bool) {
             } else {
                 "Record Screen"
             });
+            set_icon(&t.record_item, if recording { "stop" } else { "record" });
         }
     });
 }
@@ -357,6 +372,71 @@ fn glyph_pixels(size: u32, color: [u8; 3], halo: Option<[u8; 4]>) -> Vec<u8> {
     px
 }
 
+/// Menu item glyphs: the Lucide icons Home and the capture bar use for the same actions.
+#[cfg(target_os = "macos")]
+mod menu_icon {
+    use resvg::{tiny_skia, usvg};
+    use tray_icon::menu::Icon;
+
+    /// 18 pt, the tallest icon a menu row fits without growing, at 2x for Retina.
+    pub(super) const PIXELS: u32 = 36;
+    /// The glyph is inset to 15 pt so it sits as light as the SF Symbols in system menus.
+    const GLYPH: f32 = 30.0;
+
+    pub(super) fn svg(icon: &str) -> Option<&'static [u8]> {
+        macro_rules! lucide {
+            ($name:literal) => {
+                include_bytes!(concat!("../ui/icons/", $name, ".svg"))
+            };
+        }
+        Some(match icon {
+            "area" => lucide!("square-dashed"),
+            "screen" => lucide!("monitor"),
+            "window" => lucide!("app-window-mac"),
+            "repeat" => lucide!("rotate-ccw"),
+            "scroll" => lucide!("scroll-text"),
+            "record" => lucide!("video"),
+            "stop" => lucide!("circle-stop"),
+            "ocr" => lucide!("scan-text"),
+            "color" => lucide!("pipette"),
+            "paste" => lucide!("clipboard-paste"),
+            "open" => lucide!("folder-open"),
+            "receive-qr" => lucide!("qr-code"),
+            "home" => lucide!("house"),
+            "settings" => lucide!("settings"),
+            "quit" => lucide!("power"),
+            _ => return None,
+        })
+    }
+
+    /// Straight RGBA of the glyph, black on transparent (a template uses only the alpha).
+    pub(super) fn pixels(icon: &str) -> Option<Vec<u8>> {
+        let tree = usvg::Tree::from_data(svg(icon)?, &usvg::Options::default()).ok()?;
+        let mut pixmap = tiny_skia::Pixmap::new(PIXELS, PIXELS)?;
+        let scale = GLYPH / tree.size().width().max(tree.size().height());
+        let inset = (PIXELS as f32 - GLYPH) / 2.0;
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, inset, inset),
+            &mut pixmap.as_mut(),
+        );
+        Some(
+            pixmap
+                .pixels()
+                .iter()
+                .flat_map(|p| {
+                    let c = p.demultiply();
+                    [c.red(), c.green(), c.blue(), c.alpha()]
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn render(icon: &str) -> Option<Icon> {
+        Icon::from_rgba(pixels(icon)?, PIXELS, PIXELS).ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -377,5 +457,27 @@ mod tests {
         assert_eq!(at(16, 16), [0xf2, 0xf2, 0xf2, 255]);
         let halo = (0..32).map(|x| at(x, 16)).find(|p| p[3] > 0 && p[0] < 0x40);
         assert!(halo.is_some());
+    }
+
+    /// Every menu item with an action shows a glyph, so the titles line up.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn every_menu_item_has_a_glyph() {
+        let ids = super::ACCELERATED.iter().map(|a| a.0);
+        let rest = [
+            "scroll",
+            "stop",
+            "paste",
+            "open",
+            "receive-qr",
+            "home",
+            "settings",
+            "quit",
+        ];
+        for id in ids.chain(rest) {
+            let px = super::menu_icon::pixels(id).unwrap_or_else(|| panic!("no glyph for {id}"));
+            let ink = px.chunks(4).filter(|p| p[3] > 0).count();
+            assert!(ink > 40, "{id} rendered empty");
+        }
     }
 }
