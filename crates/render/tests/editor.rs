@@ -442,3 +442,117 @@ fn timing_1080p_drag() {
     }
     assert!(failures.is_empty(), "median redraw over 8 ms: {failures:?}");
 }
+
+/// Renders `view` with the reused `renderer` and checks it against fresh renders.
+fn assert_pan_matches(
+    renderer: &mut CanvasRenderer,
+    doc: &Document,
+    view: Viewport,
+    selected: Option<AnnotationId>,
+    step: &str,
+) {
+    let panned = renderer.render(doc, view, selected, None);
+    let full = CanvasRenderer::new().render(doc, view, selected, None);
+    // A full render cuts drop shadows and effect inputs at the view edge, while a
+    // pan keeps pixels composed against an earlier edge. Measure both against a
+    // render of a larger view cropped back, where nothing is cut.
+    let (width, height) = (view.width, view.height);
+    let m = 60;
+    let (kx, ky) = (
+        width as f32 / view.source.width,
+        height as f32 / view.source.height,
+    );
+    let larger = Viewport {
+        source: r(
+            view.source.x - m as f32 / kx,
+            view.source.y - m as f32 / ky,
+            (width + 2 * m) as f32 / kx,
+            (height + 2 * m) as f32 / ky,
+        ),
+        width: width + 2 * m,
+        height: height + 2 * m,
+    };
+    let uncut = CanvasRenderer::new().render(doc, larger, selected, None);
+    let uncut = image::imageops::crop_imm(&uncut, m, m, width, height).to_image();
+    let delta = |a: &RgbaImage, b: &RgbaImage, x: u32, y: u32| {
+        a.get_pixel(x, y)
+            .0
+            .iter()
+            .zip(b.get_pixel(x, y).0)
+            .map(|(a, b)| a.abs_diff(b))
+            .max()
+            .unwrap()
+    };
+    let band = 32;
+    let (mut worst, mut panned_off, mut full_off) = (0, 0, 0);
+    for (x, y, _) in panned.enumerate_pixels() {
+        panned_off = panned_off.max(delta(&panned, &uncut, x, y));
+        full_off = full_off.max(delta(&full, &uncut, x, y));
+        if x >= band && y >= band && x < width - band && y < height - band {
+            worst = worst.max(delta(&panned, &full, x, y));
+        }
+    }
+    assert!(
+        worst <= 4,
+        "{step}: panned frame differs from a full redraw by up to {worst}",
+    );
+    assert!(
+        panned_off <= full_off.max(4) + 2,
+        "{step}: panned frame is off by {panned_off}, a full redraw by {full_off}",
+    );
+}
+
+#[test]
+fn panned_frames_match_full_redraws() {
+    let (mut doc, ids) = effects_doc(460, 310);
+    // 1.4 device px per canvas px, starting partly outside the canvas.
+    let scale = 1.4;
+    let (width, height) = (300, 220);
+    let at = |x: f32, y: f32| Viewport {
+        source: r(x, y, width as f32 / scale, height as f32 / scale),
+        width,
+        height,
+    };
+    let mut renderer = CanvasRenderer::new();
+    let mut origin = p(-20., -15.);
+    // Whole device pixel steps in every direction, some larger than the halo,
+    // one larger than the view, plus an edit and a selection mid-pan.
+    let steps = [
+        (7, 3),
+        (40, 0),
+        (0, 55),
+        (-13, -9),
+        (90, 70),
+        (1, -1),
+        (-60, 25),
+        (400, 0),
+        (-5, 120),
+    ];
+    for (i, (dx, dy)) in steps.into_iter().enumerate() {
+        origin = p(origin.x + dx as f32 / scale, origin.y + dy as f32 / scale);
+        if i == 4 {
+            doc.get_mut(ids.blur).unwrap().translate(12., -8.);
+        }
+        let selected = (i >= 5).then_some(ids.rect);
+        let step = format!("step {i} ({dx}, {dy})");
+        assert_pan_matches(&mut renderer, &doc, at(origin.x, origin.y), selected, &step);
+    }
+}
+
+#[test]
+fn panning_a_magnifier_source_into_view_updates_the_lens() {
+    let (doc, _) = effects_doc(460, 310);
+    let scale = 1.4;
+    let (width, height) = (300, 220);
+    let at = |x: f32, y: f32| Viewport {
+        source: r(x, y, width as f32 / scale, height as f32 / scale),
+        width,
+        height,
+    };
+    let mut renderer = CanvasRenderer::new();
+    // The lens at (360, 250) is in view, its source around (190, 85) is not.
+    renderer.render(&doc, at(200., 120.), None, None);
+    // Bring the source in from the top left, far from the lens.
+    let view = at(200. - 60. / scale, 120. - 60. / scale);
+    assert_pan_matches(&mut renderer, &doc, view, None, "source exposed");
+}

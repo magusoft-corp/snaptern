@@ -1386,7 +1386,10 @@ impl Editor {
                     markup.translate(p.x - last.x, p.y - last.y);
                     st.drag = Some(Drag::Move { id, last: p });
                 }
-                Drag::Handle { index, .. } => markup.move_handle(index, p),
+                Drag::Handle { index, .. } => {
+                    let index = markup.move_handle(index, p);
+                    st.drag = Some(Drag::Handle { id, index });
+                }
             }
         }
         self.sync_selection();

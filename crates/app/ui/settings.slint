@@ -440,6 +440,7 @@ export component SettingsWindow inherits Window {
     in-out property <int> after-capture;
     in-out property <bool> auto-copy;
     in-out property <bool> auto-save;
+    in-out property <bool> close-editor-after-copy;
     in property <string> save-dir;
     in property <string> video-dir;
     in property <string> reveal-label: "Show in Finder";
@@ -747,6 +748,15 @@ export component SettingsWindow inherits Window {
                             detail: "Save Only always saves.";
                             checked: true;
                             enabled: false;
+                        }
+
+                        RowSeparator { }
+
+                        SwitchRow {
+                            label: "Close the editor after copying";
+                            detail: "Copy in the editor's toolbar also closes its window.";
+                            checked <=> root.close-editor-after-copy;
+                            toggled(on) => { root.set-bool("close-editor-after-copy", on); }
                         }
 
                         if root.capture-backdrop-set: RowSeparator { }

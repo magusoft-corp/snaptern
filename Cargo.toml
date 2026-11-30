@@ -35,3 +35,7 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# Pixel loops: unoptimized, a large shape costs ~100 ms per frame while dragging.
+[profile.dev.package.snaptern-render]
+opt-level = 2

@@ -946,7 +946,7 @@ impl Session {
             },
             Tool::Rect => Shape::Rect {
                 rect: Rect::new(q.x, q.y, 0.0, 0.0),
-                corner_radius: 4.0 * s.scale,
+                corner_radius: crate::editor::rect_corner_radius(style.width).max(12.0 * s.scale),
             },
             Tool::Pen => Shape::Freehand { points: vec![q] },
             Tool::Blur => Shape::Blur {

@@ -1,7 +1,8 @@
 //! Incremental editor composition.
 //!
 //! The cache keeps three viewport-sized buffers:
-//! * `base`: the scaled base image (premultiplied), rebuilt only on zoom, pan or base changes;
+//! * `base`: the scaled base image (premultiplied), rebuilt only on zoom or base changes
+//!   (a whole-pixel pan shifts it and fills in the exposed edges);
 //! * `composite`: base plus all visible annotations (premultiplied);
 //! * `display`: `composite` with the transparency checkerboard and selection adornments.
 //!
@@ -76,6 +77,115 @@ impl EditorCache {
             annotations: visible(scene).cloned().collect(),
             images: image_refs(doc),
         }
+    }
+
+    /// Moves the cache to `viewport` when it is the cached one shifted by whole device
+    /// pixels at the same scale (a pan): pixels still on screen are kept and only the
+    /// newly exposed edges are composed. Returns false when the cache can't be reused.
+    pub fn scroll(
+        &mut self,
+        doc: &Document,
+        viewport: Viewport,
+        map: Mapping,
+        scene: &Scene<'_>,
+        painter: &mut Painter,
+    ) -> bool {
+        let same_content = self.source.ptr_eq(&Arc::downgrade(&doc.base))
+            && self.offset == doc.state.base_offset
+            && self.canvas == doc.state.canvas;
+        let old = Bounds::image(&self.base);
+        let Some((dx, dy)) = self
+            .map
+            .translation(map, old.width(), old.height())
+            .filter(|_| same_content)
+        else {
+            return false;
+        };
+        let frame = Bounds {
+            x: 0,
+            y: 0,
+            right: viewport.width as i32,
+            bottom: viewport.height as i32,
+        };
+        let moved = Bounds {
+            x: old.x + dx,
+            y: old.y + dy,
+            right: old.right + dx,
+            bottom: old.bottom + dy,
+        };
+        let Some(kept) = moved.intersect(frame) else {
+            return false;
+        };
+        let exposed: Vec<Bounds> = [
+            (0, 0, frame.right, kept.y),
+            (0, kept.bottom, frame.right, frame.bottom),
+            (0, kept.y, kept.x, kept.bottom),
+            (kept.right, kept.y, frame.right, kept.bottom),
+        ]
+        .into_iter()
+        .filter_map(|(x, y, right, bottom)| {
+            Bounds {
+                x,
+                y,
+                right,
+                bottom,
+            }
+            .intersect(frame)
+        })
+        .collect();
+
+        let mut base = RgbaImage::new(viewport.width, viewport.height);
+        let mut composite = RgbaImage::new(viewport.width, viewport.height);
+        pixels::blit(&mut base, &self.base, moved, kept);
+        pixels::blit(&mut composite, &self.composite, moved, kept);
+        for &strip in &exposed {
+            let mut patch = RgbaImage::new(strip.width(), strip.height());
+            self.opaque &= scene.base(&mut patch, map.shifted(strip.x, strip.y));
+            pixels::blit(&mut base, &patch, strip, strip);
+        }
+        self.base = base;
+        self.composite = composite;
+        self.viewport = viewport;
+        self.map = map;
+
+        // Kept pixels next to an old edge were drawn without their outer neighbours
+        // (shadows, antialiasing), and effects reading the exposed area change too.
+        let halo_x = (map.sx * 20.0).ceil() as i32 + 4;
+        let halo_y = (map.sy * 20.0).ceil() as i32 + 4;
+        let margin = 2.0 / map.sx.min(map.sy);
+        for strip in exposed {
+            let strip = strip
+                .inflate(halo_x, halo_y)
+                .intersect(frame)
+                .unwrap_or(frame);
+            let mut damage = strip;
+            let area = map.canvas_rect(Rect::new(
+                strip.x as f32,
+                strip.y as f32,
+                strip.width() as f32,
+                strip.height() as f32,
+            ));
+            for annotation in visible(scene) {
+                if let Some(input) = sampled_bounds(&annotation.shape, margin)
+                    && input.intersect(&area).is_some()
+                    && let Some(effect) = Bounds::of(
+                        map.rect(vector::affected_bounds(annotation, scene.canvas))
+                            .inflate(2.0),
+                    )
+                    .intersect(frame)
+                {
+                    damage = damage.union(effect);
+                }
+            }
+            self.repaint(damage, scene, painter);
+        }
+
+        self.display = self.composite.clone();
+        if !self.opaque {
+            pixels::checkerboard(&mut self.display);
+        }
+        self.selection = None;
+        true
     }
 
     /// Brings the cached frame up to date and returns it.

@@ -372,6 +372,7 @@ fn populate(app: &Rc<App>, ui: &SettingsUi, live: bool) {
     });
     w.set_auto_copy(s.auto_copy);
     w.set_auto_save(s.auto_save);
+    w.set_close_editor_after_copy(s.close_editor_after_copy);
     w.set_save_dir(display_path(&s.save_dir).into());
     w.set_video_dir(display_path(&s.video_dir).into());
     w.set_reveal_label(reveal_label().into());
@@ -471,6 +472,7 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
                     "download-updates" => s.updates.auto_download = value,
                     "auto-copy" => s.auto_copy = value,
                     "auto-save" => s.auto_save = value,
+                    "close-editor-after-copy" => s.close_editor_after_copy = value,
                     "show-cursor" => s.show_cursor = value,
                     "window-shadow" => s.window_shadow = value,
                     "remember-area" => s.remember_last_area = value,

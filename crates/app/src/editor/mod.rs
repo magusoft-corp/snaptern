@@ -15,6 +15,7 @@ mod export;
 mod gallery;
 mod livetext;
 mod model;
+pub use model::rect_corner_radius;
 mod ocr;
 pub(crate) mod tips;
 mod view;
@@ -24,7 +25,7 @@ use crate::tooltip::{Frames, TipContent, Tooltips};
 use crate::{
     EdColorInfo, EdCrop, EdHandle, EdQr, EdRect, EdRuler, EdStyle, EdTextEdit, EditorWindow,
 };
-use model::{Capabilities, Editor, Mods, Outcome, SaveTarget, Tool};
+use model::{Capabilities, Editor, HANDLE_GAP, Mods, Outcome, SaveTarget, Tool, handle_points};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use snaptern_core::settings::ImageFormat;
 use snaptern_core::{Annotation, Color, Document, Point, Rect, Shape};
@@ -324,6 +325,7 @@ struct EditorWin {
     ed: RefCell<Editor>,
     view: RefCell<View>,
     renderer: RefCell<snaptern_render::CanvasRenderer>,
+    canvas_buffers: RefCell<crate::imaging::FrameBuffers>,
     last_render: Cell<Option<RenderKey>>,
     scheduled: Cell<bool>,
     space_down: Cell<bool>,
@@ -391,6 +393,7 @@ impl EditorWin {
             ed: RefCell::new(ed),
             view: RefCell::new(View::default()),
             renderer: RefCell::new(snaptern_render::CanvasRenderer::new()),
+            canvas_buffers: RefCell::default(),
             last_render: Cell::new(None),
             scheduled: Cell::new(false),
             space_down: Cell::new(false),
@@ -776,13 +779,29 @@ impl EditorWin {
         if last == Some(key) {
             return;
         }
+        let moved_only = last.is_some_and(|l| {
+            let plan = view::RenderPlan {
+                screen: plan.screen,
+                ..l.plan
+            };
+            RenderKey { plan, ..l } == key
+        });
+        if moved_only {
+            // Panning a fully visible image: same pixels in a new place.
+            self.window.set_image_rect(er(plan.screen));
+            self.last_render.set(Some(key));
+            return;
+        }
         let mut renderer = self.renderer.borrow_mut();
         if last.is_some_and(|l| l.base_generation != key.base_generation) {
             renderer.invalidate();
         }
-        let img = renderer.render(&ed.doc, plan.viewport, None, ed.editing);
-        let img = view::rotate_buffer(img, plan.rotation);
-        self.window.set_canvas_image(crate::imaging::to_slint(&img));
+        let frame = renderer.frame(&ed.doc, plan.viewport, None, ed.editing);
+        let img = match plan.rotation {
+            snaptern_core::Rotation::None => self.canvas_buffers.borrow_mut().image(frame),
+            rotation => crate::imaging::to_slint(&view::rotate_buffer(frame.clone(), rotation)),
+        };
+        self.window.set_canvas_image(img);
         self.window.set_image_rect(er(plan.screen));
         self.last_render.set(Some(key));
     }
@@ -804,17 +823,13 @@ impl EditorWin {
             .filter(|_| ed.editing.is_none())
             .and_then(|id| ed.doc.get(id));
         w.set_has_selection(selected.is_some());
-        // Lines and arrows show only their end handles, like Keynote.
-        w.set_selection_box(!selected.is_some_and(|a| {
-            matches!(
-                a.shape,
-                Shape::Arrow { .. } | Shape::Line { .. } | Shape::Measure { .. }
-            )
-        }));
+        // Only handles mark the selection; an outline would cover the drawing.
+        w.set_selection_box(false);
         let mut handles = Vec::new();
         if let Some(a) = selected {
             w.set_selection_rect(er(view.rect_to_screen(a.bounds())));
-            for (i, h) in a.handles().iter().enumerate() {
+            let gap = view.canvas_len(HANDLE_GAP);
+            for (i, h) in handle_points(a, gap).iter().enumerate() {
                 let s = view.screen_point(*h);
                 let kind = match (&a.shape, i) {
                     (Shape::Arrow { .. }, 2) | (Shape::Magnifier { .. }, 1) => 1,
@@ -914,10 +929,11 @@ impl EditorWin {
         let (x, y) = self.hover.get();
         let p = view.canvas_point(x, y);
         let tol = view.canvas_len(7.0);
+        let gap = view.canvas_len(HANDLE_GAP);
         let on_handle = ed
             .selected
             .and_then(|id| ed.doc.get(id))
-            .is_some_and(|a| a.handles().iter().any(|h| h.distance(p) <= tol));
+            .is_some_and(|a| handle_points(a, gap).iter().any(|h| h.distance(p) <= tol));
         if on_handle {
             return 6;
         }
@@ -934,6 +950,7 @@ impl EditorWin {
                 }
             }
             Tool::Text => 3,
+            _ if ed.grab_at(p, tol).is_some() => 2,
             Tool::Crop => {
                 let on_crop_handle = ed.crop_draft.is_some_and(|r| {
                     model::crop_handles(r)
@@ -1301,7 +1318,12 @@ impl EditorWin {
                     self.schedule();
                     return;
                 }
-                let outcome = self.ed.borrow_mut().pointer_down(p, tol, mods);
+                let gap = self.view.borrow().canvas_len(HANDLE_GAP);
+                let outcome = {
+                    let mut ed = self.ed.borrow_mut();
+                    ed.handle_gap = gap;
+                    ed.pointer_down(p, tol, mods)
+                };
                 self.handle_outcome(outcome);
                 if self.ed.borrow().is_freehand_drag() {
                     self.start_hold_timer();
@@ -1448,10 +1470,11 @@ impl EditorWin {
     fn text_pointer_down(&self, p: Point, tol: f32) -> bool {
         let pos = {
             let ed = self.ed.borrow();
+            let gap = self.view.borrow().canvas_len(HANDLE_GAP);
             let on_handle = ed
                 .selected
                 .and_then(|id| ed.doc.get(id))
-                .is_some_and(|a| a.handles().iter().any(|h| h.distance(p) <= tol));
+                .is_some_and(|a| handle_points(a, gap).iter().any(|h| h.distance(p) <= tol));
             if ed.tool != Tool::Select || on_handle || self.live_text_at(&ed, p, tol).is_none() {
                 None
             } else {
@@ -1890,6 +1913,11 @@ impl EditorWin {
                 ANNOTATION_CLIPBOARD.with(|c| c.borrow_mut().take());
                 let img = self.export();
                 match crate::clipboard::copy_image(&img) {
+                    Ok(()) if self.app.settings.borrow().close_editor_after_copy => {
+                        crate::toast::show("Copied to Clipboard");
+                        self.close_after_copy();
+                        return true;
+                    }
                     Ok(()) => self.toast("Copied to Clipboard"),
                     Err(e) => self.toast(&format!("Couldn't copy: {e}")),
                 }
@@ -2351,6 +2379,17 @@ impl EditorWin {
                 this.close_now();
             }
         }));
+    }
+
+    /// "Close the editor after copying": the copied image needs no prompt (it stays
+    /// reopenable as the last screenshot), but other edited images in the window do.
+    fn close_after_copy(self: &Rc<Self>) {
+        let others = self.unsaved_count() - usize::from(self.ed.borrow().is_modified());
+        if others == 0 {
+            self.close_now();
+        } else {
+            self.request_close();
+        }
     }
 
     /// Asks whether to save unsaved changes (Save / Don't Save / Cancel) and calls `done`

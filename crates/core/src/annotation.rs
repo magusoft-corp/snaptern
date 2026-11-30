@@ -170,7 +170,7 @@ impl Annotation {
             } => {
                 let mut pts = vec![*from, *to];
                 pts.extend(control.iter().copied());
-                Rect::bounding(&pts).inflate(self.style.width * 2.0)
+                Rect::bounding(&pts).inflate(self.style.width * 3.5 + 3.0)
             }
             Shape::Line { from, to } | Shape::Measure { from, to } => Rect::bounding(&[*from, *to]),
             Shape::Rect { rect, .. }
@@ -348,8 +348,11 @@ impl Annotation {
         }
     }
 
-    /// Moves handle `index` (as returned by [`handles`](Self::handles)) to `p`.
-    pub fn move_handle(&mut self, index: usize, p: Point) {
+    /// Moves handle `index` (as returned by [`handles`](Self::handles)) to `p` and returns
+    /// the index of the handle now at `p`. That is `index`, except for a corner dragged past
+    /// the opposite edge: the box flips and the handle becomes the mirrored corner, so the
+    /// rest of the drag should continue with the returned index.
+    pub fn move_handle(&mut self, index: usize, p: Point) -> usize {
         match &mut self.shape {
             Shape::Arrow {
                 from, to, control, ..
@@ -379,6 +382,15 @@ impl Annotation {
                     _ => Point::new(rect.right(), rect.y),
                 };
                 *rect = Rect::from_points(opposite, p);
+                // On the anchor's line the corner keeps its side.
+                let right = p.x > opposite.x || (p.x == opposite.x && matches!(index, 1 | 2));
+                let bottom = p.y > opposite.y || (p.y == opposite.y && matches!(index, 2 | 3));
+                return match (right, bottom) {
+                    (false, false) => 0,
+                    (true, false) => 1,
+                    (true, true) => 2,
+                    (false, true) => 3,
+                };
             }
             Shape::Magnifier { source, center, .. } => {
                 if index == 0 {
@@ -389,6 +401,7 @@ impl Annotation {
             }
             _ => {}
         }
+        index
     }
 
     pub fn is_visible_at(&self, t: Option<f64>) -> bool {
@@ -490,7 +503,8 @@ mod tests {
             rect: Rect::new(10.0, 10.0, 20.0, 20.0),
             corner_radius: 0.0,
         });
-        a.move_handle(2, Point::new(0.0, 0.0));
+        // Bottom-right dragged past the top-left corner becomes the top-left handle.
+        assert_eq!(a.move_handle(2, Point::new(0.0, 0.0)), 0);
         assert_eq!(
             a.shape,
             Shape::Rect {
@@ -498,6 +512,13 @@ mod tests {
                 corner_radius: 0.0
             }
         );
+        // Continuing with that index keeps growing the box on the other side.
+        assert_eq!(a.move_handle(0, Point::new(5.0, -5.0)), 0);
+        assert_eq!(a.handles()[0], Point::new(5.0, -5.0));
+        assert_eq!(a.handles()[2], Point::new(10.0, 10.0));
+        // Past the right edge only: top-left becomes top-right.
+        assert_eq!(a.move_handle(0, Point::new(30.0, 0.0)), 1);
+        assert_eq!(a.handles()[1], Point::new(30.0, 0.0));
     }
 
     #[test]
