@@ -208,7 +208,7 @@ pub fn sums_name(version: &str) -> String {
     format!("Snaptern-{version}-SHA256SUMS.txt")
 }
 
-/// The package for `package` and the CPU `arch` (`std::env::consts::ARCH`), with the
+/// The package for `package` and the CPU `arch` (`kind::machine_arch`), with the
 /// checksum list, or `None` when the release doesn't have both.
 pub fn pick<'a>(
     release: &'a Release,

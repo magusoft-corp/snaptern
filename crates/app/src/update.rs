@@ -82,14 +82,13 @@ pub fn fetch_and_prepare(
 ) -> Result<Staged, net::DownloadError> {
     use net::DownloadError::Failed;
     let package = install.package(kind::Os::current());
-    let (asset, sums) =
-        release::pick(release, package, std::env::consts::ARCH).ok_or_else(|| {
-            Failed(format!(
-                "Snaptern {} has no {} download for this computer.",
-                release.version,
-                package.extension()
-            ))
-        })?;
+    let (asset, sums) = release::pick(release, package, kind::machine_arch()).ok_or_else(|| {
+        Failed(format!(
+            "Snaptern {} has no {} download for this computer.",
+            release.version,
+            package.extension()
+        ))
+    })?;
     let text = net::fetch_small(&sums.url, "text/plain", MAX_SUMS, extra)
         .map_err(|e| Failed(format!("Couldn't get the checksums: {e}")))?;
     let expected = release::checksum_for(&String::from_utf8_lossy(&text), &asset.name)
@@ -1143,7 +1142,7 @@ mod tests {
         tar.append_dir_all("Snaptern-9.0.0-linux-x64", &src)
             .unwrap();
         let package = tar.into_inner().unwrap().finish().unwrap();
-        let arch = release::arch_name(std::env::consts::ARCH).unwrap();
+        let arch = release::arch_name(kind::machine_arch()).unwrap();
         let name = format!("Snaptern-9.0.0-linux-{arch}.tar.gz");
         let digest = release::hex(ring::digest::digest(&ring::digest::SHA256, &package).as_ref());
         let good_sums = format!("{digest}  {name}\n");
