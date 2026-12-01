@@ -1,0 +1,846 @@
+// Building blocks of the Settings window: grouped cards, rows and the custom controls in
+// them. Colors come from `SettingsTheme`.
+
+import { Theme, SettingsTheme, SmallToggle, PushButton, PopupValue, Segmented } from "theme.slint";
+
+// The row a search result points at. Rows with a matching `key` tint briefly and ask the
+// page to scroll them into view.
+export global SettingsNav {
+    in-out property <string> highlight;
+    in-out property <length> reveal-y;
+    in-out property <int> reveal-serial;
+}
+
+// A titled, inset grouped card.
+export component Group inherits VerticalLayout {
+    in property <string> title;
+    spacing: 6px;
+    if root.title != "": HorizontalLayout {
+        padding-left: 12px;
+        Text {
+            text: root.title;
+            font-size: 12px;
+            font-weight: 600;
+            color: SettingsTheme.text-secondary;
+            accessible-role: none;
+        }
+    }
+    Rectangle {
+        border-radius: 9px;
+        background: SettingsTheme.card;
+        border-width: 0.5px;
+        border-color: SettingsTheme.card-edge;
+        clip: true;
+        VerticalLayout {
+            @children
+        }
+    }
+}
+
+// Hairline between rows; inset further when the rows have a leading icon.
+export component Sep inherits Rectangle {
+    in property <length> inset: 12px;
+    height: 1px;
+    Rectangle {
+        x: root.inset;
+        y: 0px;
+        width: parent.width - root.inset - 12px;
+        height: 1px;
+        background: SettingsTheme.hairline;
+    }
+}
+
+// Label (and an optional hint) on the left, controls on the right.
+export component Row inherits Rectangle {
+    in property <string> label;
+    in property <string> hint;
+    in property <color> hint-color: SettingsTheme.text-secondary;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <bool> hint-icon: false;
+    // Search target id, see `SettingsNav`.
+    in property <string> key;
+    // Tinted like a hovered row, e.g. while recording a shortcut.
+    in property <bool> active: false;
+    property <bool> hit: root.key != "" && root.key == SettingsNav.highlight;
+    property <bool> revealed;
+
+    min-height: 34px;
+    background: hit ? Theme.accent.with-alpha(SettingsTheme.dark ? 0.22 : 0.12) : active ? SettingsTheme.hover : transparent;
+    animate background { duration: 250ms; }
+    changed hit => {
+        if (!self.hit) {
+            self.revealed = false;
+        }
+    }
+
+    // Waits one tick so the page has laid the row out before measuring it.
+    Timer {
+        interval: 30ms;
+        running: root.hit && !root.revealed;
+        triggered => {
+            root.revealed = true;
+            SettingsNav.reveal-y = root.absolute-position.y;
+            SettingsNav.reveal-serial += 1;
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 10px;
+        if root.has-icon: VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 15px;
+                height: 15px;
+                colorize: SettingsTheme.text-secondary;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 1px;
+            Text {
+                text: root.label;
+                font-size: 13px;
+                color: SettingsTheme.text;
+                wrap: word-wrap;
+            }
+            if root.hint != "": HorizontalLayout {
+                spacing: 4px;
+                if root.hint-icon: VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("icons/triangle-alert.svg");
+                        width: 11px;
+                        height: 11px;
+                        colorize: root.hint-color;
+                    }
+                }
+                Text {
+                    text: root.hint;
+                    font-size: 11px;
+                    color: root.hint-color;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            cross-axis-alignment: center;
+            @children
+        }
+    }
+}
+
+export component SwitchRow inherits Row {
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(checked: bool);
+    SmallToggle {
+        label: root.label;
+        checked <=> root.checked;
+        enabled: root.enabled;
+        toggled(on) => { root.toggled(on); }
+    }
+}
+
+export component SegmentedRow inherits Row {
+    in property <[string]> items;
+    in-out property <int> current;
+    in property <length> control-width: 180px;
+    callback changed(index: int);
+    Segmented {
+        width: root.control-width;
+        items: root.items;
+        current <=> root.current;
+        changed(i) => { root.changed(i); }
+    }
+}
+
+export component PopupRow inherits Row {
+    in property <[string]> items;
+    in-out property <int> current;
+    in property <bool> enabled: true;
+    callback changed(index: int);
+    PopupValue {
+        label: root.label;
+        items: root.items;
+        enabled: root.enabled;
+        current <=> root.current;
+        changed(i) => { root.changed(i); }
+    }
+}
+
+// A link-styled text button ("What's new", "Remove").
+export component LinkButton inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size: 11px;
+    in property <bool> enabled: true;
+    callback clicked();
+    property <bool> keyboard-focus;
+    width: label.preferred-width;
+    height: label.preferred-height;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { self.clicked(); }
+
+    if keyboard-focus: Rectangle {
+        x: -3px;
+        y: -2px;
+        width: parent.width + 6px;
+        height: parent.height + 4px;
+        border-radius: 4px;
+        border-width: 2px;
+        border-color: SettingsTheme.focus-ring.with-alpha(0.6);
+    }
+
+    label := Text {
+        text: root.text;
+        font-size: root.font-size;
+        color: SettingsTheme.accent-text;
+        opacity: root.enabled ? (touch.pressed ? 0.7 : 1) : 0.45;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+        focus-lost => { root.keyboard-focus = false; }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+// Folder pop-up: the folder's name; its menu holds the full path, Choose Folder… and
+// Show in Finder (Explorer, Files).
+export component FolderPopup inherits Rectangle {
+    in property <string> name;
+    in property <string> path;
+    in property <string> label;
+    in property <string> reveal-label;
+    callback choose();
+    callback reveal();
+    property <bool> keyboard-focus;
+
+    height: 22px;
+    width: min(layout.preferred-width, 220px);
+    border-radius: 6px;
+    background: touch.has-hover ? SettingsTheme.control-fill-hover : SettingsTheme.control-fill;
+    accessible-role: combobox;
+    accessible-label: label;
+    accessible-value: path;
+    accessible-action-default => { menu.show(); }
+
+    if keyboard-focus: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: 8px;
+        border-width: 2px;
+        border-color: SettingsTheme.focus-ring.with-alpha(0.6);
+    }
+
+    layout := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 6px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("icons/folder.svg");
+                width: 13px;
+                height: 13px;
+                colorize: Theme.accent;
+            }
+        }
+        Text {
+            text: root.name;
+            font-size: 12px;
+            color: SettingsTheme.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("icons/chevron-down.svg");
+                width: 11px;
+                height: 11px;
+                colorize: SettingsTheme.text-secondary;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { menu.show(); }
+    }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+        focus-lost => { root.keyboard-focus = false; }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return || event.text == Key.DownArrow) {
+                menu.show();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    menu := PopupWindow {
+        x: root.width - self.width;
+        y: root.height + 4px;
+        width: 260px;
+        Rectangle {
+            border-radius: 8px;
+            background: SettingsTheme.menu;
+            border-width: 0.5px;
+            border-color: Theme.border;
+            drop-shadow-blur: 16px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: #00000040;
+            VerticalLayout {
+                padding: 5px;
+                Rectangle {
+                    height: 24px;
+                    Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        text: root.path;
+                        font-size: 12px;
+                        color: SettingsTheme.text-tertiary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                Rectangle {
+                    height: 9px;
+                    Rectangle {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: 1px;
+                        background: SettingsTheme.hairline;
+                    }
+                }
+                for item[i] in ["Choose Folder…", root.reveal-label]: Rectangle {
+                    height: 24px;
+                    border-radius: 5px;
+                    background: item-touch.has-hover ? Theme.accent : transparent;
+                    accessible-role: button;
+                    accessible-label: item;
+                    Text {
+                        x: 10px;
+                        text: item;
+                        font-size: 13px;
+                        color: item-touch.has-hover ? #ffffff : SettingsTheme.text;
+                        vertical-alignment: center;
+                    }
+                    item-touch := TouchArea {
+                        clicked => {
+                            if (i == 0) {
+                                root.choose();
+                            } else {
+                                root.reveal();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component KeyCap inherits Rectangle {
+    in property <string> text;
+    in property <bool> tinted: false;
+    min-width: max(20px, label.preferred-width + 10px);
+    height: 20px;
+    border-radius: 4px;
+    background: tinted ? SettingsTheme.token : SettingsTheme.keycap;
+    border-width: tinted ? 0px : 0.5px;
+    border-color: SettingsTheme.keycap-edge;
+    label := Text {
+        text: root.text;
+        font-size: 12px;
+        font-weight: 500;
+        color: root.tinted ? SettingsTheme.accent-text : SettingsTheme.text;
+    }
+}
+
+// Keycaps at rest; one accent ring, the held modifiers and "Press shortcut" while recording.
+export component ShortcutField inherits Rectangle {
+    in property <[string]> keys;
+    in property <[string]> held;
+    in property <bool> recording;
+    in property <string> title;
+    callback clicked();
+    property <bool> keyboard-focus;
+
+    height: 26px;
+    min-width: recording ? max(148px, layout.preferred-width) : layout.preferred-width;
+    horizontal-stretch: 0;
+    border-radius: 7px;
+    background: recording ? SettingsTheme.field : touch.has-hover ? SettingsTheme.hover : transparent;
+    border-width: recording ? 2px : 0px;
+    border-color: Theme.accent;
+    accessible-role: button;
+    accessible-label: recording ? "Press shortcut for " + title : "Change shortcut for " + title;
+    accessible-value: keys.length == 0 ? "Not set" : "";
+    accessible-action-default => { self.clicked(); }
+
+    if keyboard-focus && !recording: Rectangle {
+        x: -2px;
+        y: -2px;
+        width: parent.width + 4px;
+        height: parent.height + 4px;
+        border-radius: 9px;
+        border-width: 2px;
+        border-color: SettingsTheme.focus-ring.with-alpha(0.6);
+    }
+
+    layout := HorizontalLayout {
+        padding-left: root.recording ? 6px : 3px;
+        padding-right: root.recording ? 10px : 3px;
+        spacing: 4px;
+        alignment: end;
+        if root.recording: HorizontalLayout {
+            spacing: 4px;
+            for key in root.held: VerticalLayout {
+                alignment: center;
+                KeyCap {
+                    text: key;
+                    tinted: true;
+                }
+            }
+        }
+        if root.recording: Text {
+            text: "Press shortcut";
+            font-size: 12px;
+            color: SettingsTheme.accent-text;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            horizontal-alignment: right;
+        }
+        if !root.recording && root.keys.length == 0: Text {
+            text: "Not set";
+            font-size: 12px;
+            color: SettingsTheme.text-tertiary;
+            vertical-alignment: center;
+        }
+        if !root.recording: HorizontalLayout {
+            spacing: 4px;
+            for key in root.keys: VerticalLayout {
+                alignment: center;
+                KeyCap {
+                    text: key;
+                }
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+        focus-lost => { root.keyboard-focus = false; }
+        key-pressed(event) => {
+            if (!root.recording && (event.text == " " || event.text == Key.Return)) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+// Single-line text field that reports the caret, so tokens can be inserted at the cursor.
+export component TextField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    out property <int> cursor: input.cursor-position-byte-offset;
+    in property <string> placeholder;
+    in property <string> accessible-name: "File name template";
+    callback edited(text: string);
+    public function set-cursor(offset: int) {
+        input.set-selection-offsets(offset, offset);
+    }
+    public function focus-input() {
+        input.focus();
+    }
+
+    height: 26px;
+    border-radius: 6px;
+    background: SettingsTheme.field;
+    border-width: input.has-focus ? 2px : 0.5px;
+    border-color: input.has-focus ? Theme.accent : SettingsTheme.button-edge;
+    clip: true;
+    forward-focus: input;
+
+    input := TextInput {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        vertical-alignment: center;
+        single-line: true;
+        font-size: 13px;
+        color: SettingsTheme.text;
+        selection-background-color: Theme.accent.with-alpha(0.35);
+        selection-foreground-color: SettingsTheme.text;
+        accessible-role: text-input;
+        accessible-label: root.accessible-name;
+        edited => { root.edited(self.text); }
+    }
+
+    if input.text == "" && root.placeholder != "": Text {
+        x: 8px;
+        text: root.placeholder;
+        font-size: 13px;
+        color: SettingsTheme.text-tertiary;
+        vertical-alignment: center;
+    }
+}
+
+// "+ Date" style button that inserts a template token.
+export component InsertButton inherits PushButton {
+    has-icon: true;
+    icon: @image-url("icons/plus.svg");
+}
+
+export component StatusBadge inherits Rectangle {
+    in property <bool> ok;
+    in property <string> text;
+    width: layout.preferred-width;
+    height: 20px;
+    layout := HorizontalLayout {
+        spacing: 5px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 7px;
+                height: 7px;
+                border-radius: 3.5px;
+                background: root.ok ? Theme.green : Theme.gray;
+            }
+        }
+
+        Text {
+            text: root.text;
+            font-size: 12px;
+            color: SettingsTheme.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Quiet explanatory note with an icon, above or between groups.
+export component Note inherits Rectangle {
+    in property <string> text;
+    in property <image> icon: @image-url("icons/info.svg");
+    in property <color> tint: Theme.accent;
+    border-radius: 9px;
+    background: tint.with-alpha(SettingsTheme.dark ? 0.12 : 0.07);
+    HorizontalLayout {
+        padding: 10px;
+        padding-left: 12px;
+        spacing: 9px;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 1px;
+            Image {
+                source: root.icon;
+                width: 15px;
+                height: 15px;
+                colorize: root.tint;
+            }
+        }
+
+        VerticalLayout {
+            spacing: 8px;
+            Text {
+                text: root.text;
+                font-size: 12px;
+                color: SettingsTheme.text;
+                wrap: word-wrap;
+            }
+
+            @children
+        }
+    }
+}
+
+export component Footnote inherits Text {
+    font-size: 11px;
+    color: SettingsTheme.text-secondary;
+    wrap: word-wrap;
+}
+
+// Collapsible "Manual setup" section inside a card.
+export component Disclosure inherits VerticalLayout {
+    in property <string> title;
+    in-out property <bool> open;
+    property <bool> keyboard-focus;
+    Rectangle {
+        height: 34px;
+        background: touch.has-hover ? SettingsTheme.hover : transparent;
+        accessible-role: button;
+        accessible-label: root.title;
+        accessible-expandable: true;
+        accessible-expanded: root.open;
+        accessible-action-default => { root.open = !root.open; }
+        accessible-action-expand => { root.open = !root.open; }
+        if root.keyboard-focus: Rectangle {
+            x: 4px;
+            y: 3px;
+            width: parent.width - 8px;
+            height: parent.height - 6px;
+            border-radius: 6px;
+            border-width: 2px;
+            border-color: SettingsTheme.focus-ring.with-alpha(0.6);
+        }
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 6px;
+            Text {
+                text: root.title;
+                font-size: 13px;
+                color: SettingsTheme.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    source: root.open ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+                    width: 12px;
+                    height: 12px;
+                    colorize: SettingsTheme.text-secondary;
+                }
+            }
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open = !root.open; }
+        }
+        FocusScope {
+            focus-on-click: false;
+            focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+            focus-lost => { root.keyboard-focus = false; }
+            key-pressed(event) => {
+                if (event.text == " " || event.text == Key.Return) {
+                    root.open = !root.open;
+                    return accept;
+                }
+                reject
+            }
+        }
+    }
+    // Slint does not allow @children inside an `if`, so the body collapses to zero height.
+    Rectangle {
+        height: root.open ? body.preferred-height : 0px;
+        clip: true;
+        visible: root.open;
+        body := VerticalLayout {
+            y: 0;
+            height: self.preferred-height;
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-bottom: 12px;
+            spacing: 8px;
+            @children
+        }
+    }
+}
+
+// Monochrome sidebar entry with a slate selection.
+export component SidebarItem inherits Rectangle {
+    in property <string> title;
+    in property <image> icon;
+    in property <bool> selected;
+    in property <string> detail;
+    callback clicked();
+    property <bool> keyboard-focus;
+
+    height: 26px;
+    border-radius: 6px;
+    background: selected ? SettingsTheme.selection : touch.has-hover ? SettingsTheme.hover : transparent;
+    accessible-role: tab;
+    accessible-label: title;
+    accessible-checked: selected;
+    accessible-action-default => { self.clicked(); }
+
+    if keyboard-focus: Rectangle {
+        border-radius: 6px;
+        border-width: 2px;
+        border-color: SettingsTheme.focus-ring.with-alpha(0.6);
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 15px;
+                height: 15px;
+                colorize: root.selected ? SettingsTheme.selection-text : SettingsTheme.text-secondary;
+            }
+        }
+
+        Text {
+            text: root.title;
+            font-size: 13px;
+            font-weight: root.selected ? 600 : 400;
+            color: root.selected ? SettingsTheme.selection-text : SettingsTheme.text;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+
+        if root.detail != "": Text {
+            text: root.detail;
+            font-size: 11px;
+            color: SettingsTheme.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+        focus-lost => { root.keyboard-focus = false; }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+// Sidebar search field. Escape clears it, Return opens the first result.
+export component SearchField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> shortcut-hint;
+    callback edited(text: string);
+    callback accepted();
+    public function focus-input() {
+        input.focus();
+        input.select-all();
+    }
+
+    height: 26px;
+    border-radius: 7px;
+    background: SettingsTheme.search-fill;
+    border-width: input.has-focus ? 2px : 0px;
+    border-color: Theme.accent.with-alpha(0.6);
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("icons/search.svg");
+                width: 13px;
+                height: 13px;
+                colorize: SettingsTheme.search-placeholder;
+            }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            keys := FocusScope {
+                key-pressed(event) => {
+                    if (event.text == Key.Escape && input.text != "") {
+                        input.text = "";
+                        root.edited("");
+                        return accept;
+                    }
+                    reject
+                }
+                input := TextInput {
+                    vertical-alignment: center;
+                    single-line: true;
+                    font-size: 13px;
+                    color: SettingsTheme.text;
+                    selection-background-color: Theme.accent.with-alpha(0.35);
+                    accessible-role: text-input;
+                    accessible-label: "Search settings";
+                    edited => { root.edited(self.text); }
+                    accepted => { root.accepted(); }
+                }
+            }
+            if input.text == "": Text {
+                x: 0px;
+                text: "Search";
+                font-size: 13px;
+                color: SettingsTheme.search-placeholder;
+                vertical-alignment: center;
+            }
+        }
+        if input.text == "": Text {
+            text: root.shortcut-hint;
+            font-size: 11px;
+            color: SettingsTheme.search-placeholder;
+            vertical-alignment: center;
+        }
+        if input.text != "": VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                background: SettingsTheme.text-tertiary;
+                accessible-role: button;
+                accessible-label: "Clear search";
+                accessible-action-default => {
+                    input.text = "";
+                    root.edited("");
+                }
+                Image {
+                    source: @image-url("icons/x.svg");
+                    width: 9px;
+                    height: 9px;
+                    colorize: SettingsTheme.card;
+                }
+                TouchArea {
+                    clicked => {
+                        input.text = "";
+                        root.edited("");
+                    }
+                }
+            }
+        }
+    }
+}

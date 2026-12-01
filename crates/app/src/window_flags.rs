@@ -14,6 +14,8 @@ pub struct Flags {
     pub hidden_from_capture: bool,
     /// Keep out of the taskbar / window switcher (Windows).
     pub tool_window: bool,
+    /// Draw the content under a transparent titlebar, traffic lights over it (macOS).
+    pub transparent_titlebar: bool,
 }
 
 impl Flags {
@@ -21,16 +23,25 @@ impl Flags {
         inactive: false,
         hidden_from_capture: true,
         tool_window: true,
+        transparent_titlebar: false,
     };
     pub const TOAST: Flags = Flags {
         inactive: true,
         hidden_from_capture: true,
         tool_window: true,
+        transparent_titlebar: false,
     };
 }
 
 thread_local! {
-    static NEXT: Cell<Flags> = const { Cell::new(Flags { inactive: false, hidden_from_capture: false, tool_window: false }) };
+    static NEXT: Cell<Flags> = const {
+        Cell::new(Flags {
+            inactive: false,
+            hidden_from_capture: false,
+            tool_window: false,
+            transparent_titlebar: false,
+        })
+    };
 }
 
 /// Runs `f` (which creates and/or shows a window) with `flags` applied to any winit window
@@ -68,6 +79,14 @@ pub fn install_backend() {
             if flags.tool_window {
                 use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
                 attrs = attrs.with_skip_taskbar(true);
+            }
+            #[cfg(target_os = "macos")]
+            if flags.transparent_titlebar {
+                use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
+                attrs = attrs
+                    .with_titlebar_transparent(true)
+                    .with_fullsize_content_view(true)
+                    .with_title_hidden(true);
             }
             attrs
         })

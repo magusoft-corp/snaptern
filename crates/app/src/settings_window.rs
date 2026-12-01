@@ -1,7 +1,8 @@
 //! Settings window. Owner: home-settings-video agent.
 use crate::app::App;
 use crate::shortcut_conflicts::Conflict;
-use crate::{LicenseRow, OcrLanguage, SettingsWindow, ShortcutRow};
+use crate::window_flags::{Flags, with_flags};
+use crate::{FileNameSegment, LicenseRow, OcrLanguage, SearchResult, SettingsWindow, ShortcutRow};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use snaptern_core::cursor::RecordCursor;
@@ -49,6 +50,121 @@ const SHORTCUT_TITLES: [&str; 7] = [
     "Copy text from screen",
     "Pick a color",
 ];
+
+/// Row labels on the Shortcuts page, where the group title already says "Capture".
+const SHORTCUT_LABELS: [&str; 7] = [
+    "Area",
+    "Full screen",
+    "Window",
+    "Last area again",
+    "Record screen",
+    "Copy text from screen",
+    "Pick a color",
+];
+
+/// Sidebar pages, in the order of `sections` in settings.slint.
+const PAGES: [&str; 8] = [
+    "General",
+    "Capture",
+    "Recording",
+    "Saving",
+    "Shortcuts",
+    "Text & Models",
+    "AI Agents",
+    "Sharing",
+];
+
+/// What the sidebar search finds: (label, page, row key, other words people search for).
+/// The key matches a row's `key` in settings.slint, which highlights that row.
+const SEARCH_INDEX: &[(&str, usize, &str, &str)] = &[
+    (
+        "Default action",
+        0,
+        "after-capture",
+        "after capture notification editor pin",
+    ),
+    ("Copy automatically", 0, "auto-copy", "clipboard"),
+    ("Save automatically", 0, "auto-save", "disk"),
+    ("Appearance", 0, "appearance", "dark light theme mode"),
+    ("Open at login", 0, "launch-at-login", "startup start login"),
+    (
+        "Check for updates automatically",
+        0,
+        "check-updates",
+        "update version",
+    ),
+    (
+        "Download updates automatically",
+        0,
+        "download-updates",
+        "update",
+    ),
+    ("Default delay", 1, "delay", "timer seconds"),
+    ("Include the mouse pointer", 1, "show-cursor", "cursor"),
+    ("Window shadow", 1, "window-shadow", ""),
+    (
+        "Adjust the area before capturing",
+        1,
+        "confirm-area",
+        "confirm region",
+    ),
+    ("Remember the last area", 1, "remember-area", "region"),
+    ("Show sizes in", 1, "pixel-mode", "points pixels retina"),
+    (
+        "Close the editor after copying",
+        1,
+        "close-editor-after-copy",
+        "",
+    ),
+    ("Default backdrop", 1, "default-backdrop", "background"),
+    ("Frame rate", 2, "record-fps", "fps video"),
+    ("Mouse pointer in recordings", 2, "record-cursor", "cursor"),
+    ("Show mouse clicks", 2, "record-show-clicks", "highlight"),
+    ("Record camera", 2, "record-camera", "webcam"),
+    (
+        "Record keyboard shortcuts",
+        2,
+        "record-keystrokes",
+        "keystrokes keys",
+    ),
+    ("Default look", 2, "default-look", "style video"),
+    ("Microphone", 2, "record-microphone", "audio voice"),
+    ("System audio", 2, "record-system-audio", "sound"),
+    ("Screenshots folder", 3, "save-dir", "directory location"),
+    (
+        "Recordings folder",
+        3,
+        "video-dir",
+        "directory location video",
+    ),
+    ("File name", 3, "", "template date time counter"),
+    ("Image format", 3, "image-format", "png jpeg webp avif jxl"),
+    ("Image quality", 3, "format-quality", "compression"),
+    ("Restore default shortcuts", 4, "", "keyboard reset"),
+    ("Join lines when copying text", 5, "ocr-join-lines", "ocr"),
+    ("Background removal", 5, "background-model", "model"),
+    ("Models folder", 5, "models-dir", "ocr"),
+    ("Set up AI agents", 6, "", "mcp claude codex cursor"),
+    (
+        "Visible to nearby devices",
+        7,
+        "receive-mode",
+        "airdrop quick share receive",
+    ),
+    ("Device name", 7, "share-device-name", ""),
+    ("Save received files to", 7, "receive-dir", "folder"),
+    ("Open received images and videos", 7, "open-received", ""),
+    ("Receive with a QR code", 7, "receive-qr", "phone"),
+    ("AirDrop", 7, "airdrop", ""),
+];
+
+/// The macOS titlebar is transparent so the sidebar runs under the traffic lights.
+const WINDOW_FLAGS: Flags = Flags {
+    inactive: false,
+    hidden_from_capture: false,
+    tool_window: false,
+    transparent_titlebar: true,
+};
 
 const LICENSES: [(&str, &str); 21] = [
     ("Slint", "GPL-3.0"),
@@ -104,7 +220,7 @@ pub fn open(app: &Rc<App>) {
         SETTINGS.with(|s| *s.borrow_mut() = Some(ui.clone()));
         ui
     });
-    let _ = ui.window.show();
+    let _ = with_flags(WINDOW_FLAGS, || ui.window.show());
     ui.window.window().with_winit_window(|w| {
         w.set_minimized(false);
         w.focus_window();
@@ -316,8 +432,19 @@ fn shell_quote(s: &str) -> String {
 }
 
 fn new_window(app: &Rc<App>, live: bool) -> Rc<SettingsUi> {
-    let window = SettingsWindow::new().expect("settings window");
+    let window = with_flags(WINDOW_FLAGS, SettingsWindow::new).expect("settings window");
     track_appearance(app, &window);
+    let w = &window;
+    w.on_folder_name(|path| folder_name(&path).into());
+    w.on_search({
+        let weak = w.as_weak();
+        move |text| {
+            if let Some(w) = weak.upgrade() {
+                let found = search(&text, &w.get_shortcuts(), &w.get_ocr_languages());
+                w.set_search_results(ModelRc::from(found.as_slice()));
+            }
+        }
+    });
     let ui = Rc::new(SettingsUi {
         window,
         shortcuts: Rc::new(VecModel::default()),
@@ -377,8 +504,13 @@ fn populate(app: &Rc<App>, ui: &SettingsUi, live: bool) {
     w.set_video_dir(display_path(&s.video_dir).into());
     w.set_reveal_label(reveal_label().into());
     w.set_filename_template(s.filename_template.as_str().into());
-    w.set_filename_preview(filename_preview(&s).into());
-    let tokens: Vec<SharedString> = template::TOKENS.iter().map(|t| (*t).into()).collect();
+    show_file_name(w, &s);
+    // Date, time and counter have their own Insert buttons.
+    let tokens: Vec<SharedString> = template::TOKENS
+        .iter()
+        .filter(|t| !matches!(**t, "{date}" | "{time}" | "{counter}"))
+        .map(|t| (*t).into())
+        .collect();
     w.set_template_tokens(ModelRc::from(tokens.as_slice()));
     let labels: Vec<SharedString> = ImageFormat::ALL.iter().map(|f| f.label().into()).collect();
     w.set_image_formats(ModelRc::from(labels.as_slice()));
@@ -557,7 +689,7 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
                 "appearance" => apply_appearance(app.settings.borrow().theme),
                 "image-format" => {
                     let s = app.settings.borrow();
-                    ui.window.set_filename_preview(filename_preview(&s).into());
+                    show_file_name(&ui.window, &s);
                     show_image_format(&ui.window, &s);
                 }
                 "receive-mode" => crate::nearby::settings_changed(&app, "receive-mode"),
@@ -578,8 +710,7 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
             let Some(ui) = weak.upgrade() else { return };
             if key == "filename-template" {
                 app.settings.borrow_mut().filename_template = value.to_string();
-                ui.window
-                    .set_filename_preview(filename_preview(&app.settings.borrow()).into());
+                show_file_name(&ui.window, &app.settings.borrow());
                 save_soon(&app, &ui);
             } else if key == "share-device-name" {
                 app.settings.borrow_mut().sharing.device_name = value.trim().to_string();
@@ -600,8 +731,7 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
             let (text, caret) = insert_at(&current, cursor.max(0) as usize, &token);
             ui.window.set_filename_template(text.as_str().into());
             app.settings.borrow_mut().filename_template = text;
-            ui.window
-                .set_filename_preview(filename_preview(&app.settings.borrow()).into());
+            show_file_name(&ui.window, &app.settings.borrow());
             save_soon(&app, &ui);
             caret as i32
         }
@@ -702,16 +832,6 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
         }
     });
 
-    w.on_clear_shortcut({
-        let app = app.clone();
-        let weak = Rc::downgrade(ui);
-        move |index| {
-            if let Some(ui) = weak.upgrade() {
-                store_shortcut(&app, &ui, index.max(0) as usize, String::new());
-            }
-        }
-    });
-
     w.on_free_shortcut({
         let app = app.clone();
         let weak = Rc::downgrade(ui);
@@ -800,6 +920,17 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
         _ => open_url(REPOSITORY_URL),
     });
 
+    w.on_start_window_drag({
+        let weak = w.as_weak();
+        move || {
+            if let Some(w) = weak.upgrade() {
+                w.window().with_winit_window(|w| {
+                    let _ = w.drag_window();
+                });
+            }
+        }
+    });
+
     w.on_quit({
         let app = app.clone();
         move || {
@@ -839,12 +970,17 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
             match event {
                 WindowEvent::ModifiersChanged(modifiers) => {
                     let state = modifiers.state();
-                    ui.modifiers.set(Mods {
+                    let mods = Mods {
                         ctrl: state.control_key(),
                         alt: state.alt_key(),
                         shift: state.shift_key(),
                         logo: state.super_key(),
-                    });
+                    };
+                    ui.modifiers.set(mods);
+                    if ui.recording.get().is_some() {
+                        let held = held_keys(mods, cfg!(target_os = "macos"));
+                        ui.window.set_held_keys(ModelRc::from(held.as_slice()));
+                    }
                 }
                 WindowEvent::Focused(false) => set_recording(&ui, None),
                 WindowEvent::KeyboardInput { event: key, .. } if ui.recording.get().is_some() => {
@@ -894,6 +1030,7 @@ fn set_recording(ui: &SettingsUi, index: Option<usize>) {
     ui.recording.set(index);
     ui.window
         .set_recording_index(index.map_or(-1, |i| i as i32));
+    ui.window.set_held_keys(ModelRc::default());
     crate::hotkeys::intercept(
         index.map(|_| Rc::new(own_shortcut_pressed) as crate::hotkeys::Interceptor),
     );
@@ -1012,7 +1149,7 @@ fn hotkey_mut(h: &mut Hotkeys, index: usize) -> &mut String {
 }
 
 fn shortcut_rows(hotkeys: &Hotkeys) -> Vec<ShortcutRow> {
-    SHORTCUT_TITLES
+    SHORTCUT_LABELS
         .iter()
         .enumerate()
         .map(|(i, title)| {
@@ -1101,24 +1238,28 @@ fn accelerator(mods: Mods, code: &str, mac: bool) -> Result<String, String> {
             if mac { "⇧ or ⌥" } else { "Shift or Alt" }
         ));
     }
-    let mut parts = Vec::new();
-    if primary {
-        parts.push("CmdOrCtrl");
-    }
-    if mac && secondary {
-        parts.push("Ctrl");
-    }
-    if mods.alt {
-        parts.push("Alt");
-    }
-    if mods.shift {
-        parts.push("Shift");
-    }
-    if !mac && secondary {
-        parts.push("Super");
-    }
+    let mut parts = modifier_names(mods, mac);
     parts.push(key);
     Ok(parts.join("+"))
+}
+
+/// Accelerator names of the held modifiers, in the order accelerators list them.
+fn modifier_names(mods: Mods, mac: bool) -> Vec<&'static str> {
+    let (primary, secondary) = if mac {
+        (mods.logo, mods.ctrl)
+    } else {
+        (mods.ctrl, mods.logo)
+    };
+    [
+        (primary, "CmdOrCtrl"),
+        (mac && secondary, "Ctrl"),
+        (mods.alt, "Alt"),
+        (mods.shift, "Shift"),
+        (!mac && secondary, "Super"),
+    ]
+    .into_iter()
+    .filter_map(|(held, name)| held.then_some(name))
+    .collect()
 }
 
 /// Inserts `token` at byte offset `cursor` (clamped to a character boundary); returns the
@@ -1158,18 +1299,126 @@ fn show_image_format(w: &SettingsWindow, s: &Settings) {
     w.set_format_quality(f32::from(s.quality_for(format)));
 }
 
-fn filename_preview(s: &Settings) -> String {
-    let name = template::render(
+/// The next screenshot and recording file names, split so the UI can tint the token parts.
+fn show_file_name(w: &SettingsWindow, s: &Settings) {
+    let now = chrono::Local::now();
+    let context = |kind| TemplateContext {
+        now,
+        counter: s.counter + 1,
+        kind,
+        width: 1920,
+        height: 1080,
+    };
+    let screenshot = name_segments(
         &s.filename_template,
-        &TemplateContext {
-            now: chrono::Local::now(),
-            counter: s.counter + 1,
-            kind: "Screenshot",
-            width: 1920,
-            height: 1080,
-        },
+        &context("Screenshot"),
+        s.image_format.extension(),
     );
-    format!("{name}.{}", s.image_format.extension())
+    let recording = name_segments(&s.filename_template, &context("Recording"), "mp4");
+    let preview: String = screenshot.iter().map(|(text, _)| text.as_str()).collect();
+    w.set_filename_preview(preview.into());
+    let model = |parts: Vec<(String, bool)>| {
+        let rows: Vec<FileNameSegment> = parts
+            .into_iter()
+            .map(|(text, token)| FileNameSegment {
+                text: text.into(),
+                token,
+            })
+            .collect();
+        ModelRc::from(rows.as_slice())
+    };
+    w.set_screenshot_name_segments(model(screenshot));
+    w.set_recording_name_segments(model(recording));
+}
+
+/// The rendered file name as (text, is a token) parts, ending with the extension.
+fn name_segments(template_text: &str, ctx: &TemplateContext, ext: &str) -> Vec<(String, bool)> {
+    let mut parts: Vec<(String, bool)> = Vec::new();
+    let mut rest = template_text;
+    while !rest.is_empty() {
+        if let Some(token) = template::TOKENS.iter().find(|t| rest.starts_with(**t)) {
+            parts.push((template::render(token, ctx), true));
+            rest = &rest[token.len()..];
+        } else {
+            let c = rest.chars().next().unwrap_or_default();
+            match parts.last_mut() {
+                Some((text, false)) => text.push(c),
+                _ => parts.push((c.to_string(), false)),
+            }
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    let name = template::render(template_text, ctx);
+    // Sanitizing can trim or replace characters across parts; then show the name unsplit.
+    if parts
+        .iter()
+        .map(|(text, _)| text.as_str())
+        .collect::<String>()
+        != name
+    {
+        parts = vec![(name, false)];
+    }
+    parts.push((format!(".{ext}"), false));
+    parts
+}
+
+/// The folder's own name for the folder pop-up, "Home" for the home folder itself.
+fn folder_name(path: &str) -> String {
+    if path == "~" {
+        return "Home".into();
+    }
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
+/// Settings whose label or keywords contain `text`, ignoring case. Shortcut and OCR
+/// language rows come from the window's own lists.
+fn search(
+    text: &str,
+    shortcuts: &ModelRc<ShortcutRow>,
+    languages: &ModelRc<OcrLanguage>,
+) -> Vec<SearchResult> {
+    let query = text.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let result = |label: &str, page: usize, key: String| SearchResult {
+        label: label.into(),
+        page: page as i32,
+        page_title: PAGES[page].into(),
+        key: key.into(),
+    };
+    let matches = |words: &[&str]| words.iter().any(|w| w.to_lowercase().contains(&query));
+    let mut found: Vec<SearchResult> = SEARCH_INDEX
+        .iter()
+        .filter(|(label, _, _, keywords)| matches(&[label, keywords]))
+        .map(|(label, page, key, _)| result(label, *page, (*key).to_string()))
+        .collect();
+    found.extend(
+        shortcuts
+            .iter()
+            .filter(|row| matches(&[&row.title, "shortcut keyboard"]))
+            .map(|row| result(&row.title, 4, format!("shortcut-{}", row.id))),
+    );
+    found.extend(
+        languages
+            .iter()
+            .filter(|lang| matches(&[&lang.title, "text recognition ocr language"]))
+            .map(|lang| result(&lang.title, 5, format!("ocr-{}", lang.id))),
+    );
+    found
+}
+
+/// Keycaps for the modifiers held while a shortcut field records, in accelerator order.
+fn held_keys(mods: Mods, mac: bool) -> Vec<SharedString> {
+    key_labels(&modifier_names(mods, mac).join("+"), mac)
+        .into_iter()
+        .map(SharedString::from)
+        .collect()
 }
 
 /// Path for display: the home folder is shortened to `~`.
@@ -1241,9 +1490,9 @@ fn language_rows(enabled: &[String]) -> Vec<OcrLanguage> {
 
 fn background_model_name() -> &'static str {
     if model_installed("birefnet-lite.onnx") {
-        "BiRefNet Lite — high quality"
+        "BiRefNet Lite, high quality"
     } else if model_installed("u2netp.onnx") {
-        "U²-Netp — small and fast"
+        "U²-Netp, small and fast"
     } else {
         "Add u2netp.onnx or birefnet-lite.onnx to the models folder."
     }
@@ -1254,9 +1503,9 @@ pub(crate) fn system_audio_support() -> Result<(), &'static str> {
     if cfg!(target_os = "linux") {
         Ok(())
     } else if cfg!(target_os = "macos") {
-        Err("Not available on macOS yet — record the microphone instead.")
+        Err("Not available on macOS yet. Record the microphone instead.")
     } else {
-        Err("Not available on Windows yet — record the microphone instead.")
+        Err("Not available on Windows yet. Record the microphone instead.")
     }
 }
 
@@ -1572,85 +1821,130 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     }
     ui.languages.set_vec(languages);
     w.set_background_model_installed(true);
-    w.set_background_model_name("U²-Netp — small and fast".into());
+    w.set_background_model_name("U²-Netp, small and fast".into());
     w.set_check_updates(true);
     w.set_download_updates(true);
     w.set_update_status("Snaptern is up to date".into());
     w.set_update(Default::default());
     crate::agents::demo_settings(w);
 
+    const W: u32 = 720;
+    const H: u32 = 540;
     let names = [
         "settings-general",
         "settings-capture",
-        "settings-shortcuts",
         "settings-recording",
+        "settings-saving",
+        "settings-shortcuts",
         "settings-text",
         "settings-agents",
         "settings-sharing",
-        "settings-about",
     ];
     for (section, name) in names.iter().enumerate() {
         w.set_section(section as i32);
-        shot(name, w.window(), 760, 560);
+        shot(name, w.window(), W, H);
     }
-    // AI Agents with the manual setup below the list.
-    w.set_section(5);
-    shot("settings-agents-full", w.window(), 760, 900);
+    w.set_section(6);
+    w.set_agents_manual_open(true);
+    shot("settings-agents-full", w.window(), W, 900);
+    w.set_agents_manual_open(false);
 
-    // AVIF as the default format: its hint and quality slider.
     w.set_section(0);
+    w.set_about_open(true);
+    shot("settings-about", w.window(), W, H);
+    w.set_about_open(false);
+    w.set_licenses_open(true);
+    shot("settings-licenses", w.window(), W, H);
+    w.set_licenses_open(false);
+
+    w.set_search_text("mouse".into());
+    w.invoke_search("mouse".into());
+    shot("settings-search", w.window(), W, H);
+    w.set_search_text("".into());
+    w.invoke_search("".into());
+
+    for (name, state) in crate::update::demo_states(false) {
+        w.set_update(state);
+        shot(&format!("settings-general-{name}"), w.window(), W, H);
+    }
+    w.set_update(Default::default());
+
+    // Saving: the template being edited, then the formats with a quality slider.
+    w.set_section(3);
+    w.set_editing_name(true);
+    shot("settings-saving-editing", w.window(), W, 760);
+    w.set_editing_name(false);
     {
         let mut s = app.settings.borrow().clone();
-        s.image_format = ImageFormat::Avif;
-        show_image_format(w, &s);
-        shot("settings-general-avif", w.window(), 760, 1040);
-        s.image_format = ImageFormat::Jxl;
-        show_image_format(w, &s);
-        shot("settings-general-jxl", w.window(), 760, 1040);
+        for (format, name) in [
+            (ImageFormat::Avif, "settings-general-avif"),
+            (ImageFormat::Jxl, "settings-general-jxl"),
+        ] {
+            s.image_format = format;
+            show_image_format(w, &s);
+            show_file_name(w, &s);
+            shot(name, w.window(), W, 760);
+        }
         show_image_format(w, &app.settings.borrow());
+        show_file_name(w, &app.settings.borrow());
     }
 
-    // Extra states: recording a shortcut on Wayland, the licenses sheet and dark mode.
-    w.set_section(2);
+    // Shortcuts: recording with modifiers held, the Wayland states and a conflict.
+    let mac = cfg!(target_os = "macos");
+    let demo_mods = Mods {
+        logo: mac,
+        ctrl: !mac,
+        shift: true,
+        ..Mods::default()
+    };
+    w.set_section(4);
+    set_recording(&ui, Some(1));
+    w.set_held_keys(ModelRc::from(held_keys(demo_mods, mac).as_slice()));
+    shot("settings-shortcuts-recording", w.window(), W, H);
+    set_recording(&ui, None);
     w.set_wayland(true);
+    w.set_wayland_commands_open(true);
     w.set_wayland_state(crate::hotkeys::WaylandState::Active as i32);
     w.set_wayland_status(crate::hotkeys::ACTIVE_TEXT.into());
-    set_recording(&ui, Some(1));
-    shot("settings-shortcuts-recording", w.window(), 760, 560);
-    set_recording(&ui, None);
+    shot("settings-shortcuts-wayland-active", w.window(), W, H);
     w.set_gnome(true);
     w.set_wayland_state(crate::hotkeys::WaylandState::NeedsApproval as i32);
     w.set_wayland_status(crate::hotkeys::NEEDS_APPROVAL_TEXT.into());
-    shot("settings-shortcuts-wayland", w.window(), 760, 560);
+    shot("settings-shortcuts-wayland", w.window(), W, 820);
     w.set_wayland_state(crate::hotkeys::WaylandState::Unavailable as i32);
     w.set_wayland_status(crate::hotkeys::UNAVAILABLE_TEXT.into());
-    shot("settings-shortcuts-wayland-custom", w.window(), 760, 560);
+    shot("settings-shortcuts-wayland-custom", w.window(), W, 820);
+    w.set_wayland_commands_open(false);
     // GNOME's own screenshot shortcut takes Capture area.
     let mut conflicts = vec![None; SHORTCUT_TITLES.len()];
     conflicts[0] = Some(Conflict::demo("GNOME (Take a screenshot interactively)"));
     w.set_wayland_state(crate::hotkeys::WaylandState::Active as i32);
-    set_conflicts(&ui, conflicts.clone());
+    set_conflicts(&ui, conflicts);
     w.set_wayland_status(
         "Capture area is used by GNOME (Take a screenshot interactively), so Snaptern won't receive it. The other shortcuts work in every app.".into(),
     );
     w.set_shortcut_conflict(true);
-    shot("settings-shortcuts-conflict", w.window(), 760, 560);
+    shot("settings-shortcuts-conflict", w.window(), W, 640);
     w.set_shortcut_conflict(false);
     set_conflicts(&ui, vec![None; SHORTCUT_TITLES.len()]);
     w.set_gnome(false);
     w.set_wayland(false);
-    w.set_section(7);
-    w.set_licenses_open(true);
-    shot("settings-licenses", w.window(), 760, 560);
-    w.set_licenses_open(false);
-    w.set_section(0);
-    for (name, state) in crate::update::demo_states(false) {
-        w.set_update(state);
-        shot(&format!("settings-general-{name}"), w.window(), 760, 640);
-    }
-    w.set_update(Default::default());
+
     w.global::<crate::Theme>().invoke_set_appearance(2);
-    shot("settings-general-dark", w.window(), 760, 560);
+    w.set_section(0);
+    shot("settings-general-dark", w.window(), W, H);
+    w.set_section(3);
+    w.set_editing_name(true);
+    shot("settings-saving-dark", w.window(), W, 760);
+    w.set_editing_name(false);
+    w.set_section(4);
+    set_recording(&ui, Some(1));
+    w.set_held_keys(ModelRc::from(held_keys(demo_mods, mac).as_slice()));
+    shot("settings-shortcuts-dark", w.window(), W, H);
+    set_recording(&ui, None);
+    w.set_section(0);
+    w.set_about_open(true);
+    shot("settings-about-dark", w.window(), W, H);
 }
 
 fn record_cursor_index(c: RecordCursor) -> i32 {
@@ -1811,6 +2105,128 @@ mod tests {
         assert_eq!(insert_at("ab", 99, "{x}"), ("ab{x}".into(), 5));
         // Never splits a multi-byte character.
         assert_eq!(insert_at("é", 1, "-"), ("-é".into(), 1));
+    }
+
+    fn template_context(kind: &str) -> TemplateContext<'_> {
+        use chrono::TimeZone;
+        TemplateContext {
+            now: chrono::Local.with_ymd_and_hms(2026, 3, 4, 5, 6, 7).unwrap(),
+            counter: 12,
+            kind,
+            width: 1920,
+            height: 1080,
+        }
+    }
+
+    #[test]
+    fn file_name_examples_tint_only_the_tokens() {
+        let parts = name_segments("Shot {date} {kind}", &template_context("Recording"), "mp4");
+        assert_eq!(
+            parts,
+            [
+                ("Shot ".to_string(), false),
+                ("2026-03-04".to_string(), true),
+                (" ".to_string(), false),
+                ("Recording".to_string(), true),
+                (".mp4".to_string(), false),
+            ]
+        );
+        let joined: String = parts.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(
+            joined,
+            format!(
+                "{}.mp4",
+                template::render("Shot {date} {kind}", &template_context("Recording"))
+            )
+        );
+    }
+
+    #[test]
+    fn file_name_example_matches_the_saved_name_after_sanitizing() {
+        let ctx = template_context("Screenshot");
+        let parts = name_segments("  a/b {date}  ", &ctx, "png");
+        let joined: String = parts.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(
+            joined,
+            format!("{}.png", template::render("  a/b {date}  ", &ctx))
+        );
+    }
+
+    #[test]
+    fn folder_popup_shows_the_last_path_component() {
+        assert_eq!(folder_name("~"), "Home");
+        assert_eq!(folder_name("~/Pictures/Screenshots"), "Screenshots");
+        assert_eq!(folder_name("/Users/a/Movies/"), "Movies");
+        assert_eq!(folder_name("C:\\Users\\a\\Videos"), "Videos");
+        assert_eq!(folder_name("/"), "/");
+    }
+
+    #[test]
+    fn search_finds_settings_shortcuts_and_languages() {
+        let shortcuts = ModelRc::new(VecModel::from(vec![ShortcutRow {
+            id: "color".into(),
+            title: "Pick a color".into(),
+            ..Default::default()
+        }]));
+        let languages = ModelRc::new(VecModel::from(vec![OcrLanguage {
+            id: "korean".into(),
+            title: "Korean".into(),
+            ..Default::default()
+        }]));
+        let found = |text| search(text, &shortcuts, &languages);
+        assert!(found("   ").is_empty());
+        let pointer = found("MOUSE");
+        assert!(
+            pointer
+                .iter()
+                .any(|r| r.page == 1 && r.page_title == "Capture")
+        );
+        assert!(
+            pointer
+                .iter()
+                .any(|r| r.page == 2 && r.page_title == "Recording")
+        );
+        let color = found("color");
+        assert!(
+            color
+                .iter()
+                .any(|r| r.key == "shortcut-color" && r.page == 4)
+        );
+        let korean = found("kor");
+        assert_eq!(korean.len(), 1);
+        assert_eq!(korean[0].key, "ocr-korean");
+        assert_eq!(korean[0].page, 5);
+        assert!(found("zzzz").is_empty());
+    }
+
+    #[test]
+    fn search_results_lead_to_rows_that_exist() {
+        let ui = include_str!("../ui/settings.slint");
+        for (label, page, key, _) in SEARCH_INDEX {
+            assert!(*page < PAGES.len(), "{label} has no page");
+            // An empty key opens the page without highlighting a row.
+            if !key.is_empty() {
+                assert!(
+                    ui.contains(&format!("key: \"{key}\";")),
+                    "{label} points at a missing row {key}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn held_modifiers_show_as_keycaps_in_accelerator_order() {
+        let all = Mods {
+            ctrl: true,
+            alt: true,
+            shift: true,
+            logo: true,
+        };
+        assert_eq!(held_keys(all, true), ["⌘", "⌃", "⌥", "⇧"]);
+        let logo = if cfg!(windows) { "Win" } else { "Super" };
+        assert_eq!(held_keys(all, false), ["Ctrl", "Alt", "Shift", logo]);
+        assert_eq!(held_keys(CTRL_SHIFT, false), ["Ctrl", "Shift"]);
+        assert!(held_keys(Mods::default(), true).is_empty());
     }
 
     #[test]
