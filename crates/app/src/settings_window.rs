@@ -2223,7 +2223,8 @@ mod tests {
             logo: true,
         };
         assert_eq!(held_keys(all, true), ["⌘", "⌃", "⌥", "⇧"]);
-        assert_eq!(held_keys(all, false), ["Ctrl", "Alt", "Shift", "Super"]);
+        let logo = if cfg!(windows) { "Win" } else { "Super" };
+        assert_eq!(held_keys(all, false), ["Ctrl", "Alt", "Shift", logo]);
         assert_eq!(held_keys(CTRL_SHIFT, false), ["Ctrl", "Shift"]);
         assert!(held_keys(Mods::default(), true).is_empty());
     }
