@@ -8,7 +8,6 @@ use snaptern_media::{
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 fn have_ffmpeg() -> bool {
@@ -139,6 +138,7 @@ mod rss {
     //! Samples resident memory of this process and of its ffmpeg children.
     use super::*;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn status_kb(pid: &str, key: &str) -> Option<u64> {
         let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;

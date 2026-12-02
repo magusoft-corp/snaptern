@@ -1,8 +1,9 @@
 //! Keyboard shortcuts pressed while recording, saved as `<stem>.keys.json` for the editor's
-//! keystroke overlay. Only chords and special keys are kept ([`chord_label`]), never typing.
+//! keystroke overlay. Only chords and special keys are kept
+//! ([`chord_label`](snaptern_core::keys::chord_label)), never typing.
 //! Available on X11 (XInput2 raw key events); elsewhere [`KeyRecorder::start`] returns `None`.
 
-use snaptern_core::keys::{KeyStroke, KeyTrack, Modifiers, chord_label, keys_path};
+use snaptern_core::keys::{KeyStroke, KeyTrack, Modifiers, keys_path};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,12 +13,15 @@ use std::time::{Duration, Instant};
 /// Recording time that stops while paused.
 #[derive(Default)]
 struct PauseClock {
+    // Only the X11 listener reads the clock; the tests cover it everywhere.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     started: Option<Instant>,
     paused_at: Option<Instant>,
     paused_total: Duration,
 }
 
 impl PauseClock {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     fn now(&self) -> Option<f64> {
         if self.paused_at.is_some() {
             return None;
@@ -129,6 +133,7 @@ fn listen(_: Arc<Mutex<PauseClock>>, _: Arc<AtomicBool>) -> Option<JoinHandle<Ve
 }
 
 /// X keysym → key name used in labels; `None` for keys that are never shown on their own.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn keysym_name(sym: u32) -> Option<String> {
     let named = match sym {
         0xff0d | 0xff8d => "Enter",
@@ -154,6 +159,7 @@ fn keysym_name(sym: u32) -> Option<String> {
 }
 
 /// The flag of `held` that keysym `sym` controls, when it is a modifier key.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn modifier_field(held: &mut Modifiers, sym: u32) -> Option<&mut bool> {
     match sym {
         0xffe1 | 0xffe2 => Some(&mut held.shift),
@@ -166,7 +172,8 @@ fn modifier_field(held: &mut Modifiers, sym: u32) -> Option<&mut bool> {
 
 #[cfg(target_os = "linux")]
 mod x11 {
-    use super::{Modifiers, chord_label, keysym_name, modifier_field};
+    use super::{Modifiers, keysym_name, modifier_field};
+    use snaptern_core::keys::chord_label;
     use xcb::{x, xinput};
 
     pub(super) struct KeySource {
