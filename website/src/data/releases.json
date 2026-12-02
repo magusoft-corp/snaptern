@@ -1,5 +1,60 @@
 [
   {
+    "version": "0.7.5",
+    "tag": "v0.7.5",
+    "date": "2026-12-02T03:09:06+01:00",
+    "changes": [
+      {
+        "kind": "New",
+        "text": "Redesigned settings with a searchable sidebar and a new Saving page for folders, file names and image format"
+      },
+      {
+        "kind": "New",
+        "text": "Camera On/Off toggle in the record overlay, so the webcam is ready before the recording starts"
+      },
+      {
+        "kind": "New",
+        "text": "Zooms in videos magnify only the video and keep the backdrop still (Zoom tab › All Zooms › Zoom into › Whole frame keeps the old behaviour)"
+      },
+      {
+        "kind": "Faster",
+        "text": "The capture overlay opens much faster on macOS when many windows are open"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Windows on macOS no longer freeze until resized: drawing now uses Metal instead of OpenGL"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Recordings with the camera include it from the first frame"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Click effects show in every video export and survive reopening a project"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Clicks are recorded on Wayland, and the cursor stays in step with the video"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Screen and camera recording work with ffmpeg 9"
+      },
+      {
+        "kind": "Fixed",
+        "text": "The capture overlay on Windows no longer blanks the displays or zooms in and out"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Intel builds running under Rosetta update to the Apple silicon package"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Quick Share works reliably with Samsung Galaxy phones and wakes them faster"
+      }
+    ]
+  },
+  {
     "version": "0.7.4",
     "tag": "v0.7.4",
     "date": "2026-11-30T15:29:09+01:00",
