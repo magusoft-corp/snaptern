@@ -149,6 +149,14 @@ fn repeat_area(app: &Rc<App>) {
     }
 }
 
+/// How long the compositor gets to remove the overlay before a window capture. macOS
+/// captures the window's own layer, which the overlay can't cover, so it needs no wait.
+const OVERLAY_GONE_DELAY: Duration = if cfg!(target_os = "macos") {
+    Duration::ZERO
+} else {
+    Duration::from_millis(150)
+};
+
 /// Window capture after the overlay was hidden: waits for the compositor to remove the
 /// overlay, then asks the OS for the window's own pixels (with shadow if enabled).
 pub fn capture_window_after_overlay(
@@ -158,7 +166,7 @@ pub fn capture_window_after_overlay(
     scale: f32,
 ) {
     let app = app.clone();
-    slint::Timer::single_shot(Duration::from_millis(150), move || {
+    slint::Timer::single_shot(OVERLAY_GONE_DELAY, move || {
         let shadow = app.settings.borrow().window_shadow;
         match snaptern_capture::capture_window(id, shadow) {
             Ok(img) => after_capture(&app, img, scale),
