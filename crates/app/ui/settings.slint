@@ -1,4 +1,4 @@
-import { Theme, SettingsTheme, Sheet, PushButton, PopupValue, SmallToggle } from "theme.slint";
+import { Theme, SettingsTheme, Sheet, PushButton, PopupValue, SmallToggle, TitleBarDrag, WindowControls, WindowChrome, WindowOutline } from "theme.slint";
 import { ScrollView, Slider } from "std-widgets.slint";
 import { UpdateState } from "update.slint";
 import {
@@ -235,6 +235,8 @@ export component SettingsWindow inherits Window {
     preferred-height: 540px;
     min-width: 640px;
     min-height: 440px;
+    no-frame: WindowChrome.custom;
+    resize-border-width: WindowChrome.custom ? 6px : 0px;
 
     in-out property <int> section: 0;
 
@@ -584,6 +586,7 @@ export component SettingsWindow inherits Window {
             VerticalLayout {
                 Rectangle {
                     height: root.macos ? 52px : 48px;
+                    TitleBarDrag { }
                     Text {
                         x: 24px;
                         y: root.macos ? 16px : (parent.height - self.height) / 2;
@@ -591,6 +594,11 @@ export component SettingsWindow inherits Window {
                         font-size: 20px;
                         font-weight: 700;
                         color: SettingsTheme.text;
+                    }
+                    WindowControls {
+                        x: parent.width - self.width - 10px;
+                        height: parent.height;
+                        maximized: root.maximized;
                     }
                     if scroll.content-y < 0: Rectangle {
                         y: parent.height - 1px;
@@ -1638,5 +1646,9 @@ export component SettingsWindow inherits Window {
                 }
             }
         }
+    }
+
+    WindowOutline {
+        maximized: root.maximized;
     }
 }

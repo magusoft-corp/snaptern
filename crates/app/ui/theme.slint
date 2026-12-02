@@ -926,3 +926,123 @@ export component PopupValue inherits Rectangle {
         }
     }
 }
+
+// ----- Integrated window chrome -----
+// On Windows and Linux every window is frameless: its toolbar doubles as the title bar (drag
+// to move, double-click to maximize) and ends with `WindowControls` drawn in the app's colors.
+// macOS keeps the native traffic lights.
+export global WindowChrome {
+    out property <bool> custom: Platform.os != OperatingSystemType.macos;
+    // Wired in Rust (`chrome::install`). `close` asks like the system close button would.
+    callback minimize();
+    callback toggle-maximize();
+    callback close();
+}
+
+// Empty title-bar space: dragging moves the window, a double-click maximizes or restores it.
+// Put it behind the bar's content so buttons keep their clicks.
+export component TitleBarDrag inherits Rectangle {
+    in property <bool> can-maximize: true;
+    if WindowChrome.custom: WindowMoveArea {
+        TouchArea {
+            double-clicked => {
+                if root.can-maximize {
+                    WindowChrome.toggle-maximize();
+                }
+            }
+        }
+    }
+}
+
+component WindowControlButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> destructive;
+    callback clicked();
+    property <bool> alert: destructive && touch.has-hover;
+
+    width: 28px;
+    height: 28px;
+    border-radius: Theme.radius-small + 1px;
+    background: alert ? (touch.pressed ? Theme.red.darker(0.2) : Theme.red) : touch.pressed ? Theme.control-pressed : touch.has-hover ? Theme.control-hover : transparent;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+    animate background { duration: 90ms; }
+
+    Image {
+        source: icon;
+        width: 10px;
+        height: 10px;
+        colorize: alert ? #ffffff : Theme.text;
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// Minimize, maximize/restore and close, for the right end of a window's toolbar.
+// Takes no space on macOS. Bind `maximized` to the window's `maximized`.
+export component WindowControls inherits Rectangle {
+    in property <bool> maximized;
+    in property <bool> can-minimize: true;
+    in property <bool> can-maximize: true;
+
+    width: WindowChrome.custom ? row.preferred-width : 0px;
+    visible: WindowChrome.custom;
+
+    row := HorizontalLayout {
+        y: (parent.height - 28px) / 2;
+        height: 28px;
+        spacing: 2px;
+        if root.can-minimize: WindowControlButton {
+            icon: @image-url("icons/window-minimize.svg");
+            label: "Minimize";
+            clicked => { WindowChrome.minimize(); }
+        }
+        if root.can-maximize: WindowControlButton {
+            icon: root.maximized ? @image-url("icons/window-restore.svg") : @image-url("icons/window-maximize.svg");
+            label: root.maximized ? "Restore" : "Maximize";
+            clicked => { WindowChrome.toggle-maximize(); }
+        }
+        WindowControlButton {
+            icon: @image-url("icons/window-close.svg");
+            label: "Close";
+            destructive: true;
+            clicked => { WindowChrome.close(); }
+        }
+    }
+}
+
+// Title bar for windows without a toolbar: a draggable strip over the top of the window with
+// the controls on the right. Place it last so it sits above the content; it takes no space,
+// so give the content at least `height` of top padding.
+export component OverlayTitleBar inherits Rectangle {
+    in property <bool> maximized;
+    in property <bool> can-minimize: true;
+    in property <bool> can-maximize: true;
+
+    y: 0;
+    height: WindowChrome.custom ? 40px : 0px;
+    visible: WindowChrome.custom;
+
+    TitleBarDrag {
+        can-maximize: root.can-maximize;
+    }
+    WindowControls {
+        x: parent.width - self.width - 8px;
+        maximized: root.maximized;
+        can-minimize: root.can-minimize;
+        can-maximize: root.can-maximize;
+    }
+}
+
+// Hairline around a frameless window so it stays distinct from what's behind it.
+// Place it last in the window.
+export component WindowOutline inherits Rectangle {
+    in property <bool> maximized;
+    visible: WindowChrome.custom && !maximized;
+    border-width: 1px;
+    border-color: Theme.dark ? #ffffff1f : #00000038;
+}

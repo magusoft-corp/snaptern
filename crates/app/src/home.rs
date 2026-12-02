@@ -290,6 +290,7 @@ fn shortcut_hints(app: &Rc<App>) -> Vec<SharedString> {
 
 fn new_window(app: &Rc<App>) -> Rc<Home> {
     let window = HomeWindow::new().expect("home window");
+    crate::chrome::install(&window);
     track_appearance(app, &window);
     let recents = Rc::new(VecModel::<HomeRecent>::default());
     window.set_recents(ModelRc::from(recents.clone()));

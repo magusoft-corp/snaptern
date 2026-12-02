@@ -433,6 +433,7 @@ fn shell_quote(s: &str) -> String {
 
 fn new_window(app: &Rc<App>, live: bool) -> Rc<SettingsUi> {
     let window = with_flags(WINDOW_FLAGS, SettingsWindow::new).expect("settings window");
+    crate::chrome::install(&window);
     track_appearance(app, &window);
     let w = &window;
     w.on_folder_name(|path| folder_name(&path).into());

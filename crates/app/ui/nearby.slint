@@ -1,7 +1,7 @@
 // Nearby sharing: the "Share Nearby" sheet (send) and the incoming-request panel (receive).
 // Owner: nearby-sharing package (nearby.rs).
 
-import { Theme, PillButton, Separator } from "theme.slint";
+import { Theme, PillButton, Separator, WindowChrome, OverlayTitleBar, WindowOutline } from "theme.slint";
 
 export struct NearbyDevice {
     name: string,
@@ -179,6 +179,8 @@ export component NearbyWindow inherits Window {
     preferred-width: 480px;
     preferred-height: 400px;
     min-width: 380px;
+    no-frame: WindowChrome.custom;
+    resize-border-width: WindowChrome.custom ? 6px : 0px;
     min-height: 340px;
 
     in property <string> file-title;
@@ -225,6 +227,7 @@ export component NearbyWindow inherits Window {
         // What is being shared.
         HorizontalLayout {
             padding: 18px;
+            padding-top: WindowChrome.custom ? 36px : 18px;
             padding-bottom: 14px;
             spacing: 12px;
             Rectangle {
@@ -445,6 +448,16 @@ export component NearbyWindow inherits Window {
             }
         }
     }
+
+    OverlayTitleBar {
+        maximized: root.maximized;
+        can-minimize: true;
+        can-maximize: false;
+    }
+
+    WindowOutline {
+        maximized: root.maximized;
+    }
 }
 
 // Someone nearby wants to send files: who, what, the PIN, Accept / Decline; then progress.
@@ -456,6 +469,8 @@ export component IncomingWindow inherits Window {
     always-on-top: true;
     preferred-width: 400px;
     min-width: 360px;
+    no-frame: WindowChrome.custom;
+    resize-border-width: WindowChrome.custom ? 6px : 0px;
 
     in property <string> sender;
     in property <string> initial;
@@ -500,6 +515,7 @@ export component IncomingWindow inherits Window {
 
     VerticalLayout {
         padding: 20px;
+        padding-top: WindowChrome.custom ? 36px : 20px;
         padding-bottom: 16px;
         spacing: 14px;
 
@@ -668,6 +684,16 @@ export component IncomingWindow inherits Window {
             }
         }
     }
+
+    OverlayTitleBar {
+        maximized: root.maximized;
+        can-minimize: false;
+        can-maximize: false;
+    }
+
+    WindowOutline {
+        maximized: root.maximized;
+    }
 }
 
 // "Receive with QR Code": an upload page for phones and computers without Quick Share.
@@ -678,6 +704,8 @@ export component ReceiveQrWindow inherits Window {
     default-font-family: Theme.font-family;
     preferred-width: 400px;
     min-width: 360px;
+    no-frame: WindowChrome.custom;
+    resize-border-width: WindowChrome.custom ? 6px : 0px;
 
     in property <image> qr-image;
     in property <string> url;
@@ -703,6 +731,7 @@ export component ReceiveQrWindow inherits Window {
 
     VerticalLayout {
         padding: 22px;
+        padding-top: WindowChrome.custom ? 36px : 22px;
         spacing: 12px;
         HorizontalLayout {
             alignment: center;
@@ -770,5 +799,15 @@ export component ReceiveQrWindow inherits Window {
                 clicked => { root.dismiss(); }
             }
         }
+    }
+
+    OverlayTitleBar {
+        maximized: root.maximized;
+        can-minimize: false;
+        can-maximize: false;
+    }
+
+    WindowOutline {
+        maximized: root.maximized;
     }
 }

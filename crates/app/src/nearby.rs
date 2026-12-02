@@ -81,6 +81,7 @@ pub fn open_receive_qr(app: &Rc<App>) {
     let Ok(w) = ReceiveQrWindow::new() else {
         return;
     };
+    crate::chrome::install(&w);
     crate::settings_window::track_appearance(app, &w);
     w.set_qr_image(qr_image(web.url()));
     w.set_url(web.url().into());
@@ -466,6 +467,7 @@ fn show_request(request: share::IncomingRequest) {
         return;
     };
     let Ok(w) = IncomingWindow::new() else { return };
+    crate::chrome::install(&w);
     crate::settings_window::track_appearance(&app, &w);
     fill_request(&w, &request);
     w.set_reveal_label(crate::settings_window::reveal_label().into());
@@ -914,6 +916,7 @@ pub fn share_files(app: &Rc<App>, files: Vec<PathBuf>) {
 
 fn new_sheet(app: &Rc<App>) -> Rc<Sheet> {
     let window = NearbyWindow::new().expect("nearby window");
+    crate::chrome::install(&window);
     crate::settings_window::track_appearance(app, &window);
     let devices = Rc::new(VecModel::<NearbyDevice>::default());
     window.set_devices(ModelRc::from(devices.clone()));
