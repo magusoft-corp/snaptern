@@ -1105,7 +1105,10 @@ fn qr_image(text: &str) -> slint::Image {
 /// Decodes a small preview off the UI thread.
 fn load_preview(path: PathBuf) {
     std::thread::spawn(move || {
-        let Ok(img) = image::open(&path) else { return };
+        let Ok(img) = snaptern_media::image_codec::open_image(&path) else {
+            return;
+        };
+        let img = image::DynamicImage::ImageRgba8(img);
         let thumb = img.thumbnail(112, 112).to_rgba8();
         let (w, h) = thumb.dimensions();
         let raw = thumb.into_raw();

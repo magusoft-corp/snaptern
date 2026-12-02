@@ -1061,9 +1061,8 @@ impl<'a> Resolver<'a> {
                         .push(format!("skipped image {path:?}: not supported here"));
                     return Ok(None);
                 };
-                let img = image::open(path)
-                    .with_context(|| format!("cannot open image {path:?}"))?
-                    .into_rgba8();
+                let img = snaptern_media::image_codec::open_image(path.as_ref())
+                    .with_context(|| format!("cannot open image {path:?}"))?;
                 let [x, y, mut w, mut h] = *rect;
                 let (iw, ih) = (img.width() as f32, img.height() as f32);
                 match (w > 0.0, h > 0.0) {
@@ -1266,9 +1265,8 @@ pub fn backdrop_size(width: u32, height: u32, backdrop: &Backdrop) -> (u32, u32)
 
 /// Opens a backdrop picture.
 pub fn load_backdrop_image(path: &Path) -> Result<RgbaImage> {
-    Ok(image::open(path)
-        .with_context(|| format!("cannot open backdrop image {}", path.display()))?
-        .into_rgba8())
+    snaptern_media::image_codec::open_image(path)
+        .with_context(|| format!("cannot open backdrop image {}", path.display()))
 }
 
 /// Builds an editable document from `base` and `spec` (annotations, crop, backdrop).
