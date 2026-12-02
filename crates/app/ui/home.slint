@@ -18,16 +18,20 @@ component ActionTile inherits Rectangle {
     in property <string> title;
     in property <string> shortcut;
     in property <color> tint;
+    // Unavailable here (e.g. scrolling capture on Wayland): dimmed and not clickable.
+    in property <bool> enabled: true;
     callback clicked();
 
     height: 58px;
     border-radius: 10px;
-    background: touch.pressed ? Theme.control-pressed : touch.has-hover ? Theme.control-hover : Theme.control-bg;
+    background: !enabled ? Theme.control-bg : touch.pressed ? Theme.control-pressed : touch.has-hover ? Theme.control-hover : Theme.control-bg;
     border-width: 0.5px;
     border-color: Theme.separator;
+    opacity: enabled ? 1 : 0.5;
     accessible-role: button;
     accessible-label: title;
     accessible-description: shortcut;
+    accessible-enabled: enabled;
     accessible-action-default => { self.clicked(); }
 
     HorizontalLayout {
@@ -71,6 +75,7 @@ component ActionTile inherits Rectangle {
     }
 
     touch := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
@@ -82,17 +87,17 @@ component ThumbAction inherits Rectangle {
     in property <string> label;
     out property <bool> has-hover: touch.has-hover;
     callback clicked();
-    width: 24px;
-    height: 24px;
-    border-radius: 12px;
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
     background: touch.pressed ? #000000d9 : touch.has-hover ? #000000b8 : #00000094;
     accessible-role: button;
     accessible-label: label;
     accessible-action-default => { self.clicked(); }
     Image {
         source: icon;
-        width: 13px;
-        height: 13px;
+        width: 14px;
+        height: 14px;
         colorize: #ffffff;
     }
 
@@ -147,33 +152,35 @@ component RecentCard inherits Rectangle {
             image-fit: contain;
         }
 
-        if item.unsaved: Rectangle {
+        // Badges in the bottom-left corner, side by side when both apply.
+        HorizontalLayout {
             x: 8px;
             y: parent.height - self.height - 8px;
-            width: unsaved-label.preferred-width + 14px;
+            width: self.preferred-width;
             height: 18px;
-            border-radius: 5px;
-            background: #000000a6;
-            unsaved-label := Text {
-                text: "Not saved";
-                color: #ffffff;
-                font-size: Theme.font-small;
-                font-weight: 600;
+            spacing: 5px;
+            if item.unsaved: Rectangle {
+                width: unsaved-label.preferred-width + 14px;
+                border-radius: 5px;
+                background: #000000a6;
+                unsaved-label := Text {
+                    text: "Not saved";
+                    color: #ffffff;
+                    font-size: Theme.font-small;
+                    font-weight: 600;
+                }
             }
-        }
 
-        if item.video: Rectangle {
-            x: 8px;
-            y: parent.height - self.height - 8px;
-            width: 24px;
-            height: 18px;
-            border-radius: 5px;
-            background: #000000a6;
-            Image {
-                source: @image-url("icons/video.svg");
-                width: 12px;
-                height: 12px;
-                colorize: #ffffff;
+            if item.video: Rectangle {
+                width: 24px;
+                border-radius: 5px;
+                background: #000000a6;
+                Image {
+                    source: @image-url("icons/video.svg");
+                    width: 12px;
+                    height: 12px;
+                    colorize: #ffffff;
+                }
             }
         }
 
@@ -181,8 +188,8 @@ component RecentCard inherits Rectangle {
             x: parent.width - self.width - 7px;
             y: 7px;
             width: self.preferred-width;
-            height: 24px;
-            spacing: 5px;
+            height: 28px;
+            spacing: 6px;
             opacity: hovered ? 1 : 0;
             animate opacity { duration: 120ms; }
             copy-button := ThumbAction {
@@ -305,6 +312,8 @@ export component HomeWindow inherits Window {
     callback reopen-last();
     // The last selected area can be captured again (Repeat Last Area).
     in property <bool> has-last-area;
+    // Scrolling capture works here (not on Wayland).
+    in property <bool> scroll-available: true;
     callback quit();
     // An image waiting on the clipboard (shown as a card; Ctrl+V or Edit opens it).
     in property <bool> has-clip;
@@ -394,6 +403,13 @@ export component HomeWindow inherits Window {
                         y: (parent.height - self.height) / 2;
                         height: 15px;
                         colorize: Theme.text-secondary;
+                    }
+
+                    Text {
+                        text: "Delay";
+                        font-size: Theme.font-body;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
                     }
 
                     VerticalLayout {
@@ -521,6 +537,7 @@ export component HomeWindow inherits Window {
                     title: action.title;
                     tint: action.tint;
                     shortcut: i < shortcuts.length ? shortcuts[i] : "";
+                    enabled: action.id != "scroll" || root.scroll-available;
                     clicked => { root.capture(action.id); }
                 }
             }

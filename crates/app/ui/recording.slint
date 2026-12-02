@@ -145,6 +145,17 @@ export component RecordingHud inherits Window {
                     }
                 }
 
+                // Keep the trash apart from Stop so a quick click on Stop can't hit it.
+                Rectangle {
+                    width: 9px;
+                    Rectangle {
+                        x: 4px;
+                        width: 1px;
+                        height: 20px;
+                        background: Theme.separator;
+                    }
+                }
+
                 HudButton {
                     y: (parent.height - self.height) / 2;
                     label: "Delete Recording";
@@ -177,7 +188,7 @@ export component RecordingHud inherits Window {
                 PillButton {
                     y: (parent.height - self.height) / 2;
                     text: "Delete";
-                    primary: true;
+                    destructive: true;
                     clicked => { root.discard(); }
                 }
             }

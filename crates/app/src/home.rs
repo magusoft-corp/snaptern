@@ -268,7 +268,7 @@ fn shortcut_hints(app: &Rc<App>) -> Vec<SharedString> {
         "Ctrl+O · Ctrl+V"
     };
     let scroll = if snaptern_capture::is_wayland() {
-        "Not available on Wayland"
+        "Not on Wayland"
     } else {
         "Long pages"
     };
@@ -294,6 +294,7 @@ fn new_window(app: &Rc<App>) -> Rc<Home> {
     let recents = Rc::new(VecModel::<HomeRecent>::default());
     window.set_recents(ModelRc::from(recents.clone()));
     window.set_shortcuts(ModelRc::from(shortcut_hints(app).as_slice()));
+    window.set_scroll_available(!snaptern_capture::is_wayland());
     window.set_reveal_label(reveal_label().into());
     // The same setting as Settings › Capture › Delay: one delay for every capture.
     let delay_index = {
@@ -896,7 +897,7 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     let home = new_window(app);
     // (name, time, size, is video, wallpaper channel order)
     type Demo = (&'static str, &'static str, (u32, u32), bool, [usize; 3]);
-    // The first card is an unsaved capture from the cache.
+    // The first card and the recording are unsaved captures from the cache.
     let demo: [Demo; 6] = [
         (
             "Screenshot 09.41.12",
@@ -957,7 +958,7 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
                 thumb: crate::imaging::to_slint(&make_thumbnail(&img)),
                 loaded: true,
                 video: *video,
-                unsaved: i == 0,
+                unsaved: i == 0 || *video,
             }
         })
         .collect();

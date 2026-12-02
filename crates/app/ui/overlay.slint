@@ -79,11 +79,19 @@ component BarButton inherits Rectangle {
     in property <string> text;
     in property <bool> checked;
     in property <string> description;
+    // An on/off switch (mic, sound, camera) rather than one choice of several: "on" is a
+    // tint, so it never looks like the selected capture mode next to it.
+    in property <bool> toggle;
+    property <bool> solid: checked && !toggle;
+    property <bool> tinted: checked && toggle;
     callback clicked();
     width: max(54px, label.preferred-width + 16px);
     height: 48px;
     border-radius: 9px;
-    background: checked ? Theme.accent : touch.pressed ? Theme.control-pressed : touch.has-hover ? Theme.control-hover : transparent;
+    background: solid ? Theme.accent
+        : touch.pressed ? Theme.control-pressed
+        : tinted ? Theme.accent.with-alpha(touch.has-hover ? 0.24 : 0.16)
+        : touch.has-hover ? Theme.control-hover : transparent;
     accessible-role: button;
     accessible-label: text;
     accessible-description: description;
@@ -94,14 +102,14 @@ component BarButton inherits Rectangle {
         source: icon;
         width: 18px;
         height: 18px;
-        colorize: checked ? Theme.on-accent : Theme.text;
+        colorize: solid ? Theme.on-accent : tinted ? Theme.accent : Theme.text;
     }
     label := Text {
         y: 29px;
         text: root.text;
         font-size: Theme.font-small;
         font-weight: checked ? 600 : 400;
-        color: checked ? Theme.on-accent : Theme.text;
+        color: solid ? Theme.on-accent : tinted ? Theme.accent : Theme.text;
         horizontal-alignment: center;
     }
     touch := TouchArea {
@@ -699,7 +707,8 @@ export component OverlayWindow inherits Window {
             }
             if mode == 4 && !has-selection: BarButton {
                 y: (parent.height - self.height) / 2;
-                icon: @image-url("icons/mic.svg");
+                icon: root.record-mic ? @image-url("icons/mic.svg") : @image-url("icons/mic-off.svg");
+                toggle: true;
                 text: root.record-mic ? "Mic On" : "Mic Off";
                 checked: root.record-mic;
                 clicked => {
@@ -708,7 +717,8 @@ export component OverlayWindow inherits Window {
             }
             if mode == 4 && !has-selection && system-audio-supported: BarButton {
                 y: (parent.height - self.height) / 2;
-                icon: @image-url("icons/volume-2.svg");
+                icon: root.record-system-audio ? @image-url("icons/volume-2.svg") : @image-url("icons/volume-x.svg");
+                toggle: true;
                 text: root.record-system-audio ? "Sound On" : "Sound Off";
                 checked: root.record-system-audio;
                 clicked => {
@@ -717,7 +727,8 @@ export component OverlayWindow inherits Window {
             }
             if mode == 4 && !has-selection && camera-supported: BarButton {
                 y: (parent.height - self.height) / 2;
-                icon: @image-url("icons/webcam.svg");
+                icon: root.record-camera ? @image-url("icons/webcam.svg") : @image-url("icons/camera-off.svg");
+                toggle: true;
                 text: root.record-camera ? "Camera On" : "Camera Off";
                 checked: root.record-camera;
                 clicked => {
@@ -942,7 +953,8 @@ export component OverlayWindow inherits Window {
                     y: (parent.height - self.height) / 2;
                 }
             }
-            ToolButton {
+            // The bottom bar already offers Cancel; one is enough while it shows.
+            if !bar-shown: ToolButton {
                 y: (parent.height - self.height) / 2;
                 icon: @image-url("icons/x.svg");
                 tooltip: "Cancel (Esc)";
