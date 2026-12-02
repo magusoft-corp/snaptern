@@ -176,6 +176,8 @@ export component PillButton inherits Rectangle {
     in property <image> icon;
     in property <string> text;
     in property <bool> primary: false;
+    // Red filled button for actions that delete or lose work (macOS destructive style).
+    in property <bool> destructive: false;
     in property <bool> enabled: true;
     // Hovered and not clicked since the pointer arrived, for a window's shared tooltip.
     out property <bool> hovered: touch.has-hover && armed;
@@ -183,17 +185,19 @@ export component PillButton inherits Rectangle {
     callback hover-changed(bool);
 
     property <bool> armed: true;
+    property <bool> filled: primary || destructive;
+    property <color> fill: destructive ? Theme.red : Theme.accent;
     changed hovered => { self.hover-changed(self.hovered); }
 
     height: 28px;
     min-width: layout.preferred-width;
     border-radius: Theme.radius-small + 1px;
     background: !enabled ? Theme.control-bg
-        : primary ? (touch.pressed ? Theme.accent-hover : Theme.accent)
+        : filled ? (touch.pressed ? fill.darker(0.25) : touch.has-hover ? fill.darker(0.1) : fill)
         : touch.pressed ? Theme.control-pressed : touch.has-hover ? Theme.control-hover : Theme.control-bg;
-    border-width: primary ? 0px : 0.5px;
+    border-width: filled ? 0px : 0.5px;
     border-color: Theme.border;
-    drop-shadow-blur: primary ? 0px : 1px;
+    drop-shadow-blur: filled ? 0px : 1px;
     drop-shadow-color: #0000001a;
     drop-shadow-offset-y: 0.5px;
     accessible-role: button;
@@ -211,15 +215,15 @@ export component PillButton inherits Rectangle {
                 source: icon;
                 width: 15px;
                 height: 15px;
-                colorize: primary && enabled ? Theme.on-accent : enabled ? Theme.text : Theme.text-tertiary;
+                colorize: filled && enabled ? Theme.on-accent : enabled ? Theme.text : Theme.text-tertiary;
             }
         }
         if text != "": Text {
             text: root.text;
             vertical-alignment: center;
             font-size: Theme.font-body;
-            font-weight: primary ? 600 : 500;
-            color: primary && enabled ? Theme.on-accent : enabled ? Theme.text : Theme.text-tertiary;
+            font-weight: filled ? 600 : 500;
+            color: filled && enabled ? Theme.on-accent : enabled ? Theme.text : Theme.text-tertiary;
         }
     }
 
@@ -280,7 +284,7 @@ export component Segmented inherits Rectangle {
         spacing: 2px;
         for item[i] in items: Rectangle {
             border-radius: 5px;
-            background: i == current ? (Theme.dark ? #636366 : #ffffff) : transparent;
+            background: i == current ? (Theme.dark ? #636366 : #ffffff) : seg-touch.has-hover ? (Theme.dark ? #ffffff14 : #0000000d) : transparent;
             drop-shadow-blur: i == current ? 2px : 0px;
             drop-shadow-color: #00000026;
             accessible-role: tab;
@@ -294,7 +298,8 @@ export component Segmented inherits Rectangle {
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-            TouchArea {
+            seg-touch := TouchArea {
+                mouse-cursor: pointer;
                 clicked => {
                     root.current = i;
                     root.changed(i);
@@ -727,7 +732,8 @@ export component PushButton inherits Rectangle {
     height: 22px;
     min-width: max(56px, layout.preferred-width);
     border-radius: 6px;
-    background: primary ? (touch.pressed ? SettingsTheme.primary-pressed : SettingsTheme.primary) : (touch.pressed ? SettingsTheme.button-pressed : SettingsTheme.button);
+    background: primary ? (touch.pressed ? SettingsTheme.primary-pressed : touch.has-hover && enabled ? SettingsTheme.primary.mix(SettingsTheme.primary-pressed, 0.5) : SettingsTheme.primary)
+        : (touch.pressed ? SettingsTheme.button-pressed : touch.has-hover && enabled ? SettingsTheme.button.mix(SettingsTheme.button-pressed, 0.5) : SettingsTheme.button);
     border-width: primary ? 0px : 0.5px;
     border-color: SettingsTheme.button-edge;
     drop-shadow-blur: primary || SettingsTheme.dark ? 0px : 1px;
@@ -774,6 +780,7 @@ export component PushButton inherits Rectangle {
 
     touch := TouchArea {
         enabled: root.enabled;
+        mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 
