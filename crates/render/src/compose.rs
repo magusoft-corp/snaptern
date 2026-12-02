@@ -1880,8 +1880,8 @@ fn prepare_cursor(
                     let value = s.sample(rx, ry);
                     if value[3] > 0.0 {
                         let i = (row + x - layer.x0) * 4;
-                        for c in 0..4 {
-                            layer.data[i + c] += value[c] * weight;
+                        for (dst, v) in layer.data[i..i + 4].iter_mut().zip(value) {
+                            *dst += v * weight;
                         }
                     }
                 }
@@ -1962,8 +1962,8 @@ fn draw_click(layer: &mut CursorLayer, spec: &ComposeSpec, tip: (f32, f32), radi
             ];
             let i = (y * layer.w + x) * 4;
             let keep = 1.0 - layer.data[i + 3] / 255.0;
-            for c in 0..4 {
-                layer.data[i + c] += effect[c] * keep;
+            for (dst, e) in layer.data[i..i + 4].iter_mut().zip(effect) {
+                *dst += e * keep;
             }
         }
     }

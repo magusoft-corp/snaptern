@@ -464,12 +464,12 @@ fn blur_field(field: Field, sigma: f32) -> Field {
         }
         let mut column = vec![[0.0f32; 3]; h];
         for x in 0..w {
-            for y in 0..h {
-                column[y] = field.data[y * w + x];
+            for (y, cell) in column.iter_mut().enumerate() {
+                *cell = field.data[y * w + x];
             }
             box_pass(&mut column, &mut scratch, radius);
-            for y in 0..h {
-                field.data[y * w + x] = column[y];
+            for (y, cell) in column.iter().enumerate() {
+                field.data[y * w + x] = *cell;
             }
         }
     }

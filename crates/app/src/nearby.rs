@@ -975,6 +975,8 @@ fn close_sheet() {
         let _ = sheet.window.hide();
         // Withdrawing the Bluetooth signal talks to BlueZ: never on the UI thread.
         if let Some(wake) = sheet.wake.borrow_mut().take() {
+            // `Wake` only holds the advertisement on Linux; elsewhere it is empty.
+            #[cfg_attr(not(target_os = "linux"), allow(clippy::drop_non_drop))]
             let _ = std::thread::Builder::new()
                 .name("nearby-wake-stop".into())
                 .spawn(move || drop(wake));

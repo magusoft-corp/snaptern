@@ -31,6 +31,50 @@ pub(crate) type SharedProcess = Arc<Mutex<Option<FfmpegProcess>>>;
 /// How long a new segment may take to report its output before we assume it is running.
 const START_TIMEOUT: Duration = Duration::from_secs(4);
 
+/// `args` as the installed ffmpeg takes them: without the input queue sizes it rejects.
+pub(crate) fn for_this_ffmpeg(args: Vec<String>) -> Vec<String> {
+    if input_queues_supported() {
+        args
+    } else {
+        args::without_input_queues(args)
+    }
+}
+
+/// Whether `-thread_queue_size` may come before an input (ffmpeg 8 and older). Checked once.
+fn input_queues_supported() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        let Some(ffmpeg) = snaptern_media::ffmpeg_path() else {
+            return true;
+        };
+        let mut cmd = std::process::Command::new(ffmpeg);
+        cmd.args([
+            "-hide_banner",
+            "-nostdin",
+            "-thread_queue_size",
+            "8",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=16x16:d=0.1",
+            "-frames:v",
+            "1",
+            "-f",
+            "null",
+            "-",
+        ]);
+        cmd.stdin(std::process::Stdio::null());
+        cmd.stdout(std::process::Stdio::null());
+        cmd.stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        cmd.status().is_ok_and(|s| s.success())
+    })
+}
+
 /// System audio capture is only possible through ffmpeg on Linux (PulseAudio/PipeWire monitor).
 pub fn system_audio_supported() -> bool {
     cfg!(target_os = "linux")
@@ -308,7 +352,13 @@ impl Recorder {
     fn start_segment(&mut self) -> Result<Option<Instant>, CaptureError> {
         let path = self.segment_path(self.next_segment);
         self.next_segment += 1;
-        let args = args::segment_args(&self.video, &self.audio, self.encoder, self.fps, &path);
+        let args = for_this_ffmpeg(args::segment_args(
+            &self.video,
+            &self.audio,
+            self.encoder,
+            self.fps,
+            &path,
+        ));
         log::debug!("ffmpeg {}", args.join(" "));
         let p = FfmpegProcess::spawn(&args, true).map_err(media_err)?;
         *self.lock_process() = Some(p);
