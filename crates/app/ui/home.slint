@@ -1,4 +1,4 @@
-import { Theme, PillButton, ToolButton, Segmented, Toast, TitleBarDrag, WindowControls, WindowChrome, WindowOutline, VSeparator } from "theme.slint";
+import { Theme, PillButton, ToolButton, Segmented, Toast, TitleBarDrag, WindowControls, WindowChrome, VSeparator, WindowFrame } from "theme.slint";
 import { ScrollView } from "std-widgets.slint";
 import { UpdatePanel, UpdateState } from "update.slint";
 
@@ -283,7 +283,7 @@ component LinkButton inherits Rectangle {
 export component HomeWindow inherits Window {
     title: "Snaptern";
     icon: @image-url("../../../assets/icons/snaptern-64.png");
-    background: Theme.window-bg;
+    background: WindowChrome.rounded ? transparent : Theme.window-bg;
     default-font-family: Theme.font-family;
     preferred-width: 720px;
     preferred-height: 520px;
@@ -352,402 +352,402 @@ export component HomeWindow inherits Window {
 
     forward-focus: keys;
 
-    keys := FocusScope {
-        key-pressed(event) => {
-            if ((event.modifiers.control || event.modifiers.meta) && event.text == "v") {
-                root.capture("paste");
-                return accept;
-            }
-            if ((event.modifiers.control || event.modifiers.meta) && event.text == "o") {
-                root.capture("open");
-                return accept;
-            }
-            if ((event.modifiers.control || event.modifiers.meta) && event.text == ",") {
-                root.open-settings();
-                return accept;
-            }
-            if ((event.modifiers.control || event.modifiers.meta) && event.text == "w") {
-                root.close-requested();
-                return accept;
-            }
-            if ((event.modifiers.control || event.modifiers.meta) && event.text == "q") {
-                root.quit();
-                return accept;
-            }
-            reject
-        }
+    WindowFrame {
+        maximized: root.maximized;
 
-        VerticalLayout {
-            // Header
-            Rectangle {
-                height: Theme.toolbar-height;
-                background: Theme.toolbar-bg;
-                TitleBarDrag { }
-                HorizontalLayout {
-                    padding-left: margin;
-                    padding-right: WindowChrome.custom ? 10px : 14px;
-                    spacing: 10px;
-                    VerticalLayout {
-                        alignment: center;
-                        Image {
-                            source: @image-url("../../../assets/icons/snaptern-64.png");
-                            width: 30px;
-                            height: 30px;
-                        }
-                    }
-
-                    Rectangle {
-                        horizontal-stretch: 1;
-                    }
-
-                    Image {
-                        source: @image-url("icons/timer.svg");
-                        width: 15px;
-                        y: (parent.height - self.height) / 2;
-                        height: 15px;
-                        colorize: Theme.text-secondary;
-                    }
-
-                    Text {
-                        text: "Delay";
-                        font-size: Theme.font-body;
-                        color: Theme.text-secondary;
-                        vertical-alignment: center;
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        Segmented {
-                            width: 172px;
-                            items: ["Off", "3 s", "5 s", "10 s"];
-                            current <=> root.delay-index;
-                        }
-                    }
-
-                    Rectangle {
-                        width: 2px;
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        ToolButton {
-                            icon: @image-url("icons/settings.svg");
-                            tooltip: "Settings";
-                            clicked => { root.open-settings(); }
-                        }
-                    }
-
-                    if WindowChrome.custom: VerticalLayout {
-                        alignment: center;
-                        VSeparator { }
-                    }
-
-                    WindowControls {
-                        maximized: root.maximized;
-                    }
+        keys := FocusScope {
+            key-pressed(event) => {
+                if ((event.modifiers.control || event.modifiers.meta) && event.text == "v") {
+                    root.capture("paste");
+                    return accept;
                 }
-
-                Rectangle {
-                    y: parent.height - 1px;
-                    height: 1px;
-                    background: Theme.separator;
+                if ((event.modifiers.control || event.modifiers.meta) && event.text == "o") {
+                    root.capture("open");
+                    return accept;
                 }
+                if ((event.modifiers.control || event.modifiers.meta) && event.text == ",") {
+                    root.open-settings();
+                    return accept;
+                }
+                if ((event.modifiers.control || event.modifiers.meta) && event.text == "w") {
+                    root.close-requested();
+                    return accept;
+                }
+                if ((event.modifiers.control || event.modifiers.meta) && event.text == "q") {
+                    root.quit();
+                    return accept;
+                }
+                reject
             }
 
-            // New release
-            if update.phase != 0: Rectangle {
-                height: 58px;
+            VerticalLayout {
+                // Header
                 Rectangle {
-                    x: margin;
-                    y: 12px;
-                    width: parent.width - 2 * margin;
-                    height: 46px;
-                    border-radius: Theme.radius + 2px;
-                    background: (update.phase == 4 ? Theme.orange : Theme.accent).with-alpha(Theme.dark ? 0.18 : 0.09);
-                    border-width: 0.5px;
-                    border-color: (update.phase == 4 ? Theme.orange : Theme.accent).with-alpha(0.3);
-                    UpdatePanel {
-                        compact: true;
-                        state: root.update;
-                        action(id) => { root.update-action(id); }
-                    }
-                }
-            }
-
-            // AI agents found that could use Snaptern (one-time suggestion)
-            if update.phase == 0 && agents-suggestion != "": Rectangle {
-                height: 62px;
-                Rectangle {
-                    x: margin;
-                    y: 12px;
-                    width: parent.width - 2 * margin;
-                    height: 50px;
-                    border-radius: Theme.radius + 2px;
-                    background: #30b0c7.with-alpha(Theme.dark ? 0.2 : 0.09);
-                    border-width: 0.5px;
-                    border-color: #30b0c7.with-alpha(0.3);
+                    height: Theme.toolbar-height;
+                    background: Theme.toolbar-bg;
+                    TitleBarDrag { }
                     HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 6px;
+                        padding-left: margin;
+                        padding-right: WindowChrome.custom ? 10px : 14px;
                         spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                source: @image-url("../../../assets/icons/snaptern-64.png");
+                                width: 30px;
+                                height: 30px;
+                            }
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                        }
+
                         Image {
-                            source: @image-url("icons/bot.svg");
-                            width: 16px;
-                            height: 16px;
+                            source: @image-url("icons/timer.svg");
+                            width: 15px;
                             y: (parent.height - self.height) / 2;
-                            colorize: Theme.dark ? #40c8e0 : #30b0c7;
+                            height: 15px;
+                            colorize: Theme.text-secondary;
+                        }
+
+                        Text {
+                            text: "Delay";
+                            font-size: Theme.font-body;
+                            color: Theme.text-secondary;
+                            vertical-alignment: center;
                         }
 
                         VerticalLayout {
                             alignment: center;
-                            horizontal-stretch: 1;
-                            spacing: 1px;
-                            Text {
-                                text: root.agents-suggestion;
-                                font-size: Theme.font-body;
-                                font-weight: 500;
-                                color: Theme.text;
-                                overflow: elide;
-                            }
-
-                            Text {
-                                text: "Your AI agents can then take screenshots and edit images and videos for you.";
-                                font-size: Theme.font-small;
-                                color: Theme.text-secondary;
-                                overflow: elide;
+                            Segmented {
+                                width: 172px;
+                                items: ["Off", "3 s", "5 s", "10 s"];
+                                current <=> root.delay-index;
                             }
                         }
 
-                        VerticalLayout {
-                            alignment: center;
-                            LinkButton {
-                                text: "Not Now";
-                                clicked => { root.agents-dismiss(); }
-                            }
-                        }
-
-                        VerticalLayout {
-                            alignment: center;
-                            PillButton {
-                                primary: true;
-                                text: "Set Up";
-                                clicked => { root.agents-setup(); }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Capture actions
-            Rectangle {
-                height: 16px + 2 * 58px + gap + 18px;
-                for action[i] in actions: ActionTile {
-                    x: margin + mod(i, tile-columns) * (tile-width + gap);
-                    y: 16px + floor(i / tile-columns) * (58px + gap);
-                    width: tile-width;
-                    icon: action.icon;
-                    title: action.title;
-                    tint: action.tint;
-                    shortcut: i < shortcuts.length ? shortcuts[i] : "";
-                    enabled: action.id != "scroll" || root.scroll-available;
-                    clicked => { root.capture(action.id); }
-                }
-            }
-
-            // Clipboard image
-            if has-clip: Rectangle {
-                height: 84px;
-                clip-card := Rectangle {
-                    x: margin;
-                    y: 0;
-                    width: parent.width - 2 * margin;
-                    height: 72px;
-                    border-radius: Theme.radius + 2px;
-                    background: Theme.dark ? #ffffff0f : #ffffff;
-                    border-width: 0.5px;
-                    border-color: Theme.separator;
-                    clip-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.capture("paste"); }
-                    }
-                    HorizontalLayout {
-                        padding: 10px;
-                        padding-left: 12px;
-                        padding-right: 14px;
-                        spacing: 14px;
                         Rectangle {
-                            width: 84px;
-                            border-radius: 6px;
-                            clip: true;
-                            background: Theme.dark ? #ffffff14 : #0000000d;
-                            Image {
-                                source: root.clip-image;
-                                width: 100%;
-                                height: 100%;
-                                image-fit: contain;
-                            }
+                            width: 2px;
                         }
+
                         VerticalLayout {
                             alignment: center;
-                            spacing: 3px;
-                            horizontal-stretch: 1;
-                            Text {
-                                text: "Image on the clipboard";
-                                font-size: Theme.font-body;
-                                font-weight: 600;
-                                color: Theme.text;
-                            }
-                            Text {
-                                text: root.clip-detail;
-                                font-size: Theme.font-small + 1px;
-                                color: Theme.text-secondary;
+                            ToolButton {
+                                icon: @image-url("icons/settings.svg");
+                                tooltip: "Settings";
+                                clicked => { root.open-settings(); }
                             }
                         }
-                        VerticalLayout {
+
+                        if WindowChrome.custom: VerticalLayout {
                             alignment: center;
-                            horizontal-stretch: 0;
-                            PillButton {
-                                primary: true;
-                                icon: @image-url("icons/square-pen.svg");
-                                text: "Edit";
-                                clicked => { root.capture("paste"); }
-                            }
+                            VSeparator { }
                         }
-                    }
-                }
-            }
 
-            // Recent
-            Rectangle {
-                height: 28px;
-                Text {
-                    x: margin;
-                    text: "Recent";
-                    font-size: Theme.font-body;
-                    font-weight: 600;
-                    color: Theme.text;
-                    vertical-alignment: center;
-                    height: 20px;
-                    y: 0;
-                }
-
-                HorizontalLayout {
-                    x: parent.width - self.width - margin;
-                    y: 0;
-                    width: self.preferred-width;
-                    height: 20px;
-                    spacing: 16px;
-                    if has-last-area: LinkButton {
-                        text: "Repeat last area";
-                        icon: @image-url("icons/square-dashed.svg");
-                        clicked => { root.capture("repeat"); }
-                    }
-                    if has-last: LinkButton {
-                        text: "Reopen last screenshot";
-                        icon: @image-url("icons/history.svg");
-                        clicked => { root.reopen-last(); }
-                    }
-                }
-            }
-
-            Rectangle {
-                vertical-stretch: 1;
-                if recents.length == 0: VerticalLayout {
-                    alignment: center;
-                    spacing: 6px;
-                    padding-bottom: 24px;
-                    HorizontalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 64px;
-                            height: 64px;
-                            border-radius: 32px;
-                            background: Theme.dark ? #ffffff0f : #0000000d;
-                            Image {
-                                source: @image-url("icons/image.svg");
-                                width: 28px;
-                                height: 28px;
-                                colorize: Theme.text-secondary;
-                            }
+                        WindowControls {
+                            maximized: root.maximized;
                         }
                     }
 
                     Rectangle {
-                        height: 4px;
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.separator;
                     }
+                }
 
+                // New release
+                if update.phase != 0: Rectangle {
+                    height: 58px;
+                    Rectangle {
+                        x: margin;
+                        y: 12px;
+                        width: parent.width - 2 * margin;
+                        height: 46px;
+                        border-radius: Theme.radius + 2px;
+                        background: (update.phase == 4 ? Theme.orange : Theme.accent).with-alpha(Theme.dark ? 0.18 : 0.09);
+                        border-width: 0.5px;
+                        border-color: (update.phase == 4 ? Theme.orange : Theme.accent).with-alpha(0.3);
+                        UpdatePanel {
+                            compact: true;
+                            state: root.update;
+                            action(id) => { root.update-action(id); }
+                        }
+                    }
+                }
+
+                // AI agents found that could use Snaptern (one-time suggestion)
+                if update.phase == 0 && agents-suggestion != "": Rectangle {
+                    height: 62px;
+                    Rectangle {
+                        x: margin;
+                        y: 12px;
+                        width: parent.width - 2 * margin;
+                        height: 50px;
+                        border-radius: Theme.radius + 2px;
+                        background: #30b0c7.with-alpha(Theme.dark ? 0.2 : 0.09);
+                        border-width: 0.5px;
+                        border-color: #30b0c7.with-alpha(0.3);
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 6px;
+                            spacing: 10px;
+                            Image {
+                                source: @image-url("icons/bot.svg");
+                                width: 16px;
+                                height: 16px;
+                                y: (parent.height - self.height) / 2;
+                                colorize: Theme.dark ? #40c8e0 : #30b0c7;
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                spacing: 1px;
+                                Text {
+                                    text: root.agents-suggestion;
+                                    font-size: Theme.font-body;
+                                    font-weight: 500;
+                                    color: Theme.text;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: "Your AI agents can then take screenshots and edit images and videos for you.";
+                                    font-size: Theme.font-small;
+                                    color: Theme.text-secondary;
+                                    overflow: elide;
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                LinkButton {
+                                    text: "Not Now";
+                                    clicked => { root.agents-dismiss(); }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                PillButton {
+                                    primary: true;
+                                    text: "Set Up";
+                                    clicked => { root.agents-setup(); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Capture actions
+                Rectangle {
+                    height: 16px + 2 * 58px + gap + 18px;
+                    for action[i] in actions: ActionTile {
+                        x: margin + mod(i, tile-columns) * (tile-width + gap);
+                        y: 16px + floor(i / tile-columns) * (58px + gap);
+                        width: tile-width;
+                        icon: action.icon;
+                        title: action.title;
+                        tint: action.tint;
+                        shortcut: i < shortcuts.length ? shortcuts[i] : "";
+                        enabled: action.id != "scroll" || root.scroll-available;
+                        clicked => { root.capture(action.id); }
+                    }
+                }
+
+                // Clipboard image
+                if has-clip: Rectangle {
+                    height: 84px;
+                    clip-card := Rectangle {
+                        x: margin;
+                        y: 0;
+                        width: parent.width - 2 * margin;
+                        height: 72px;
+                        border-radius: Theme.radius + 2px;
+                        background: Theme.dark ? #ffffff0f : #ffffff;
+                        border-width: 0.5px;
+                        border-color: Theme.separator;
+                        clip-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.capture("paste"); }
+                        }
+                        HorizontalLayout {
+                            padding: 10px;
+                            padding-left: 12px;
+                            padding-right: 14px;
+                            spacing: 14px;
+                            Rectangle {
+                                width: 84px;
+                                border-radius: 6px;
+                                clip: true;
+                                background: Theme.dark ? #ffffff14 : #0000000d;
+                                Image {
+                                    source: root.clip-image;
+                                    width: 100%;
+                                    height: 100%;
+                                    image-fit: contain;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 3px;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: "Image on the clipboard";
+                                    font-size: Theme.font-body;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                }
+                                Text {
+                                    text: root.clip-detail;
+                                    font-size: Theme.font-small + 1px;
+                                    color: Theme.text-secondary;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                PillButton {
+                                    primary: true;
+                                    icon: @image-url("icons/square-pen.svg");
+                                    text: "Edit";
+                                    clicked => { root.capture("paste"); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Recent
+                Rectangle {
+                    height: 28px;
                     Text {
-                        text: "No recent captures";
-                        font-size: Theme.font-headline;
+                        x: margin;
+                        text: "Recent";
+                        font-size: Theme.font-body;
                         font-weight: 600;
                         color: Theme.text;
-                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        height: 20px;
+                        y: 0;
                     }
 
-                    Text {
-                        text: "Your captures of the last day and the files you save appear here.\nDrop an image or video onto this window to open it.";
-                        font-size: Theme.font-body;
-                        color: Theme.text-secondary;
-                        horizontal-alignment: center;
+                    HorizontalLayout {
+                        x: parent.width - self.width - margin;
+                        y: 0;
+                        width: self.preferred-width;
+                        height: 20px;
+                        spacing: 16px;
+                        if has-last-area: LinkButton {
+                            text: "Repeat last area";
+                            icon: @image-url("icons/square-dashed.svg");
+                            clicked => { root.capture("repeat"); }
+                        }
+                        if has-last: LinkButton {
+                            text: "Reopen last screenshot";
+                            icon: @image-url("icons/history.svg");
+                            clicked => { root.reopen-last(); }
+                        }
                     }
                 }
 
-                if recents.length > 0: ScrollView {
-                    content-width: self.visible-width;
-                    content-height: ceil(recents.length / recent-columns) * (card-height + 12px) + 8px;
-                    for item[i] in recents: RecentCard {
-                        x: margin + mod(i, recent-columns) * (card-width + 12px);
-                        y: floor(i / recent-columns) * (card-height + 12px);
-                        width: card-width;
-                        height: card-height;
-                        item: item;
-                        thumb-height: root.thumb-height;
-                        reveal-label: root.reveal-label;
-                        open => { root.open-recent(item.path); }
-                        copy => { root.copy-recent(item.path); }
-                        reveal => { root.reveal-recent(item.path); }
-                        save => { root.save-recent(item.path); }
-                        remove => { root.remove-recent(item.path); }
-                        share => { root.share-recent(item.path); }
+                Rectangle {
+                    vertical-stretch: 1;
+                    if recents.length == 0: VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        padding-bottom: 24px;
+                        HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 64px;
+                                height: 64px;
+                                border-radius: 32px;
+                                background: Theme.dark ? #ffffff0f : #0000000d;
+                                Image {
+                                    source: @image-url("icons/image.svg");
+                                    width: 28px;
+                                    height: 28px;
+                                    colorize: Theme.text-secondary;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 4px;
+                        }
+
+                        Text {
+                            text: "No recent captures";
+                            font-size: Theme.font-headline;
+                            font-weight: 600;
+                            color: Theme.text;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: "Your captures of the last day and the files you save appear here.\nDrop an image or video onto this window to open it.";
+                            font-size: Theme.font-body;
+                            color: Theme.text-secondary;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    if recents.length > 0: ScrollView {
+                        content-width: self.visible-width;
+                        content-height: ceil(recents.length / recent-columns) * (card-height + 12px) + 8px;
+                        for item[i] in recents: RecentCard {
+                            x: margin + mod(i, recent-columns) * (card-width + 12px);
+                            y: floor(i / recent-columns) * (card-height + 12px);
+                            width: card-width;
+                            height: card-height;
+                            item: item;
+                            thumb-height: root.thumb-height;
+                            reveal-label: root.reveal-label;
+                            open => { root.open-recent(item.path); }
+                            copy => { root.copy-recent(item.path); }
+                            reveal => { root.reveal-recent(item.path); }
+                            save => { root.save-recent(item.path); }
+                            remove => { root.remove-recent(item.path); }
+                            share => { root.share-recent(item.path); }
+                        }
                     }
                 }
             }
         }
-    }
 
-    if drop-hover: Rectangle {
-        background: Theme.accent.with-alpha(0.12);
-        Rectangle {
-            x: 10px;
-            y: 10px;
-            width: parent.width - 20px;
-            height: parent.height - 20px;
-            border-radius: Theme.radius-large;
-            border-width: 2px;
-            border-color: Theme.accent;
-        }
+        if drop-hover: Rectangle {
+            background: Theme.accent.with-alpha(0.12);
+            Rectangle {
+                x: 10px;
+                y: 10px;
+                width: parent.width - 20px;
+                height: parent.height - 20px;
+                border-radius: Theme.radius-large;
+                border-width: 2px;
+                border-color: Theme.accent;
+            }
 
-        Rectangle {
-            width: drop-label.preferred-width + 36px;
-            height: 38px;
-            border-radius: 19px;
-            background: Theme.accent;
-            drop-label := Text {
-                text: "Drop to open";
-                color: Theme.on-accent;
-                font-size: Theme.font-body;
-                font-weight: 600;
+            Rectangle {
+                width: drop-label.preferred-width + 36px;
+                height: 38px;
+                border-radius: 19px;
+                background: Theme.accent;
+                drop-label := Text {
+                    text: "Drop to open";
+                    color: Theme.on-accent;
+                    font-size: Theme.font-body;
+                    font-weight: 600;
+                }
             }
         }
-    }
 
-    Toast {
-        y: parent.height - self.height - 18px;
-        text: toast-text;
-        shown: toast-shown;
-    }
-
-    WindowOutline {
-        maximized: root.maximized;
+        Toast {
+            y: parent.height - self.height - 18px;
+            text: toast-text;
+            shown: toast-shown;
+        }
     }
 }

@@ -1,4 +1,4 @@
-import { Theme, SettingsTheme, Sheet, PushButton, PopupValue, SmallToggle, TitleBarDrag, WindowControls, WindowChrome, WindowOutline } from "theme.slint";
+import { Theme, SettingsTheme, Sheet, PushButton, PopupValue, SmallToggle, TitleBarDrag, WindowControls, WindowChrome, WindowFrame } from "theme.slint";
 import { ScrollView, Slider } from "std-widgets.slint";
 import { UpdateState } from "update.slint";
 import {
@@ -229,7 +229,7 @@ export component SettingsWindow inherits Window {
     in property <bool> macos;
     title: macos ? sections[root.section].title : sections[root.section].title + " - Snaptern Settings";
     icon: @image-url("../../../assets/icons/snaptern-64.png");
-    background: SettingsTheme.page;
+    background: WindowChrome.rounded ? transparent : SettingsTheme.page;
     default-font-family: Theme.font-family;
     preferred-width: 720px;
     preferred-height: 540px;
@@ -437,1218 +437,1219 @@ export component SettingsWindow inherits Window {
         root.search("");
     }
 
-    Timer {
-        interval: 1600ms;
-        running: SettingsNav.highlight != "";
-        triggered => { SettingsNav.highlight = ""; }
-    }
+    WindowFrame {
+        maximized: root.maximized;
+        fill: SettingsTheme.page;
 
-    keys := FocusScope {
-        key-pressed(event) => {
-            if (!(event.modifiers.control || event.modifiers.meta)) {
-                return reject;
-            }
-            if (event.text == "w") {
-                root.close-requested();
-                return accept;
-            }
-            if (event.text == "q" && root.recording-index < 0) {
-                root.quit();
-                return accept;
-            }
-            if (event.text == "f") {
-                search.focus-input();
-                return accept;
-            }
-            reject
+        Timer {
+            interval: 1600ms;
+            running: SettingsNav.highlight != "";
+            triggered => { SettingsNav.highlight = ""; }
         }
 
-        HorizontalLayout {
-            // Sidebar
-            Rectangle {
-                width: 184px;
-                background: SettingsTheme.sidebar;
-
-                VerticalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    padding-top: root.macos ? 40px : 12px;
-                    padding-bottom: 8px;
-                    spacing: 12px;
-
-                    search := SearchField {
-                        text <=> root.search-text;
-                        shortcut-hint: root.macos ? "⌘F" : "Ctrl+F";
-                        edited(text) => { root.search(text); }
-                        accepted => {
-                            if (root.search-results.length > 0) {
-                                root.open-result(root.search-results[0]);
-                            }
-                        }
-                    }
-
-                    if root.search-text == "": VerticalLayout {
-                        spacing: 2px;
-                        alignment: start;
-                        vertical-stretch: 1;
-                        for item[i] in sections: VerticalLayout {
-                            if i == 5: Rectangle {
-                                height: 11px;
-                            }
-                            SidebarItem {
-                                title: item.title;
-                                icon: item.icon;
-                                selected: root.section == i;
-                                clicked => { root.section = i; }
-                            }
-                        }
-                    }
-
-                    if root.search-text != "": VerticalLayout {
-                        spacing: 1px;
-                        alignment: start;
-                        vertical-stretch: 1;
-                        for result in root.search-results: ResultItem {
-                            result: result;
-                            clicked => { root.open-result(result); }
-                        }
-                        if root.search-results.length == 0: Text {
-                            text: "No Results";
-                            font-size: 12px;
-                            color: SettingsTheme.text-secondary;
-                            horizontal-alignment: center;
-                        }
-                    }
-
-                    // Snaptern keeps running without windows, so Quit is here and not only
-                    // in a tray icon the desktop may not show.
-                    HorizontalLayout {
-                        height: 28px;
-                        spacing: 4px;
-                        FootButton {
-                            horizontal-stretch: 1;
-                            name: "About Snaptern";
-                            clicked => { root.about-open = true; }
-                            HorizontalLayout {
-                                padding-left: 6px;
-                                padding-right: 6px;
-                                spacing: 7px;
-                                Rectangle {
-                                    width: 16px;
-                                    Image {
-                                        source: @image-url("../../../assets/icons/snaptern-64.png");
-                                        width: 16px;
-                                        height: 16px;
-                                    }
-                                    if root.update.phase == 1 || root.update.phase == 3: Rectangle {
-                                        x: 10px;
-                                        y: (parent.height - 16px) / 2 - 2px;
-                                        width: 8px;
-                                        height: 8px;
-                                        border-radius: 4px;
-                                        background: Theme.accent;
-                                        border-width: 1.5px;
-                                        border-color: SettingsTheme.sidebar;
-                                    }
-                                }
-                                Text {
-                                    text: "Snaptern " + root.version;
-                                    font-size: 12px;
-                                    color: SettingsTheme.text-secondary;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
-                                }
-                            }
-                        }
-                        FootButton {
-                            width: 28px;
-                            name: "Quit Snaptern";
-                            clicked => { root.quit(); }
-                            Image {
-                                source: @image-url("icons/power.svg");
-                                width: 14px;
-                                height: 14px;
-                                colorize: SettingsTheme.text-secondary;
-                            }
-                        }
-                    }
+        keys := FocusScope {
+            key-pressed(event) => {
+                if (!(event.modifiers.control || event.modifiers.meta)) {
+                    return reject;
                 }
-
-                Rectangle {
-                    x: parent.width - 1px;
-                    width: 1px;
-                    background: SettingsTheme.hairline;
+                if (event.text == "w") {
+                    root.close-requested();
+                    return accept;
                 }
+                if (event.text == "q" && root.recording-index < 0) {
+                    root.quit();
+                    return accept;
+                }
+                if (event.text == "f") {
+                    search.focus-input();
+                    return accept;
+                }
+                reject
             }
 
-            // Detail pane
-            VerticalLayout {
+            HorizontalLayout {
+                // Sidebar
                 Rectangle {
-                    height: root.macos ? 52px : 48px;
-                    TitleBarDrag { }
-                    Text {
-                        x: 24px;
-                        y: root.macos ? 16px : (parent.height - self.height) / 2;
-                        text: sections[root.section].title;
-                        font-size: 20px;
-                        font-weight: 700;
-                        color: SettingsTheme.text;
+                    width: 184px;
+                    background: SettingsTheme.sidebar;
+
+                    VerticalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: root.macos ? 40px : 12px;
+                        padding-bottom: 8px;
+                        spacing: 12px;
+
+                        search := SearchField {
+                            text <=> root.search-text;
+                            shortcut-hint: root.macos ? "⌘F" : "Ctrl+F";
+                            edited(text) => { root.search(text); }
+                            accepted => {
+                                if (root.search-results.length > 0) {
+                                    root.open-result(root.search-results[0]);
+                                }
+                            }
+                        }
+
+                        if root.search-text == "": VerticalLayout {
+                            spacing: 2px;
+                            alignment: start;
+                            vertical-stretch: 1;
+                            for item[i] in sections: VerticalLayout {
+                                if i == 5: Rectangle {
+                                    height: 11px;
+                                }
+                                SidebarItem {
+                                    title: item.title;
+                                    icon: item.icon;
+                                    selected: root.section == i;
+                                    clicked => { root.section = i; }
+                                }
+                            }
+                        }
+
+                        if root.search-text != "": VerticalLayout {
+                            spacing: 1px;
+                            alignment: start;
+                            vertical-stretch: 1;
+                            for result in root.search-results: ResultItem {
+                                result: result;
+                                clicked => { root.open-result(result); }
+                            }
+                            if root.search-results.length == 0: Text {
+                                text: "No Results";
+                                font-size: 12px;
+                                color: SettingsTheme.text-secondary;
+                                horizontal-alignment: center;
+                            }
+                        }
+
+                        // Snaptern keeps running without windows, so Quit is here and not only
+                        // in a tray icon the desktop may not show.
+                        HorizontalLayout {
+                            height: 28px;
+                            spacing: 4px;
+                            FootButton {
+                                horizontal-stretch: 1;
+                                name: "About Snaptern";
+                                clicked => { root.about-open = true; }
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 6px;
+                                    spacing: 7px;
+                                    Rectangle {
+                                        width: 16px;
+                                        Image {
+                                            source: @image-url("../../../assets/icons/snaptern-64.png");
+                                            width: 16px;
+                                            height: 16px;
+                                        }
+                                        if root.update.phase == 1 || root.update.phase == 3: Rectangle {
+                                            x: 10px;
+                                            y: (parent.height - 16px) / 2 - 2px;
+                                            width: 8px;
+                                            height: 8px;
+                                            border-radius: 4px;
+                                            background: Theme.accent;
+                                            border-width: 1.5px;
+                                            border-color: SettingsTheme.sidebar;
+                                        }
+                                    }
+                                    Text {
+                                        text: "Snaptern " + root.version;
+                                        font-size: 12px;
+                                        color: SettingsTheme.text-secondary;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                            }
+                            FootButton {
+                                width: 28px;
+                                name: "Quit Snaptern";
+                                clicked => { root.quit(); }
+                                Image {
+                                    source: @image-url("icons/power.svg");
+                                    width: 14px;
+                                    height: 14px;
+                                    colorize: SettingsTheme.text-secondary;
+                                }
+                            }
+                        }
                     }
-                    WindowControls {
-                        x: parent.width - self.width - 10px;
-                        height: parent.height;
-                        maximized: root.maximized;
-                    }
-                    if scroll.content-y < 0: Rectangle {
-                        y: parent.height - 1px;
-                        height: 1px;
+
+                    Rectangle {
+                        x: parent.width - 1px;
+                        width: 1px;
                         background: SettingsTheme.hairline;
                     }
                 }
 
-                scroll := ScrollView {
-                    content-width: self.visible-width;
-                    content-height: page.preferred-height;
-                    page := VerticalLayout {
-                        width: scroll.visible-width;
-                        padding-left: 24px;
-                        padding-right: 24px;
-                        padding-top: 4px;
-                        padding-bottom: 24px;
-                        spacing: 18px;
-                        alignment: start;
-
-                        // General
-                        if root.section == 0: Group {
-                            title: "After capture";
-                            PopupRow {
-                                key: "after-capture";
-                                label: "Default action";
-                                items: ["Show notification", "Open editor", "Quick markup", "Copy only", "Save only"];
-                                current <=> root.after-capture;
-                                changed(i) => { root.set-int("after-capture", i); }
-                            }
-                            Sep { }
-                            Row {
-                                key: "auto-copy";
-                                label: "Copy automatically";
-                                if root.after-capture == 3: SecondaryText {
-                                    text: "Always on";
-                                }
-                                if root.after-capture != 3: SmallToggle {
-                                    label: "Copy automatically";
-                                    checked <=> root.auto-copy;
-                                    toggled(on) => { root.set-bool("auto-copy", on); }
-                                }
-                            }
-                            Sep { }
-                            Row {
-                                key: "auto-save";
-                                label: "Save automatically";
-                                hint: root.after-capture == 0 && !root.auto-save ? "Unsaved captures stay in Recent for a day." : "";
-                                if root.after-capture == 4: SecondaryText {
-                                    text: "Always on";
-                                }
-                                if root.after-capture != 4: SmallToggle {
-                                    label: "Save automatically";
-                                    checked <=> root.auto-save;
-                                    toggled(on) => { root.set-bool("auto-save", on); }
-                                }
-                            }
-                        }
-
-                        if root.section == 0: Group {
-                            SegmentedRow {
-                                key: "appearance";
-                                label: "Appearance";
-                                items: ["System", "Light", "Dark"];
-                                current <=> root.appearance;
-                                changed(i) => { root.set-int("appearance", i); }
-                            }
-                            Sep { }
-                            SwitchRow {
-                                key: "launch-at-login";
-                                label: "Open at login";
-                                checked <=> root.launch-at-login;
-                                toggled(on) => { root.set-bool("launch-at-login", on); }
-                            }
-                        }
-
-                        if root.section == 0: Group {
-                            title: "Updates";
-                            if root.update.phase == 0: UpdateRow {
-                                label: "Snaptern " + root.version;
-                                hint: root.update-status;
-                                PushButton {
-                                    text: "Check Now";
-                                    clicked => { root.check-updates-now(); }
-                                }
-                            }
-                            if root.update.phase == 1: UpdateRow {
-                                label: "Version " + root.update.version + " is available";
-                                hint: root.update.detail;
-                                link: "Skip This Version";
-                                link-clicked => { root.update-action("skip"); }
-                                PushButton {
-                                    text: root.update.primary-label;
-                                    primary: true;
-                                    clicked => { root.update-action(root.update.can-install ? "now" : "page"); }
-                                }
-                            }
-                            if root.update.phase == 2: UpdateRow {
-                                label: root.update.title;
-                                hint: root.update.detail;
-                                ProgressBar {
-                                    width: 120px;
-                                    value: root.update.progress;
-                                }
-                                PushButton {
-                                    text: "Cancel";
-                                    clicked => { root.update-action("cancel"); }
-                                }
-                            }
-                            if root.update.phase == 3: UpdateRow {
-                                label: "Version " + root.update.version + " is ready";
-                                link: "What's new";
-                                link-clicked => { root.update-action("page"); }
-                                if !root.update.install-on-quit: PushButton {
-                                    text: "Install on Quit";
-                                    clicked => { root.update-action("on-quit"); }
-                                }
-                                PushButton {
-                                    text: "Restart to Update";
-                                    primary: true;
-                                    clicked => { root.update-action("restart"); }
-                                }
-                            }
-                            if root.update.phase == 4: UpdateRow {
-                                label: root.update.title;
-                                hint: root.update.detail;
-                                PushButton {
-                                    text: "Download Page";
-                                    clicked => { root.update-action("page"); }
-                                }
-                                PushButton {
-                                    text: "Try Again";
-                                    primary: true;
-                                    clicked => { root.update-action("retry"); }
-                                }
-                            }
-                            Sep { }
-                            SwitchRow {
-                                key: "check-updates";
-                                label: "Check automatically";
-                                checked <=> root.check-updates;
-                                toggled(on) => { root.set-bool("check-updates", on); }
-                            }
-                            Sep { }
-                            SwitchRow {
-                                key: "download-updates";
-                                label: "Download automatically";
-                                checked <=> root.download-updates;
-                                toggled(on) => { root.set-bool("download-updates", on); }
-                            }
-                        }
-
-                        // Capture
-                        if root.section == 1: Group {
-                            title: "Capture";
-                            SegmentedRow {
-                                key: "delay";
-                                label: "Default delay";
-                                hint: "Time to get the screen ready.";
-                                control-width: 200px;
-                                items: ["Off", "3 s", "5 s", "10 s"];
-                                current <=> root.delay-index;
-                                changed(i) => { root.set-int("delay-index", i); }
-                            }
-                            Sep { }
-                            SwitchRow {
-                                key: "show-cursor";
-                                label: "Include the mouse pointer";
-                                hint: root.cursor-supported ? "In area and full-screen screenshots." : "Not available on Wayland.";
-                                enabled: root.cursor-supported;
-                                checked <=> root.show-cursor;
-                                toggled(on) => { root.set-bool("show-cursor", on); }
-                            }
-                            Sep { }
-                            SwitchRow {
-                                key: "window-shadow";
-                                label: "Window shadow";
-                                hint: "Keep the shadow around captured windows.";
-                                checked <=> root.window-shadow;
-                                toggled(on) => { root.set-bool("window-shadow", on); }
-                            }
-                            Sep { }
-                            if root.after-capture != 2: SwitchRow {
-                                key: "confirm-area";
-                                label: "Adjust the area before capturing";
-                                hint: "Return, a double-click or Capture takes the screenshot.";
-                                checked <=> root.confirm-area;
-                                toggled(on) => { root.set-bool("confirm-area", on); }
-                            }
-                            if root.after-capture == 2: SwitchRow {
-                                key: "confirm-area";
-                                label: "Adjust the area before capturing";
-                                hint: "Quick Markup always waits for Copy or Return.";
-                                checked: true;
-                                enabled: false;
-                            }
-                            Sep { }
-                            SwitchRow {
-                                key: "remember-area";
-                                label: "Remember the last area";
-                                hint: "Area captures start with the previous selection; press Return to capture it.";
-                                checked <=> root.remember-area;
-                                toggled(on) => { root.set-bool("remember-area", on); }
-                            }
-                            Sep { }
-                            SegmentedRow {
-                                key: "pixel-mode";
-                                label: "Show sizes in";
-                                hint: "Points are logical, pixels are physical.";
-                                control-width: 150px;
-                                items: ["Points", "Pixels"];
-                                current <=> root.pixel-mode;
-                                changed(i) => { root.set-int("pixel-mode", i); }
-                            }
-                        }
-
-                        if root.section == 1: Group {
-                            title: "Editor";
-                            SwitchRow {
-                                key: "close-editor-after-copy";
-                                label: "Close the editor after copying";
-                                hint: "Copy in the editor's toolbar also closes its window.";
-                                checked <=> root.close-editor-after-copy;
-                                toggled(on) => { root.set-bool("close-editor-after-copy", on); }
-                            }
-                            if root.capture-backdrop-set: Sep { }
-                            if root.capture-backdrop-set: Row {
-                                key: "default-backdrop";
-                                label: "Default backdrop";
-                                hint: "New screenshots open with the backdrop you chose in the editor.";
-                                PushButton {
-                                    text: "Remove";
-                                    clicked => { root.clear-default-look(0); }
-                                }
-                            }
-                        }
-
-                        // Recording
-                        if root.section == 2: Group {
-                            title: "Video";
-                            SegmentedRow {
-                                key: "record-fps";
-                                label: "Frame rate";
-                                control-width: 150px;
-                                items: ["30 fps", "60 fps"];
-                                current <=> root.record-fps-index;
-                                changed(i) => { root.set-int("record-fps-index", i); }
-                            }
-                            Sep { }
-                            SegmentedRow {
-                                key: "record-cursor";
-                                label: "Mouse pointer";
-                                hint: root.record-cursor-index == 0 ? "Recorded separately, so the editor can restyle, smooth or hide it." : root.record-cursor-index == 1 ? "Drawn into the video as it was on screen." : "Left out of the video.";
-                                control-width: 220px;
-                                items: ["Editable", "In video", "Hidden"];
-                                current <=> root.record-cursor-index;
-                                changed(i) => { root.set-int("record-cursor-index", i); }
-                            }
-                            if root.clicks-supported: Sep { }
-                            if root.clicks-supported: SwitchRow {
-                                key: "record-show-clicks";
-                                label: "Show mouse clicks";
-                                hint: "Draws a ripple where you click. Turn it on or off for each video in the editor.";
-                                checked <=> root.record-show-clicks;
-                                toggled(on) => { root.set-bool("record-show-clicks", on); }
-                            }
-                            if root.camera-supported: Sep { }
-                            if root.camera-supported: SwitchRow {
-                                key: "record-camera";
-                                label: "Record camera";
-                                hint: "Records your webcam too. The editor shows it as a bubble you can move, resize or hide.";
-                                checked <=> root.record-camera;
-                                toggled(on) => { root.set-bool("record-camera", on); }
-                            }
-                            if root.keystrokes-supported: Sep { }
-                            if root.keystrokes-supported: SwitchRow {
-                                key: "record-keystrokes";
-                                label: "Record keyboard shortcuts";
-                                hint: "Shows shortcuts like Ctrl+S on screen. Only key combinations and keys like Enter are kept, never what you type.";
-                                checked <=> root.record-keystrokes;
-                                toggled(on) => { root.set-bool("record-keystrokes", on); }
-                            }
-                            if root.video-style-set: Sep { }
-                            if root.video-style-set: Row {
-                                key: "default-look";
-                                label: "Default look";
-                                hint: "New recordings open with the backdrop, cursor and motion you chose in the editor.";
-                                PushButton {
-                                    text: "Remove";
-                                    clicked => { root.clear-default-look(1); }
-                                }
-                            }
-                        }
-
-                        if root.section == 2: Group {
-                            title: "Audio";
-                            SwitchRow {
-                                key: "record-microphone";
-                                label: "Microphone";
-                                checked <=> root.record-microphone;
-                                toggled(on) => { root.set-bool("record-microphone", on); }
-                            }
-                            Sep { }
-                            SwitchRow {
-                                key: "record-system-audio";
-                                label: "System audio";
-                                hint: root.system-audio-supported ? "Records the sound played by this computer." : root.system-audio-note;
-                                enabled: root.system-audio-supported;
-                                checked <=> root.record-system-audio;
-                                toggled(on) => { root.set-bool("record-system-audio", on); }
-                            }
-                        }
-
-                        if root.section == 2: HorizontalLayout {
-                            padding-left: 12px;
-                            alignment: start;
-                            LinkButton {
-                                text: "Folder and file name are in Saving";
-                                font-size: 12px;
-                                clicked => { root.section = 3; }
-                            }
-                        }
-
-                        // Saving
-                        if root.section == 3: Group {
-                            title: "Folders";
-                            Row {
-                                key: "save-dir";
-                                label: "Screenshots";
-                                FolderPopup {
-                                    label: "Screenshots folder";
-                                    name: root.folder-name(root.save-dir);
-                                    path: root.save-dir;
-                                    reveal-label: root.reveal-label;
-                                    choose => { root.choose-save-dir(0); }
-                                    reveal => { root.reveal-save-dir(0); }
-                                }
-                            }
-                            Sep { }
-                            Row {
-                                key: "video-dir";
-                                label: "Recordings";
-                                FolderPopup {
-                                    label: "Recordings folder";
-                                    name: root.folder-name(root.video-dir);
-                                    path: root.video-dir;
-                                    reveal-label: root.reveal-label;
-                                    choose => { root.choose-save-dir(1); }
-                                    reveal => { root.reveal-save-dir(1); }
-                                }
-                            }
-                        }
-
-                        if root.section == 3: Group {
-                            title: "File name";
-                            HorizontalLayout {
-                                padding-left: 12px;
-                                padding-right: 12px;
-                                padding-top: 9px;
-                                padding-bottom: 9px;
-                                spacing: 10px;
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    alignment: center;
-                                    spacing: 3px;
-                                    accessible-role: text;
-                                    accessible-label: "Next file name: " + root.filename-preview;
-                                    FileNameExample {
-                                        kind: "Screenshot";
-                                        segments: root.screenshot-name-segments;
-                                    }
-                                    FileNameExample {
-                                        kind: "Recording";
-                                        segments: root.recording-name-segments;
-                                    }
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    PushButton {
-                                        text: root.editing-name ? "Done" : "Edit";
-                                        clicked => { root.editing-name = !root.editing-name; }
-                                    }
-                                }
-                            }
-                            if root.editing-name: Sep { }
-                            if root.editing-name: VerticalLayout {
-                                padding: 12px;
-                                spacing: 8px;
-                                template-field := TextField {
-                                    text <=> root.filename-template;
-                                    edited(text) => { root.set-text("filename-template", text); }
-                                    init => { self.focus-input(); }
-                                }
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    for token in [
-                                        { label: "Date", token: "{date}" },
-                                        { label: "Time", token: "{time}" },
-                                        { label: "Counter", token: "{counter}" },
-                                    ]: InsertButton {
-                                        text: token.label;
-                                        clicked => {
-                                            template-field.focus-input();
-                                            template-field.set-cursor(root.insert-token(token.token, template-field.cursor));
-                                        }
-                                    }
-                                    Rectangle {
-                                        horizontal-stretch: 1;
-                                    }
-                                    TokenMenu {
-                                        label: "Insert token";
-                                        placeholder: "Insert token";
-                                        tokens: root.template-tokens;
-                                        picked(token) => {
-                                            template-field.focus-input();
-                                            template-field.set-cursor(root.insert-token(token, template-field.cursor));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if root.section == 3: Group {
-                            title: "Images";
-                            PopupRow {
-                                key: "image-format";
-                                label: "Format";
-                                hint: root.image-format-hint;
-                                items: root.image-formats;
-                                current <=> root.image-format;
-                                changed(i) => { root.set-int("image-format", i); }
-                            }
-                            if root.format-has-quality: Sep { }
-                            if root.format-has-quality: Row {
-                                key: "format-quality";
-                                label: "Quality";
-                                Slider {
-                                    width: 160px;
-                                    minimum: 1;
-                                    maximum: 100;
-                                    step: 1;
-                                    value <=> root.format-quality;
-                                    changed(v) => { root.set-int("format-quality", round(v)); }
-                                }
-                                Text {
-                                    min-width: 52px;
-                                    text: root.format-lossless-at-max && root.format-quality >= 100 ? "Lossless" : "\{round(root.format-quality)}";
-                                    font-size: 12px;
-                                    color: SettingsTheme.text-secondary;
-                                    horizontal-alignment: right;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-
-                        // Shortcuts
-                        if root.section == 4 && root.wayland: Note {
-                            text: root.wayland-status;
-                            icon: root.wayland-state == 2 && !root.shortcut-conflict ? @image-url("icons/circle-check.svg") : root.shortcut-conflict ? @image-url("icons/triangle-alert.svg") : @image-url("icons/info.svg");
-                            tint: root.wayland-state == 2 && !root.shortcut-conflict ? Theme.green : Theme.orange;
-                            HorizontalLayout {
-                                spacing: 8px;
-                                alignment: start;
-                                if root.wayland-state == 1: PushButton {
-                                    text: "Set Up Shortcuts…";
-                                    primary: true;
-                                    clicked => { root.wayland-setup(); }
-                                }
-                                PushButton {
-                                    text: "Open System Settings";
-                                    has-icon: true;
-                                    icon: @image-url("icons/external-link.svg");
-                                    clicked => { root.open-system-shortcuts(); }
-                                }
-                                if root.wayland-state == 3 && root.gnome: PushButton {
-                                    text: "Add as Custom Shortcuts";
-                                    clicked => { root.add-custom-shortcuts(); }
-                                }
-                            }
-                        }
-
-                        for group in root.section == 4 ? [
-                            { title: "Capture", start: 0, end: 4 },
-                            { title: "Record and tools", start: 4, end: root.shortcuts.length },
-                        ] : []: Group {
-                            title: group.title;
-                            for row[i] in root.shortcuts: VerticalLayout {
-                                if i > group.start && i < group.end: Sep {
-                                    inset: 39px;
-                                }
-                                if i >= group.start && i < group.end: Row {
-                                    key: "shortcut-" + row.id;
-                                    label: row.title;
-                                    has-icon: true;
-                                    icon: i < root.shortcut-icons.length ? root.shortcut-icons[i] : @image-url("icons/keyboard.svg");
-                                    active: root.recording-index == i;
-                                    hint: root.recording-index == i ? "Esc to cancel, Delete to clear" : root.shortcut-error-index == i ? root.shortcut-error : row.warning != "" ? "Shortcut unavailable. Choose another." : "";
-                                    hint-color: root.recording-index == i ? SettingsTheme.accent-text : SettingsTheme.warning-text;
-                                    hint-icon: root.recording-index != i && root.shortcut-error-index != i && row.warning != "";
-                                    if row.warning != "" && root.recording-index != i && row.can-free: PushButton {
-                                        text: "Free Shortcut";
-                                        clicked => { root.free-shortcut(i); }
-                                    }
-                                    if row.warning != "" && root.recording-index != i && !row.can-free && root.wayland: PushButton {
-                                        text: "Open System Settings";
-                                        clicked => { root.open-system-shortcuts(); }
-                                    }
-                                    ShortcutField {
-                                        title: row.title;
-                                        keys: row.keys;
-                                        held: root.recording-index == i ? root.held-keys : [];
-                                        recording: root.recording-index == i;
-                                        clicked => { root.record-shortcut(i); }
-                                    }
-                                }
-                            }
-                        }
-
-                        if root.section == 4: HorizontalLayout {
-                            padding-left: 12px;
-                            spacing: 8px;
-                            Footnote {
-                                text: "Click a shortcut to change it.";
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
-                            }
-                            PushButton {
-                                text: "Restore Defaults";
-                                clicked => { root.restore-default-shortcuts(); }
-                            }
-                        }
-
-                        if root.section == 4 && root.wayland: Group {
-                            Disclosure {
-                                title: "Manual setup";
-                                open <=> root.wayland-commands-open;
-                                SecondaryText {
-                                    text: "On Wayland the desktop assigns global shortcuts. If a shortcut does nothing, bind these commands in your desktop's keyboard settings:";
-                                }
-                                Rectangle {
-                                    height: ceil(root.wayland-commands.length / 4) * 26px - 6px;
-                                    for command[c] in root.wayland-commands: KeyCap {
-                                        property <length> cell: (parent.width + 6px) / 4;
-                                        x: mod(c, 4) * cell;
-                                        y: floor(c / 4) * 26px;
-                                        width: cell - 6px;
-                                        text: command;
-                                    }
-                                }
-                            }
-                        }
-
-                        // Text & Models
-                        if root.section == 5: Note {
-                            text: "Text recognition and background removal run entirely on this device. Nothing is uploaded, and no account or internet connection is needed.";
-                            icon: @image-url("icons/shield-check.svg");
-                            tint: Theme.green;
-                        }
-
-                        if root.section == 5: Group {
-                            title: "Text recognition";
-                            for lang[i] in root.ocr-languages: VerticalLayout {
-                                if i > 0: Sep { }
-                                Row {
-                                    key: "ocr-" + lang.id;
-                                    label: lang.title;
-                                    hint: lang.detail != "" ? lang.detail : "Put its model in the models folder to use it.";
-                                    StatusBadge {
-                                        ok: lang.installed;
-                                        text: lang.installed ? "Installed" : "Not installed";
-                                    }
-                                    SmallToggle {
-                                        label: lang.title;
-                                        checked: lang.enabled;
-                                        enabled: lang.installed || lang.enabled;
-                                        toggled(on) => { root.toggle-language(lang.id, on); }
-                                    }
-                                }
-                            }
-                            if root.ocr-languages.length > 0: Sep { }
-                            SwitchRow {
-                                key: "ocr-join-lines";
-                                label: "Join lines when copying text";
-                                hint: "Removes line breaks inside paragraphs.";
-                                checked <=> root.ocr-join-lines;
-                                toggled(on) => { root.set-bool("ocr-join-lines", on); }
-                            }
-                        }
-
-                        if root.section == 5: Group {
-                            title: "Background removal";
-                            Row {
-                                key: "background-model";
-                                label: root.background-model-name;
-                                StatusBadge {
-                                    ok: root.background-model-installed;
-                                    text: root.background-model-installed ? "Installed" : "Not installed";
-                                }
-                            }
-                        }
-
-                        if root.section == 5: Group {
-                            title: "Models folder";
-                            Row {
-                                key: "models-dir";
-                                label: root.models-dir;
-                                PushButton {
-                                    text: root.reveal-label;
-                                    clicked => { root.open-models-dir(); }
-                                }
-                            }
-                        }
-
-                        if root.section == 5: Footnote {
-                            text: "To add a language or a better background model, put its model files into the models folder and reopen Snaptern.";
-                        }
-
-                        // AI Agents
-                        if root.section == 6: Note {
-                            text: "AI agents such as Claude Code, Codex and Cursor can use Snaptern to take screenshots, annotate images, read text and edit videos for you. Everything stays on this computer.";
-                            icon: @image-url("icons/sparkles.svg");
-                            tint: #30b0c7;
-                        }
-
-                        if root.section == 6 && root.agents-note != "": Note {
-                            text: root.agents-note;
-                            icon: @image-url("icons/triangle-alert.svg");
-                            tint: Theme.orange;
-                        }
-
-                        if root.section == 6: Group {
-                            title: "Agents on this computer";
-                            if !root.agents-loaded: Row {
-                                label: "Looking for AI agents…";
-                            }
-                            if root.agents-loaded && root.agents.length == 0: Row {
-                                label: "No AI agents found. To use Snaptern with another agent, add the setup below to its MCP settings.";
-                            }
-                            for agent[i] in root.agents: VerticalLayout {
-                                if i > 0: Sep {
-                                    inset: 46px;
-                                }
-                                HorizontalLayout {
-                                    padding-left: 12px;
-                                    padding-right: 12px;
-                                    padding-top: 7px;
-                                    padding-bottom: 7px;
-                                    spacing: 10px;
-                                    VerticalLayout {
-                                        alignment: center;
-                                        Rectangle {
-                                            width: 24px;
-                                            height: 24px;
-                                            border-radius: 6px;
-                                            background: @linear-gradient(180deg, #4cc4d8 0%, #30b0c7 100%);
-                                            Image {
-                                                source: @image-url("icons/bot.svg");
-                                                width: 14px;
-                                                height: 14px;
-                                                colorize: #ffffff;
-                                            }
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        alignment: center;
-                                        horizontal-stretch: 1;
-                                        spacing: 1px;
-                                        Text {
-                                            text: agent.name;
-                                            font-size: 13px;
-                                            color: SettingsTheme.text;
-                                        }
-                                        HorizontalLayout {
-                                            spacing: 5px;
-                                            VerticalLayout {
-                                                alignment: center;
-                                                Rectangle {
-                                                    width: 6px;
-                                                    height: 6px;
-                                                    border-radius: 3px;
-                                                    background: agent.state == 1 ? Theme.green : agent.state == 0 ? SettingsTheme.text-tertiary : Theme.orange;
-                                                }
-                                            }
-                                            Text {
-                                                text: agent.detail;
-                                                font-size: 11px;
-                                                color: SettingsTheme.text-secondary;
-                                                wrap: word-wrap;
-                                                horizontal-stretch: 1;
-                                            }
-                                        }
-                                    }
-                                    if agent.state != 4: VerticalLayout {
-                                        alignment: center;
-                                        PushButton {
-                                            text: agent.state == 0 ? "Set Up" : agent.state == 1 ? "Remove" : "Update";
-                                            enabled: root.agents-available;
-                                            clicked => {
-                                                if (agent.state == 1) {
-                                                    root.agent-unregister(agent.id);
-                                                } else {
-                                                    root.agent-register(agent.id);
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if root.section == 6: HorizontalLayout {
-                            padding-left: 12px;
-                            spacing: 12px;
-                            Footnote {
-                                text: "Restart an agent after setting it up. When Snaptern moves or updates, agents are kept pointing at it.";
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                PushButton {
-                                    text: "Set Up All";
-                                    primary: true;
-                                    enabled: root.agents-available && root.agents-pending;
-                                    clicked => { root.agents-register-all(); }
-                                }
-                            }
-                        }
-
-                        if root.section == 6: Group {
-                            Disclosure {
-                                title: "Manual setup";
-                                open <=> root.agents-manual-open;
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    SecondaryText {
-                                        text: "Most agents that support MCP accept this setup in their MCP settings file.";
-                                        vertical-alignment: center;
-                                        horizontal-stretch: 1;
-                                    }
-                                    VerticalLayout {
-                                        alignment: center;
-                                        PushButton {
-                                            text: "Copy";
-                                            has-icon: true;
-                                            icon: @image-url("icons/copy.svg");
-                                            clicked => { root.copy-agents-snippet(); }
-                                        }
-                                    }
-                                }
-                                Rectangle {
-                                    border-radius: 6px;
-                                    background: SettingsTheme.control-fill;
-                                    HorizontalLayout {
-                                        padding: 10px;
-                                        Text {
-                                            text: root.agents-snippet;
-                                            font-family: "monospace";
-                                            font-size: 11px;
-                                            color: SettingsTheme.text;
-                                            wrap: char-wrap;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Sharing
-                        if root.section == 7: Note {
-                            text: "Quick Share sends and receives files directly over your Wi-Fi network. Nothing goes through the internet, and no account is needed.";
-                            icon: @image-url("icons/shield-check.svg");
-                            tint: Theme.green;
-                        }
-
-                        if root.section == 7: Group {
-                            title: "Receiving";
-                            SegmentedRow {
-                                key: "receive-mode";
-                                label: "Visible to nearby devices";
-                                hint: root.receive-status;
-                                control-width: 220px;
-                                items: ["Off", "10 Minutes", "Always"];
-                                current <=> root.receive-mode;
-                                changed(i) => { root.set-int("receive-mode", i); }
-                            }
-                            Sep { }
-                            Row {
-                                key: "share-device-name";
-                                label: "Device name";
-                                TextField {
-                                    width: 200px;
-                                    text <=> root.share-device-name;
-                                    placeholder: root.share-device-placeholder;
-                                    accessible-name: "Device name";
-                                    edited(text) => { root.set-text("share-device-name", text); }
-                                }
-                            }
-                            Sep { }
-                            Row {
-                                key: "receive-dir";
-                                label: "Save received files to";
-                                FolderPopup {
-                                    label: "Received files folder";
-                                    name: root.folder-name(root.receive-dir);
-                                    path: root.receive-dir;
-                                    reveal-label: root.reveal-label;
-                                    choose => { root.choose-receive-dir(); }
-                                    reveal => { root.reveal-receive-dir(); }
-                                }
-                            }
-                            Sep { }
-                            SwitchRow {
-                                key: "open-received";
-                                label: "Open received images and videos";
-                                hint: "In Snaptern's editor, ready to mark up.";
-                                checked <=> root.open-received;
-                                toggled(on) => { root.set-bool("open-received", on); }
-                            }
-                        }
-
-                        if root.section == 7: Group {
-                            title: "Other ways to receive";
-                            Row {
-                                key: "receive-qr";
-                                label: "Receive with a QR code";
-                                hint: "Scan it with any phone to send photos and files here.";
-                                PushButton {
-                                    text: "Show QR Code…";
-                                    has-icon: true;
-                                    icon: @image-url("icons/qr-code.svg");
-                                    clicked => { root.receive-qr(); }
-                                }
-                            }
-                            Sep { }
-                            Row {
-                                key: "airdrop";
-                                label: root.airdrop-ok ? "AirDrop" : "AirDrop isn't available";
-                                hint: root.airdrop-status;
-                                StatusBadge {
-                                    ok: root.airdrop-ok;
-                                    text: root.airdrop-ok ? "Available" : "Unavailable";
-                                }
-                            }
-                        }
-
-                        if root.section == 7: Group {
-                            Disclosure {
-                                title: "Connection help";
-                                SecondaryText {
-                                    text: "When you share, Android phones set to Everyone show up by themselves if Bluetooth is on; others while their Quick Share screen is open. To send from a phone, choose Quick Share in its share menu while this computer is visible. If a firewall is on, allow TCP ports 47823 and 47824 and UDP port 5353.";
-                                }
-                                HorizontalLayout {
-                                    alignment: start;
-                                    PushButton {
-                                        text: "What works where";
-                                        has-icon: true;
-                                        icon: @image-url("icons/info.svg");
-                                        clicked => { root.sharing-learn-more(); }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if root.macos: TouchArea {
-        x: 80px;
-        y: 0px;
-        width: parent.width - 80px;
-        height: 28px;
-        pointer-event(event) => {
-            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                root.start-window-drag();
-            }
-        }
-    }
-
-    Sheet {
-        open: root.about-open;
-        sheet-width: 380px;
-        dismissed => { root.about-open = false; }
-        VerticalLayout {
-            padding: 24px;
-            padding-bottom: 18px;
-            spacing: 4px;
-            HorizontalLayout {
-                alignment: center;
-                Image {
-                    source: @image-url("../../../assets/icons/snaptern-256.png");
-                    width: 88px;
-                    height: 88px;
-                }
-            }
-            Rectangle {
-                height: 6px;
-            }
-            Text {
-                text: "Snaptern";
-                font-size: 20px;
-                font-weight: 700;
-                color: SettingsTheme.text;
-                horizontal-alignment: center;
-            }
-            Text {
-                text: "Version " + root.version;
-                font-size: 12px;
-                color: SettingsTheme.text-secondary;
-                horizontal-alignment: center;
-            }
-            Rectangle {
-                height: 8px;
-            }
-            Text {
-                text: "Screenshots and screen recordings with a built-in editor.";
-                font-size: 13px;
-                color: SettingsTheme.text;
-                horizontal-alignment: center;
-                wrap: word-wrap;
-            }
-            Text {
-                text: "Free and open source under GPLv3";
-                font-size: 12px;
-                color: SettingsTheme.text-secondary;
-                horizontal-alignment: center;
-            }
-            Rectangle {
-                height: 12px;
-            }
-            HorizontalLayout {
-                alignment: center;
-                spacing: 8px;
-                PushButton {
-                    text: "GitHub";
-                    has-icon: true;
-                    icon: @image-url("icons/github.svg");
-                    clicked => { root.open-link("github"); }
-                }
-                PushButton {
-                    text: "Third-Party Licenses";
-                    has-icon: true;
-                    icon: @image-url("icons/file-text.svg");
-                    clicked => {
-                        root.about-open = false;
-                        root.licenses-open = true;
-                    }
-                }
-            }
-            Rectangle {
-                height: 12px;
-            }
-            Text {
-                text: "Works offline. No account, no tracking; it only checks GitHub for new versions (Settings › General).";
-                font-size: 11px;
-                color: SettingsTheme.text-tertiary;
-                horizontal-alignment: center;
-                wrap: word-wrap;
-            }
-            Rectangle {
-                height: 10px;
-            }
-            HorizontalLayout {
-                alignment: end;
-                PushButton {
-                    text: "Done";
-                    primary: true;
-                    clicked => { root.about-open = false; }
-                }
-            }
-        }
-    }
-
-    Sheet {
-        open: root.licenses-open;
-        sheet-width: 500px;
-        dismissed => { root.licenses-open = false; }
-        VerticalLayout {
-            padding: 18px;
-            spacing: 10px;
-            Text {
-                text: "Third-Party Licenses";
-                font-size: 15px;
-                font-weight: 600;
-                color: SettingsTheme.text;
-            }
-            SecondaryText {
-                text: "Snaptern is built on these open source projects.";
-            }
-            Rectangle {
-                height: 300px;
-                border-radius: 8px;
-                background: SettingsTheme.card;
-                border-width: 0.5px;
-                border-color: SettingsTheme.card-edge;
-                ScrollView {
-                    x: 1px;
-                    y: 1px;
-                    width: parent.width - 2px;
-                    height: parent.height - 2px;
-                    content-width: self.visible-width;
-                    content-height: root.licenses.length * 30px;
-                    for row[i] in root.licenses: Rectangle {
-                        y: i * 30px;
-                        height: 30px;
-                        width: parent.width;
+                // Detail pane
+                VerticalLayout {
+                    Rectangle {
+                        height: root.macos ? 52px : 48px;
+                        TitleBarDrag { }
                         Text {
-                            x: 12px;
-                            text: row.name;
-                            font-size: 13px;
+                            x: 24px;
+                            y: root.macos ? 16px : (parent.height - self.height) / 2;
+                            text: sections[root.section].title;
+                            font-size: 20px;
+                            font-weight: 700;
                             color: SettingsTheme.text;
-                            vertical-alignment: center;
                         }
-                        Text {
-                            x: parent.width - self.width - 14px;
-                            text: row.license;
-                            font-size: 12px;
-                            color: SettingsTheme.text-secondary;
-                            vertical-alignment: center;
+                        WindowControls {
+                            x: parent.width - self.width - 10px;
+                            height: parent.height;
+                            maximized: root.maximized;
                         }
-                        if i > 0: Rectangle {
-                            x: 12px;
-                            y: 0;
-                            width: parent.width - 24px;
+                        if scroll.content-y < 0: Rectangle {
+                            y: parent.height - 1px;
                             height: 1px;
                             background: SettingsTheme.hairline;
                         }
                     }
-                }
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                PushButton {
-                    text: "Full License Texts";
-                    clicked => { root.open-link("licenses"); }
-                }
-                Rectangle {
-                    horizontal-stretch: 1;
-                }
-                PushButton {
-                    text: "Done";
-                    primary: true;
-                    clicked => { root.licenses-open = false; }
+
+                    scroll := ScrollView {
+                        content-width: self.visible-width;
+                        content-height: page.preferred-height;
+                        page := VerticalLayout {
+                            width: scroll.visible-width;
+                            padding-left: 24px;
+                            padding-right: 24px;
+                            padding-top: 4px;
+                            padding-bottom: 24px;
+                            spacing: 18px;
+                            alignment: start;
+
+                            // General
+                            if root.section == 0: Group {
+                                title: "After capture";
+                                PopupRow {
+                                    key: "after-capture";
+                                    label: "Default action";
+                                    items: ["Show notification", "Open editor", "Quick markup", "Copy only", "Save only"];
+                                    current <=> root.after-capture;
+                                    changed(i) => { root.set-int("after-capture", i); }
+                                }
+                                Sep { }
+                                Row {
+                                    key: "auto-copy";
+                                    label: "Copy automatically";
+                                    if root.after-capture == 3: SecondaryText {
+                                        text: "Always on";
+                                    }
+                                    if root.after-capture != 3: SmallToggle {
+                                        label: "Copy automatically";
+                                        checked <=> root.auto-copy;
+                                        toggled(on) => { root.set-bool("auto-copy", on); }
+                                    }
+                                }
+                                Sep { }
+                                Row {
+                                    key: "auto-save";
+                                    label: "Save automatically";
+                                    hint: root.after-capture == 0 && !root.auto-save ? "Unsaved captures stay in Recent for a day." : "";
+                                    if root.after-capture == 4: SecondaryText {
+                                        text: "Always on";
+                                    }
+                                    if root.after-capture != 4: SmallToggle {
+                                        label: "Save automatically";
+                                        checked <=> root.auto-save;
+                                        toggled(on) => { root.set-bool("auto-save", on); }
+                                    }
+                                }
+                            }
+
+                            if root.section == 0: Group {
+                                SegmentedRow {
+                                    key: "appearance";
+                                    label: "Appearance";
+                                    items: ["System", "Light", "Dark"];
+                                    current <=> root.appearance;
+                                    changed(i) => { root.set-int("appearance", i); }
+                                }
+                                Sep { }
+                                SwitchRow {
+                                    key: "launch-at-login";
+                                    label: "Open at login";
+                                    checked <=> root.launch-at-login;
+                                    toggled(on) => { root.set-bool("launch-at-login", on); }
+                                }
+                            }
+
+                            if root.section == 0: Group {
+                                title: "Updates";
+                                if root.update.phase == 0: UpdateRow {
+                                    label: "Snaptern " + root.version;
+                                    hint: root.update-status;
+                                    PushButton {
+                                        text: "Check Now";
+                                        clicked => { root.check-updates-now(); }
+                                    }
+                                }
+                                if root.update.phase == 1: UpdateRow {
+                                    label: "Version " + root.update.version + " is available";
+                                    hint: root.update.detail;
+                                    link: "Skip This Version";
+                                    link-clicked => { root.update-action("skip"); }
+                                    PushButton {
+                                        text: root.update.primary-label;
+                                        primary: true;
+                                        clicked => { root.update-action(root.update.can-install ? "now" : "page"); }
+                                    }
+                                }
+                                if root.update.phase == 2: UpdateRow {
+                                    label: root.update.title;
+                                    hint: root.update.detail;
+                                    ProgressBar {
+                                        width: 120px;
+                                        value: root.update.progress;
+                                    }
+                                    PushButton {
+                                        text: "Cancel";
+                                        clicked => { root.update-action("cancel"); }
+                                    }
+                                }
+                                if root.update.phase == 3: UpdateRow {
+                                    label: "Version " + root.update.version + " is ready";
+                                    link: "What's new";
+                                    link-clicked => { root.update-action("page"); }
+                                    if !root.update.install-on-quit: PushButton {
+                                        text: "Install on Quit";
+                                        clicked => { root.update-action("on-quit"); }
+                                    }
+                                    PushButton {
+                                        text: "Restart to Update";
+                                        primary: true;
+                                        clicked => { root.update-action("restart"); }
+                                    }
+                                }
+                                if root.update.phase == 4: UpdateRow {
+                                    label: root.update.title;
+                                    hint: root.update.detail;
+                                    PushButton {
+                                        text: "Download Page";
+                                        clicked => { root.update-action("page"); }
+                                    }
+                                    PushButton {
+                                        text: "Try Again";
+                                        primary: true;
+                                        clicked => { root.update-action("retry"); }
+                                    }
+                                }
+                                Sep { }
+                                SwitchRow {
+                                    key: "check-updates";
+                                    label: "Check automatically";
+                                    checked <=> root.check-updates;
+                                    toggled(on) => { root.set-bool("check-updates", on); }
+                                }
+                                Sep { }
+                                SwitchRow {
+                                    key: "download-updates";
+                                    label: "Download automatically";
+                                    checked <=> root.download-updates;
+                                    toggled(on) => { root.set-bool("download-updates", on); }
+                                }
+                            }
+
+                            // Capture
+                            if root.section == 1: Group {
+                                title: "Capture";
+                                SegmentedRow {
+                                    key: "delay";
+                                    label: "Default delay";
+                                    hint: "Time to get the screen ready.";
+                                    control-width: 200px;
+                                    items: ["Off", "3 s", "5 s", "10 s"];
+                                    current <=> root.delay-index;
+                                    changed(i) => { root.set-int("delay-index", i); }
+                                }
+                                Sep { }
+                                SwitchRow {
+                                    key: "show-cursor";
+                                    label: "Include the mouse pointer";
+                                    hint: root.cursor-supported ? "In area and full-screen screenshots." : "Not available on Wayland.";
+                                    enabled: root.cursor-supported;
+                                    checked <=> root.show-cursor;
+                                    toggled(on) => { root.set-bool("show-cursor", on); }
+                                }
+                                Sep { }
+                                SwitchRow {
+                                    key: "window-shadow";
+                                    label: "Window shadow";
+                                    hint: "Keep the shadow around captured windows.";
+                                    checked <=> root.window-shadow;
+                                    toggled(on) => { root.set-bool("window-shadow", on); }
+                                }
+                                Sep { }
+                                if root.after-capture != 2: SwitchRow {
+                                    key: "confirm-area";
+                                    label: "Adjust the area before capturing";
+                                    hint: "Return, a double-click or Capture takes the screenshot.";
+                                    checked <=> root.confirm-area;
+                                    toggled(on) => { root.set-bool("confirm-area", on); }
+                                }
+                                if root.after-capture == 2: SwitchRow {
+                                    key: "confirm-area";
+                                    label: "Adjust the area before capturing";
+                                    hint: "Quick Markup always waits for Copy or Return.";
+                                    checked: true;
+                                    enabled: false;
+                                }
+                                Sep { }
+                                SwitchRow {
+                                    key: "remember-area";
+                                    label: "Remember the last area";
+                                    hint: "Area captures start with the previous selection; press Return to capture it.";
+                                    checked <=> root.remember-area;
+                                    toggled(on) => { root.set-bool("remember-area", on); }
+                                }
+                                Sep { }
+                                SegmentedRow {
+                                    key: "pixel-mode";
+                                    label: "Show sizes in";
+                                    hint: "Points are logical, pixels are physical.";
+                                    control-width: 150px;
+                                    items: ["Points", "Pixels"];
+                                    current <=> root.pixel-mode;
+                                    changed(i) => { root.set-int("pixel-mode", i); }
+                                }
+                            }
+
+                            if root.section == 1: Group {
+                                title: "Editor";
+                                SwitchRow {
+                                    key: "close-editor-after-copy";
+                                    label: "Close the editor after copying";
+                                    hint: "Copy in the editor's toolbar also closes its window.";
+                                    checked <=> root.close-editor-after-copy;
+                                    toggled(on) => { root.set-bool("close-editor-after-copy", on); }
+                                }
+                                if root.capture-backdrop-set: Sep { }
+                                if root.capture-backdrop-set: Row {
+                                    key: "default-backdrop";
+                                    label: "Default backdrop";
+                                    hint: "New screenshots open with the backdrop you chose in the editor.";
+                                    PushButton {
+                                        text: "Remove";
+                                        clicked => { root.clear-default-look(0); }
+                                    }
+                                }
+                            }
+
+                            // Recording
+                            if root.section == 2: Group {
+                                title: "Video";
+                                SegmentedRow {
+                                    key: "record-fps";
+                                    label: "Frame rate";
+                                    control-width: 150px;
+                                    items: ["30 fps", "60 fps"];
+                                    current <=> root.record-fps-index;
+                                    changed(i) => { root.set-int("record-fps-index", i); }
+                                }
+                                Sep { }
+                                SegmentedRow {
+                                    key: "record-cursor";
+                                    label: "Mouse pointer";
+                                    hint: root.record-cursor-index == 0 ? "Recorded separately, so the editor can restyle, smooth or hide it." : root.record-cursor-index == 1 ? "Drawn into the video as it was on screen." : "Left out of the video.";
+                                    control-width: 220px;
+                                    items: ["Editable", "In video", "Hidden"];
+                                    current <=> root.record-cursor-index;
+                                    changed(i) => { root.set-int("record-cursor-index", i); }
+                                }
+                                if root.clicks-supported: Sep { }
+                                if root.clicks-supported: SwitchRow {
+                                    key: "record-show-clicks";
+                                    label: "Show mouse clicks";
+                                    hint: "Draws a ripple where you click. Turn it on or off for each video in the editor.";
+                                    checked <=> root.record-show-clicks;
+                                    toggled(on) => { root.set-bool("record-show-clicks", on); }
+                                }
+                                if root.camera-supported: Sep { }
+                                if root.camera-supported: SwitchRow {
+                                    key: "record-camera";
+                                    label: "Record camera";
+                                    hint: "Records your webcam too. The editor shows it as a bubble you can move, resize or hide.";
+                                    checked <=> root.record-camera;
+                                    toggled(on) => { root.set-bool("record-camera", on); }
+                                }
+                                if root.keystrokes-supported: Sep { }
+                                if root.keystrokes-supported: SwitchRow {
+                                    key: "record-keystrokes";
+                                    label: "Record keyboard shortcuts";
+                                    hint: "Shows shortcuts like Ctrl+S on screen. Only key combinations and keys like Enter are kept, never what you type.";
+                                    checked <=> root.record-keystrokes;
+                                    toggled(on) => { root.set-bool("record-keystrokes", on); }
+                                }
+                                if root.video-style-set: Sep { }
+                                if root.video-style-set: Row {
+                                    key: "default-look";
+                                    label: "Default look";
+                                    hint: "New recordings open with the backdrop, cursor and motion you chose in the editor.";
+                                    PushButton {
+                                        text: "Remove";
+                                        clicked => { root.clear-default-look(1); }
+                                    }
+                                }
+                            }
+
+                            if root.section == 2: Group {
+                                title: "Audio";
+                                SwitchRow {
+                                    key: "record-microphone";
+                                    label: "Microphone";
+                                    checked <=> root.record-microphone;
+                                    toggled(on) => { root.set-bool("record-microphone", on); }
+                                }
+                                Sep { }
+                                SwitchRow {
+                                    key: "record-system-audio";
+                                    label: "System audio";
+                                    hint: root.system-audio-supported ? "Records the sound played by this computer." : root.system-audio-note;
+                                    enabled: root.system-audio-supported;
+                                    checked <=> root.record-system-audio;
+                                    toggled(on) => { root.set-bool("record-system-audio", on); }
+                                }
+                            }
+
+                            if root.section == 2: HorizontalLayout {
+                                padding-left: 12px;
+                                alignment: start;
+                                LinkButton {
+                                    text: "Folder and file name are in Saving";
+                                    font-size: 12px;
+                                    clicked => { root.section = 3; }
+                                }
+                            }
+
+                            // Saving
+                            if root.section == 3: Group {
+                                title: "Folders";
+                                Row {
+                                    key: "save-dir";
+                                    label: "Screenshots";
+                                    FolderPopup {
+                                        label: "Screenshots folder";
+                                        name: root.folder-name(root.save-dir);
+                                        path: root.save-dir;
+                                        reveal-label: root.reveal-label;
+                                        choose => { root.choose-save-dir(0); }
+                                        reveal => { root.reveal-save-dir(0); }
+                                    }
+                                }
+                                Sep { }
+                                Row {
+                                    key: "video-dir";
+                                    label: "Recordings";
+                                    FolderPopup {
+                                        label: "Recordings folder";
+                                        name: root.folder-name(root.video-dir);
+                                        path: root.video-dir;
+                                        reveal-label: root.reveal-label;
+                                        choose => { root.choose-save-dir(1); }
+                                        reveal => { root.reveal-save-dir(1); }
+                                    }
+                                }
+                            }
+
+                            if root.section == 3: Group {
+                                title: "File name";
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    padding-top: 9px;
+                                    padding-bottom: 9px;
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 3px;
+                                        accessible-role: text;
+                                        accessible-label: "Next file name: " + root.filename-preview;
+                                        FileNameExample {
+                                            kind: "Screenshot";
+                                            segments: root.screenshot-name-segments;
+                                        }
+                                        FileNameExample {
+                                            kind: "Recording";
+                                            segments: root.recording-name-segments;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        PushButton {
+                                            text: root.editing-name ? "Done" : "Edit";
+                                            clicked => { root.editing-name = !root.editing-name; }
+                                        }
+                                    }
+                                }
+                                if root.editing-name: Sep { }
+                                if root.editing-name: VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 8px;
+                                    template-field := TextField {
+                                        text <=> root.filename-template;
+                                        edited(text) => { root.set-text("filename-template", text); }
+                                        init => { self.focus-input(); }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        for token in [
+                                            { label: "Date", token: "{date}" },
+                                            { label: "Time", token: "{time}" },
+                                            { label: "Counter", token: "{counter}" },
+                                        ]: InsertButton {
+                                            text: token.label;
+                                            clicked => {
+                                                template-field.focus-input();
+                                                template-field.set-cursor(root.insert-token(token.token, template-field.cursor));
+                                            }
+                                        }
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                        }
+                                        TokenMenu {
+                                            label: "Insert token";
+                                            placeholder: "Insert token";
+                                            tokens: root.template-tokens;
+                                            picked(token) => {
+                                                template-field.focus-input();
+                                                template-field.set-cursor(root.insert-token(token, template-field.cursor));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.section == 3: Group {
+                                title: "Images";
+                                PopupRow {
+                                    key: "image-format";
+                                    label: "Format";
+                                    hint: root.image-format-hint;
+                                    items: root.image-formats;
+                                    current <=> root.image-format;
+                                    changed(i) => { root.set-int("image-format", i); }
+                                }
+                                if root.format-has-quality: Sep { }
+                                if root.format-has-quality: Row {
+                                    key: "format-quality";
+                                    label: "Quality";
+                                    Slider {
+                                        width: 160px;
+                                        minimum: 1;
+                                        maximum: 100;
+                                        step: 1;
+                                        value <=> root.format-quality;
+                                        changed(v) => { root.set-int("format-quality", round(v)); }
+                                    }
+                                    Text {
+                                        min-width: 52px;
+                                        text: root.format-lossless-at-max && root.format-quality >= 100 ? "Lossless" : "\{round(root.format-quality)}";
+                                        font-size: 12px;
+                                        color: SettingsTheme.text-secondary;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            // Shortcuts
+                            if root.section == 4 && root.wayland: Note {
+                                text: root.wayland-status;
+                                icon: root.wayland-state == 2 && !root.shortcut-conflict ? @image-url("icons/circle-check.svg") : root.shortcut-conflict ? @image-url("icons/triangle-alert.svg") : @image-url("icons/info.svg");
+                                tint: root.wayland-state == 2 && !root.shortcut-conflict ? Theme.green : Theme.orange;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    if root.wayland-state == 1: PushButton {
+                                        text: "Set Up Shortcuts…";
+                                        primary: true;
+                                        clicked => { root.wayland-setup(); }
+                                    }
+                                    PushButton {
+                                        text: "Open System Settings";
+                                        has-icon: true;
+                                        icon: @image-url("icons/external-link.svg");
+                                        clicked => { root.open-system-shortcuts(); }
+                                    }
+                                    if root.wayland-state == 3 && root.gnome: PushButton {
+                                        text: "Add as Custom Shortcuts";
+                                        clicked => { root.add-custom-shortcuts(); }
+                                    }
+                                }
+                            }
+
+                            for group in root.section == 4 ? [
+                                { title: "Capture", start: 0, end: 4 },
+                                { title: "Record and tools", start: 4, end: root.shortcuts.length },
+                            ] : []: Group {
+                                title: group.title;
+                                for row[i] in root.shortcuts: VerticalLayout {
+                                    if i > group.start && i < group.end: Sep {
+                                        inset: 39px;
+                                    }
+                                    if i >= group.start && i < group.end: Row {
+                                        key: "shortcut-" + row.id;
+                                        label: row.title;
+                                        has-icon: true;
+                                        icon: i < root.shortcut-icons.length ? root.shortcut-icons[i] : @image-url("icons/keyboard.svg");
+                                        active: root.recording-index == i;
+                                        hint: root.recording-index == i ? "Esc to cancel, Delete to clear" : root.shortcut-error-index == i ? root.shortcut-error : row.warning != "" ? "Shortcut unavailable. Choose another." : "";
+                                        hint-color: root.recording-index == i ? SettingsTheme.accent-text : SettingsTheme.warning-text;
+                                        hint-icon: root.recording-index != i && root.shortcut-error-index != i && row.warning != "";
+                                        if row.warning != "" && root.recording-index != i && row.can-free: PushButton {
+                                            text: "Free Shortcut";
+                                            clicked => { root.free-shortcut(i); }
+                                        }
+                                        if row.warning != "" && root.recording-index != i && !row.can-free && root.wayland: PushButton {
+                                            text: "Open System Settings";
+                                            clicked => { root.open-system-shortcuts(); }
+                                        }
+                                        ShortcutField {
+                                            title: row.title;
+                                            keys: row.keys;
+                                            held: root.recording-index == i ? root.held-keys : [];
+                                            recording: root.recording-index == i;
+                                            clicked => { root.record-shortcut(i); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.section == 4: HorizontalLayout {
+                                padding-left: 12px;
+                                spacing: 8px;
+                                Footnote {
+                                    text: "Click a shortcut to change it.";
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                PushButton {
+                                    text: "Restore Defaults";
+                                    clicked => { root.restore-default-shortcuts(); }
+                                }
+                            }
+
+                            if root.section == 4 && root.wayland: Group {
+                                Disclosure {
+                                    title: "Manual setup";
+                                    open <=> root.wayland-commands-open;
+                                    SecondaryText {
+                                        text: "On Wayland the desktop assigns global shortcuts. If a shortcut does nothing, bind these commands in your desktop's keyboard settings:";
+                                    }
+                                    Rectangle {
+                                        height: ceil(root.wayland-commands.length / 4) * 26px - 6px;
+                                        for command[c] in root.wayland-commands: KeyCap {
+                                            property <length> cell: (parent.width + 6px) / 4;
+                                            x: mod(c, 4) * cell;
+                                            y: floor(c / 4) * 26px;
+                                            width: cell - 6px;
+                                            text: command;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Text & Models
+                            if root.section == 5: Note {
+                                text: "Text recognition and background removal run entirely on this device. Nothing is uploaded, and no account or internet connection is needed.";
+                                icon: @image-url("icons/shield-check.svg");
+                                tint: Theme.green;
+                            }
+
+                            if root.section == 5: Group {
+                                title: "Text recognition";
+                                for lang[i] in root.ocr-languages: VerticalLayout {
+                                    if i > 0: Sep { }
+                                    Row {
+                                        key: "ocr-" + lang.id;
+                                        label: lang.title;
+                                        hint: lang.detail != "" ? lang.detail : "Put its model in the models folder to use it.";
+                                        StatusBadge {
+                                            ok: lang.installed;
+                                            text: lang.installed ? "Installed" : "Not installed";
+                                        }
+                                        SmallToggle {
+                                            label: lang.title;
+                                            checked: lang.enabled;
+                                            enabled: lang.installed || lang.enabled;
+                                            toggled(on) => { root.toggle-language(lang.id, on); }
+                                        }
+                                    }
+                                }
+                                if root.ocr-languages.length > 0: Sep { }
+                                SwitchRow {
+                                    key: "ocr-join-lines";
+                                    label: "Join lines when copying text";
+                                    hint: "Removes line breaks inside paragraphs.";
+                                    checked <=> root.ocr-join-lines;
+                                    toggled(on) => { root.set-bool("ocr-join-lines", on); }
+                                }
+                            }
+
+                            if root.section == 5: Group {
+                                title: "Background removal";
+                                Row {
+                                    key: "background-model";
+                                    label: root.background-model-name;
+                                    StatusBadge {
+                                        ok: root.background-model-installed;
+                                        text: root.background-model-installed ? "Installed" : "Not installed";
+                                    }
+                                }
+                            }
+
+                            if root.section == 5: Group {
+                                title: "Models folder";
+                                Row {
+                                    key: "models-dir";
+                                    label: root.models-dir;
+                                    PushButton {
+                                        text: root.reveal-label;
+                                        clicked => { root.open-models-dir(); }
+                                    }
+                                }
+                            }
+
+                            if root.section == 5: Footnote {
+                                text: "To add a language or a better background model, put its model files into the models folder and reopen Snaptern.";
+                            }
+
+                            // AI Agents
+                            if root.section == 6: Note {
+                                text: "AI agents such as Claude Code, Codex and Cursor can use Snaptern to take screenshots, annotate images, read text and edit videos for you. Everything stays on this computer.";
+                                icon: @image-url("icons/sparkles.svg");
+                                tint: #30b0c7;
+                            }
+
+                            if root.section == 6 && root.agents-note != "": Note {
+                                text: root.agents-note;
+                                icon: @image-url("icons/triangle-alert.svg");
+                                tint: Theme.orange;
+                            }
+
+                            if root.section == 6: Group {
+                                title: "Agents on this computer";
+                                if !root.agents-loaded: Row {
+                                    label: "Looking for AI agents…";
+                                }
+                                if root.agents-loaded && root.agents.length == 0: Row {
+                                    label: "No AI agents found. To use Snaptern with another agent, add the setup below to its MCP settings.";
+                                }
+                                for agent[i] in root.agents: VerticalLayout {
+                                    if i > 0: Sep {
+                                        inset: 46px;
+                                    }
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        padding-top: 7px;
+                                        padding-bottom: 7px;
+                                        spacing: 10px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 24px;
+                                                height: 24px;
+                                                border-radius: 6px;
+                                                background: @linear-gradient(180deg, #4cc4d8 0%, #30b0c7 100%);
+                                                Image {
+                                                    source: @image-url("icons/bot.svg");
+                                                    width: 14px;
+                                                    height: 14px;
+                                                    colorize: #ffffff;
+                                                }
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            horizontal-stretch: 1;
+                                            spacing: 1px;
+                                            Text {
+                                                text: agent.name;
+                                                font-size: 13px;
+                                                color: SettingsTheme.text;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 5px;
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    Rectangle {
+                                                        width: 6px;
+                                                        height: 6px;
+                                                        border-radius: 3px;
+                                                        background: agent.state == 1 ? Theme.green : agent.state == 0 ? SettingsTheme.text-tertiary : Theme.orange;
+                                                    }
+                                                }
+                                                Text {
+                                                    text: agent.detail;
+                                                    font-size: 11px;
+                                                    color: SettingsTheme.text-secondary;
+                                                    wrap: word-wrap;
+                                                    horizontal-stretch: 1;
+                                                }
+                                            }
+                                        }
+                                        if agent.state != 4: VerticalLayout {
+                                            alignment: center;
+                                            PushButton {
+                                                text: agent.state == 0 ? "Set Up" : agent.state == 1 ? "Remove" : "Update";
+                                                enabled: root.agents-available;
+                                                clicked => {
+                                                    if (agent.state == 1) {
+                                                        root.agent-unregister(agent.id);
+                                                    } else {
+                                                        root.agent-register(agent.id);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.section == 6: HorizontalLayout {
+                                padding-left: 12px;
+                                spacing: 12px;
+                                Footnote {
+                                    text: "Restart an agent after setting it up. When Snaptern moves or updates, agents are kept pointing at it.";
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    PushButton {
+                                        text: "Set Up All";
+                                        primary: true;
+                                        enabled: root.agents-available && root.agents-pending;
+                                        clicked => { root.agents-register-all(); }
+                                    }
+                                }
+                            }
+
+                            if root.section == 6: Group {
+                                Disclosure {
+                                    title: "Manual setup";
+                                    open <=> root.agents-manual-open;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        SecondaryText {
+                                            text: "Most agents that support MCP accept this setup in their MCP settings file.";
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            PushButton {
+                                                text: "Copy";
+                                                has-icon: true;
+                                                icon: @image-url("icons/copy.svg");
+                                                clicked => { root.copy-agents-snippet(); }
+                                            }
+                                        }
+                                    }
+                                    Rectangle {
+                                        border-radius: 6px;
+                                        background: SettingsTheme.control-fill;
+                                        HorizontalLayout {
+                                            padding: 10px;
+                                            Text {
+                                                text: root.agents-snippet;
+                                                font-family: "monospace";
+                                                font-size: 11px;
+                                                color: SettingsTheme.text;
+                                                wrap: char-wrap;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Sharing
+                            if root.section == 7: Note {
+                                text: "Quick Share sends and receives files directly over your Wi-Fi network. Nothing goes through the internet, and no account is needed.";
+                                icon: @image-url("icons/shield-check.svg");
+                                tint: Theme.green;
+                            }
+
+                            if root.section == 7: Group {
+                                title: "Receiving";
+                                SegmentedRow {
+                                    key: "receive-mode";
+                                    label: "Visible to nearby devices";
+                                    hint: root.receive-status;
+                                    control-width: 220px;
+                                    items: ["Off", "10 Minutes", "Always"];
+                                    current <=> root.receive-mode;
+                                    changed(i) => { root.set-int("receive-mode", i); }
+                                }
+                                Sep { }
+                                Row {
+                                    key: "share-device-name";
+                                    label: "Device name";
+                                    TextField {
+                                        width: 200px;
+                                        text <=> root.share-device-name;
+                                        placeholder: root.share-device-placeholder;
+                                        accessible-name: "Device name";
+                                        edited(text) => { root.set-text("share-device-name", text); }
+                                    }
+                                }
+                                Sep { }
+                                Row {
+                                    key: "receive-dir";
+                                    label: "Save received files to";
+                                    FolderPopup {
+                                        label: "Received files folder";
+                                        name: root.folder-name(root.receive-dir);
+                                        path: root.receive-dir;
+                                        reveal-label: root.reveal-label;
+                                        choose => { root.choose-receive-dir(); }
+                                        reveal => { root.reveal-receive-dir(); }
+                                    }
+                                }
+                                Sep { }
+                                SwitchRow {
+                                    key: "open-received";
+                                    label: "Open received images and videos";
+                                    hint: "In Snaptern's editor, ready to mark up.";
+                                    checked <=> root.open-received;
+                                    toggled(on) => { root.set-bool("open-received", on); }
+                                }
+                            }
+
+                            if root.section == 7: Group {
+                                title: "Other ways to receive";
+                                Row {
+                                    key: "receive-qr";
+                                    label: "Receive with a QR code";
+                                    hint: "Scan it with any phone to send photos and files here.";
+                                    PushButton {
+                                        text: "Show QR Code…";
+                                        has-icon: true;
+                                        icon: @image-url("icons/qr-code.svg");
+                                        clicked => { root.receive-qr(); }
+                                    }
+                                }
+                                Sep { }
+                                Row {
+                                    key: "airdrop";
+                                    label: root.airdrop-ok ? "AirDrop" : "AirDrop isn't available";
+                                    hint: root.airdrop-status;
+                                    StatusBadge {
+                                        ok: root.airdrop-ok;
+                                        text: root.airdrop-ok ? "Available" : "Unavailable";
+                                    }
+                                }
+                            }
+
+                            if root.section == 7: Group {
+                                Disclosure {
+                                    title: "Connection help";
+                                    SecondaryText {
+                                        text: "When you share, Android phones set to Everyone show up by themselves if Bluetooth is on; others while their Quick Share screen is open. To send from a phone, choose Quick Share in its share menu while this computer is visible. If a firewall is on, allow TCP ports 47823 and 47824 and UDP port 5353.";
+                                    }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        PushButton {
+                                            text: "What works where";
+                                            has-icon: true;
+                                            icon: @image-url("icons/info.svg");
+                                            clicked => { root.sharing-learn-more(); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-    }
 
-    WindowOutline {
-        maximized: root.maximized;
+        if root.macos: TouchArea {
+            x: 80px;
+            y: 0px;
+            width: parent.width - 80px;
+            height: 28px;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    root.start-window-drag();
+                }
+            }
+        }
+
+        Sheet {
+            open: root.about-open;
+            sheet-width: 380px;
+            dismissed => { root.about-open = false; }
+            VerticalLayout {
+                padding: 24px;
+                padding-bottom: 18px;
+                spacing: 4px;
+                HorizontalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("../../../assets/icons/snaptern-256.png");
+                        width: 88px;
+                        height: 88px;
+                    }
+                }
+                Rectangle {
+                    height: 6px;
+                }
+                Text {
+                    text: "Snaptern";
+                    font-size: 20px;
+                    font-weight: 700;
+                    color: SettingsTheme.text;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "Version " + root.version;
+                    font-size: 12px;
+                    color: SettingsTheme.text-secondary;
+                    horizontal-alignment: center;
+                }
+                Rectangle {
+                    height: 8px;
+                }
+                Text {
+                    text: "Screenshots and screen recordings with a built-in editor.";
+                    font-size: 13px;
+                    color: SettingsTheme.text;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Free and open source under GPLv3";
+                    font-size: 12px;
+                    color: SettingsTheme.text-secondary;
+                    horizontal-alignment: center;
+                }
+                Rectangle {
+                    height: 12px;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    PushButton {
+                        text: "GitHub";
+                        has-icon: true;
+                        icon: @image-url("icons/github.svg");
+                        clicked => { root.open-link("github"); }
+                    }
+                    PushButton {
+                        text: "Third-Party Licenses";
+                        has-icon: true;
+                        icon: @image-url("icons/file-text.svg");
+                        clicked => {
+                            root.about-open = false;
+                            root.licenses-open = true;
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 12px;
+                }
+                Text {
+                    text: "Works offline. No account, no tracking; it only checks GitHub for new versions (Settings › General).";
+                    font-size: 11px;
+                    color: SettingsTheme.text-tertiary;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    height: 10px;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    PushButton {
+                        text: "Done";
+                        primary: true;
+                        clicked => { root.about-open = false; }
+                    }
+                }
+            }
+        }
+
+        Sheet {
+            open: root.licenses-open;
+            sheet-width: 500px;
+            dismissed => { root.licenses-open = false; }
+            VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+                Text {
+                    text: "Third-Party Licenses";
+                    font-size: 15px;
+                    font-weight: 600;
+                    color: SettingsTheme.text;
+                }
+                SecondaryText {
+                    text: "Snaptern is built on these open source projects.";
+                }
+                Rectangle {
+                    height: 300px;
+                    border-radius: 8px;
+                    background: SettingsTheme.card;
+                    border-width: 0.5px;
+                    border-color: SettingsTheme.card-edge;
+                    ScrollView {
+                        x: 1px;
+                        y: 1px;
+                        width: parent.width - 2px;
+                        height: parent.height - 2px;
+                        content-width: self.visible-width;
+                        content-height: root.licenses.length * 30px;
+                        for row[i] in root.licenses: Rectangle {
+                            y: i * 30px;
+                            height: 30px;
+                            width: parent.width;
+                            Text {
+                                x: 12px;
+                                text: row.name;
+                                font-size: 13px;
+                                color: SettingsTheme.text;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                x: parent.width - self.width - 14px;
+                                text: row.license;
+                                font-size: 12px;
+                                color: SettingsTheme.text-secondary;
+                                vertical-alignment: center;
+                            }
+                            if i > 0: Rectangle {
+                                x: 12px;
+                                y: 0;
+                                width: parent.width - 24px;
+                                height: 1px;
+                                background: SettingsTheme.hairline;
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    PushButton {
+                        text: "Full License Texts";
+                        clicked => { root.open-link("licenses"); }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                    PushButton {
+                        text: "Done";
+                        primary: true;
+                        clicked => { root.licenses-open = false; }
+                    }
+                }
+            }
+        }
     }
 }

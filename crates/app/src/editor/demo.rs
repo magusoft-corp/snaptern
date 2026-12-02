@@ -434,7 +434,10 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     for (name, w) in [
         ("editor-viewer-1024", 1024),
         ("editor-viewer-900", 900),
-        ("editor-viewer-760", 760),
+        (
+            "editor-viewer-narrowest",
+            760 + super::WINDOW_CONTROLS_WIDTH as u32,
+        ),
     ] {
         prepare_sized(&win, w, H);
         shot(name, win.window.window(), w, H);

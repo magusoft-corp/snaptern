@@ -1,7 +1,7 @@
 // First-run welcome: asks for the screen-capture permission, offers launch at login and
 // shows the global shortcuts. Owner: lead.
 
-import { Theme, PillButton, Toggle, Separator, WindowChrome, OverlayTitleBar, WindowOutline } from "theme.slint";
+import { Theme, PillButton, Toggle, Separator, WindowChrome, OverlayTitleBar, WindowFrame } from "theme.slint";
 
 export struct WelcomeShortcut {
     keys: string,
@@ -60,7 +60,7 @@ component StepRow inherits Rectangle {
 
 export component WelcomeWindow inherits Window {
     title: "Welcome to Snaptern";
-    background: Theme.window-bg;
+    background: WindowChrome.rounded ? transparent : Theme.window-bg;
     default-font-family: Theme.font-family;
     preferred-width: 540px;
     min-width: 500px;
@@ -86,205 +86,205 @@ export component WelcomeWindow inherits Window {
     callback relaunch();
     callback done();
 
-    VerticalLayout {
-        padding: 28px;
-        padding-top: WindowChrome.custom ? 40px : 28px;
-        padding-bottom: 20px;
-        spacing: 18px;
+    WindowFrame {
+        maximized: root.maximized;
 
-        HorizontalLayout {
-            spacing: 16px;
-            alignment: start;
-            Image {
-                source: @image-url("../../../assets/icons/snaptern-128.png");
-                width: 60px;
-                height: 60px;
-            }
-            VerticalLayout {
-                alignment: center;
-                spacing: 4px;
-                Text {
-                    text: "Welcome to Snaptern";
-                    font-size: Theme.font-title;
-                    font-weight: 700;
-                    color: Theme.text;
-                }
-                Text {
-                    text: "Screenshots and recordings that stay on your computer. Let's get you set up.";
-                    font-size: Theme.font-body;
-                    color: Theme.text-secondary;
-                    wrap: word-wrap;
-                }
-            }
-        }
+        VerticalLayout {
+            padding: 28px;
+            padding-top: WindowChrome.custom ? 40px : 28px;
+            padding-bottom: 20px;
+            spacing: 18px;
 
-        Rectangle {
-            background: Theme.dark ? #ffffff0d : #ffffff;
-            border-radius: Theme.radius;
-            border-width: 0.5px;
-            border-color: Theme.separator;
-            VerticalLayout {
-                StepRow {
-                    icon: @image-url("icons/monitor.svg");
-                    tint: #ff9f0a;
-                    title: "Screen capture";
-                    detail: root.screen-detail;
-                    VerticalLayout {
-                        alignment: center;
-                        if root.screen-state == 1: HorizontalLayout {
-                            spacing: 5px;
-                            Rectangle {
-                                width: 16px;
-                                height: 16px;
-                                y: 1px;
-                                border-radius: 8px;
-                                background: Theme.green;
-                                Image {
-                                    source: @image-url("icons/check.svg");
-                                    width: 10px;
-                                    height: 10px;
-                                    colorize: #ffffff;
-                                }
-                            }
-                            Text {
-                                text: "Allowed";
-                                color: Theme.text-secondary;
-                                font-size: Theme.font-body;
-                                vertical-alignment: center;
-                            }
-                        }
-                        if root.screen-state == 0 || root.screen-state == 3: PillButton {
-                            primary: true;
-                            text: root.screen-state == 3 ? "Try Again" : "Allow…";
-                            clicked => { root.request-screen(); }
-                        }
-                        if root.screen-state == 2 && root.can-open-settings: PillButton {
-                            icon: @image-url("icons/external-link.svg");
-                            text: "Open Settings";
-                            clicked => { root.open-settings(); }
-                        }
+            HorizontalLayout {
+                spacing: 16px;
+                alignment: start;
+                Image {
+                    source: @image-url("../../../assets/icons/snaptern-128.png");
+                    width: 60px;
+                    height: 60px;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    Text {
+                        text: "Welcome to Snaptern";
+                        font-size: Theme.font-title;
+                        font-weight: 700;
+                        color: Theme.text;
+                    }
+                    Text {
+                        text: "Screenshots and recordings that stay on your computer. Let's get you set up.";
+                        font-size: Theme.font-body;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
                     }
                 }
-                Separator { }
-                StepRow {
-                    icon: @image-url("icons/keyboard.svg");
-                    tint: #5e5ce6;
-                    title: "Keyboard shortcuts";
-                    detail: root.shortcuts-detail;
-                }
-                HorizontalLayout {
-                    padding-left: 56px;
-                    padding-right: 12px;
-                    padding-bottom: 12px;
-                    VerticalLayout {
-                        spacing: 6px;
-                        for s in root.shortcuts: HorizontalLayout {
-                            spacing: 10px;
-                            Rectangle {
-                                width: 108px;
-                                height: 22px;
-                                border-radius: 5px;
-                                background: Theme.dark ? #ffffff14 : #0000000d;
-                                border-width: 0.5px;
-                                border-color: Theme.border;
-                                Text {
-                                    text: s.keys;
-                                    font-size: Theme.font-small + 0.5px;
-                                    font-weight: 600;
-                                    color: Theme.text;
-                                }
-                            }
-                            Text {
-                                text: s.label;
-                                font-size: Theme.font-body;
-                                color: Theme.text;
-                                vertical-alignment: center;
-                            }
+            }
 
-                            if s.warning != "": HorizontalLayout {
-                                spacing: 4px;
-                                horizontal-stretch: 1;
-                                VerticalLayout {
-                                    alignment: center;
+            Rectangle {
+                background: Theme.dark ? #ffffff0d : #ffffff;
+                border-radius: Theme.radius;
+                border-width: 0.5px;
+                border-color: Theme.separator;
+                VerticalLayout {
+                    StepRow {
+                        icon: @image-url("icons/monitor.svg");
+                        tint: #ff9f0a;
+                        title: "Screen capture";
+                        detail: root.screen-detail;
+                        VerticalLayout {
+                            alignment: center;
+                            if root.screen-state == 1: HorizontalLayout {
+                                spacing: 5px;
+                                Rectangle {
+                                    width: 16px;
+                                    height: 16px;
+                                    y: 1px;
+                                    border-radius: 8px;
+                                    background: Theme.green;
                                     Image {
-                                        source: @image-url("icons/triangle-alert.svg");
-                                        width: 12px;
-                                        height: 12px;
-                                        colorize: Theme.orange;
+                                        source: @image-url("icons/check.svg");
+                                        width: 10px;
+                                        height: 10px;
+                                        colorize: #ffffff;
                                     }
                                 }
-
                                 Text {
-                                    text: s.warning;
-                                    font-size: Theme.font-small;
+                                    text: "Allowed";
                                     color: Theme.text-secondary;
+                                    font-size: Theme.font-body;
                                     vertical-alignment: center;
-                                    overflow: elide;
+                                }
+                            }
+                            if root.screen-state == 0 || root.screen-state == 3: PillButton {
+                                primary: true;
+                                text: root.screen-state == 3 ? "Try Again" : "Allow…";
+                                clicked => { root.request-screen(); }
+                            }
+                            if root.screen-state == 2 && root.can-open-settings: PillButton {
+                                icon: @image-url("icons/external-link.svg");
+                                text: "Open Settings";
+                                clicked => { root.open-settings(); }
+                            }
+                        }
+                    }
+                    Separator { }
+                    StepRow {
+                        icon: @image-url("icons/keyboard.svg");
+                        tint: #5e5ce6;
+                        title: "Keyboard shortcuts";
+                        detail: root.shortcuts-detail;
+                    }
+                    HorizontalLayout {
+                        padding-left: 56px;
+                        padding-right: 12px;
+                        padding-bottom: 12px;
+                        VerticalLayout {
+                            spacing: 6px;
+                            for s in root.shortcuts: HorizontalLayout {
+                                spacing: 10px;
+                                Rectangle {
+                                    width: 108px;
+                                    height: 22px;
+                                    border-radius: 5px;
+                                    background: Theme.dark ? #ffffff14 : #0000000d;
+                                    border-width: 0.5px;
+                                    border-color: Theme.border;
+                                    Text {
+                                        text: s.keys;
+                                        font-size: Theme.font-small + 0.5px;
+                                        font-weight: 600;
+                                        color: Theme.text;
+                                    }
+                                }
+                                Text {
+                                    text: s.label;
+                                    font-size: Theme.font-body;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                }
+
+                                if s.warning != "": HorizontalLayout {
+                                    spacing: 4px;
+                                    horizontal-stretch: 1;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Image {
+                                            source: @image-url("icons/triangle-alert.svg");
+                                            width: 12px;
+                                            height: 12px;
+                                            colorize: Theme.orange;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: s.warning;
+                                        font-size: Theme.font-small;
+                                        color: Theme.text-secondary;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                Separator { }
-                StepRow {
-                    icon: @image-url("icons/power.svg");
-                    tint: #30d158;
-                    title: "Open at login";
-                    detail: root.login-detail;
-                    VerticalLayout {
-                        alignment: center;
-                        Toggle {
-                            label: "Open at login";
-                            checked <=> root.launch-at-login;
+                    Separator { }
+                    StepRow {
+                        icon: @image-url("icons/power.svg");
+                        tint: #30d158;
+                        title: "Open at login";
+                        detail: root.login-detail;
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle {
+                                label: "Open at login";
+                                checked <=> root.launch-at-login;
+                            }
+                        }
+                    }
+                    if root.agents-offer: Separator { }
+                    if root.agents-offer: StepRow {
+                        icon: @image-url("icons/bot.svg");
+                        tint: #30b0c7;
+                        title: "Use Snaptern from your AI agents";
+                        detail: root.agents-detail;
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle {
+                                label: "Use Snaptern from your AI agents";
+                                checked <=> root.agents-enabled;
+                            }
                         }
                     }
                 }
-                if root.agents-offer: Separator { }
-                if root.agents-offer: StepRow {
-                    icon: @image-url("icons/bot.svg");
-                    tint: #30b0c7;
-                    title: "Use Snaptern from your AI agents";
-                    detail: root.agents-detail;
-                    VerticalLayout {
-                        alignment: center;
-                        Toggle {
-                            label: "Use Snaptern from your AI agents";
-                            checked <=> root.agents-enabled;
-                        }
-                    }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                if root.needs-restart: Text {
+                    text: "Reopen Snaptern after allowing screen capture.";
+                    font-size: Theme.font-small + 0.5px;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                if root.needs-restart: PillButton {
+                    text: "Quit & Reopen";
+                    clicked => { root.relaunch(); }
+                }
+                PillButton {
+                    primary: true;
+                    text: "Get Started";
+                    clicked => { root.done(); }
                 }
             }
         }
 
-        HorizontalLayout {
-            alignment: end;
-            spacing: 8px;
-            if root.needs-restart: Text {
-                text: "Reopen Snaptern after allowing screen capture.";
-                font-size: Theme.font-small + 0.5px;
-                color: Theme.text-secondary;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-            }
-            if root.needs-restart: PillButton {
-                text: "Quit & Reopen";
-                clicked => { root.relaunch(); }
-            }
-            PillButton {
-                primary: true;
-                text: "Get Started";
-                clicked => { root.done(); }
-            }
+        OverlayTitleBar {
+            maximized: root.maximized;
+            can-minimize: true;
+            can-maximize: false;
         }
-    }
-
-    OverlayTitleBar {
-        maximized: root.maximized;
-        can-minimize: true;
-        can-maximize: false;
-    }
-
-    WindowOutline {
-        maximized: root.maximized;
     }
 }

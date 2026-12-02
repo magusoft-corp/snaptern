@@ -1,10 +1,10 @@
 // Explains a missing screen-capture permission. Owner: capture-ux agent.
 
-import { Theme, PillButton, WindowChrome, OverlayTitleBar, WindowOutline } from "theme.slint";
+import { Theme, PillButton, WindowChrome, OverlayTitleBar, WindowFrame } from "theme.slint";
 
 export component PermissionWindow inherits Window {
     title: "Screen Capture Permission";
-    background: Theme.window-bg;
+    background: WindowChrome.rounded ? transparent : Theme.window-bg;
     default-font-family: Theme.font-family;
     preferred-width: 460px;
     min-width: 420px;
@@ -23,122 +23,122 @@ export component PermissionWindow inherits Window {
     callback retry();
     callback dismiss();
 
-    VerticalLayout {
-        padding: 28px;
-        padding-top: WindowChrome.custom ? 40px : 28px;
-        padding-bottom: 20px;
-        spacing: 14px;
+    WindowFrame {
+        maximized: root.maximized;
 
-        HorizontalLayout {
-            spacing: 16px;
-            alignment: start;
-            Rectangle {
-                width: 56px;
-                height: 56px;
-                border-radius: 14px;
-                background: @linear-gradient(180deg, #ffb340 0%, #ff8a00 100%);
-                drop-shadow-blur: 8px;
-                drop-shadow-color: #ff950055;
-                drop-shadow-offset-y: 2px;
-                Image {
-                    source: @image-url("icons/shield-alert.svg");
-                    width: 30px;
-                    height: 30px;
-                    colorize: #ffffff;
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                spacing: 4px;
-                Text {
-                    text: heading;
-                    font-size: Theme.font-headline;
-                    font-weight: 700;
-                    color: Theme.text;
-                    wrap: word-wrap;
-                }
-                Text {
-                    text: body;
-                    font-size: Theme.font-body;
-                    color: Theme.text-secondary;
-                    wrap: word-wrap;
-                }
-            }
-        }
+        VerticalLayout {
+            padding: 28px;
+            padding-top: WindowChrome.custom ? 40px : 28px;
+            padding-bottom: 20px;
+            spacing: 14px;
 
-        if steps.length > 0: Rectangle {
-            background: Theme.dark ? #ffffff0d : #ffffff;
-            border-radius: Theme.radius;
-            border-width: 0.5px;
-            border-color: Theme.separator;
-            VerticalLayout {
-                padding: 12px;
-                spacing: 9px;
-                for step[i] in steps: HorizontalLayout {
-                    spacing: 10px;
-                    Rectangle {
-                        width: 20px;
-                        height: 20px;
-                        border-radius: 10px;
-                        background: Theme.accent;
-                        Text {
-                            text: i + 1;
-                            color: Theme.on-accent;
-                            font-size: 11px;
-                            font-weight: 700;
-                        }
+            HorizontalLayout {
+                spacing: 16px;
+                alignment: start;
+                Rectangle {
+                    width: 56px;
+                    height: 56px;
+                    border-radius: 14px;
+                    background: @linear-gradient(180deg, #ffb340 0%, #ff8a00 100%);
+                    drop-shadow-blur: 8px;
+                    drop-shadow-color: #ff950055;
+                    drop-shadow-offset-y: 2px;
+                    Image {
+                        source: @image-url("icons/shield-alert.svg");
+                        width: 30px;
+                        height: 30px;
+                        colorize: #ffffff;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    Text {
+                        text: heading;
+                        font-size: Theme.font-headline;
+                        font-weight: 700;
+                        color: Theme.text;
+                        wrap: word-wrap;
                     }
                     Text {
-                        text: step;
+                        text: body;
                         font-size: Theme.font-body;
-                        color: Theme.text;
-                        vertical-alignment: center;
+                        color: Theme.text-secondary;
                         wrap: word-wrap;
                     }
                 }
             }
+
+            if steps.length > 0: Rectangle {
+                background: Theme.dark ? #ffffff0d : #ffffff;
+                border-radius: Theme.radius;
+                border-width: 0.5px;
+                border-color: Theme.separator;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 9px;
+                    for step[i] in steps: HorizontalLayout {
+                        spacing: 10px;
+                        Rectangle {
+                            width: 20px;
+                            height: 20px;
+                            border-radius: 10px;
+                            background: Theme.accent;
+                            Text {
+                                text: i + 1;
+                                color: Theme.on-accent;
+                                font-size: 11px;
+                                font-weight: 700;
+                            }
+                        }
+                        Text {
+                            text: step;
+                            font-size: Theme.font-body;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                padding-top: 6px;
+                PillButton {
+                    text: "Later";
+                    clicked => {
+                        root.dismiss();
+                    }
+                }
+                if !can-relaunch: PillButton {
+                    text: "Try Again";
+                    clicked => {
+                        root.retry();
+                    }
+                }
+                if can-relaunch: PillButton {
+                    text: "Quit & Reopen";
+                    clicked => {
+                        root.relaunch();
+                    }
+                }
+                if can-open-settings: PillButton {
+                    primary: true;
+                    icon: @image-url("icons/external-link.svg");
+                    text: primary-text;
+                    clicked => {
+                        root.open-settings();
+                    }
+                }
+            }
         }
 
-        HorizontalLayout {
-            alignment: end;
-            spacing: 8px;
-            padding-top: 6px;
-            PillButton {
-                text: "Later";
-                clicked => {
-                    root.dismiss();
-                }
-            }
-            if !can-relaunch: PillButton {
-                text: "Try Again";
-                clicked => {
-                    root.retry();
-                }
-            }
-            if can-relaunch: PillButton {
-                text: "Quit & Reopen";
-                clicked => {
-                    root.relaunch();
-                }
-            }
-            if can-open-settings: PillButton {
-                primary: true;
-                icon: @image-url("icons/external-link.svg");
-                text: primary-text;
-                clicked => {
-                    root.open-settings();
-                }
-            }
+        OverlayTitleBar {
+            maximized: root.maximized;
+            can-minimize: false;
+            can-maximize: false;
         }
-    }
-
-    OverlayTitleBar {
-        maximized: root.maximized;
-        can-minimize: false;
-        can-maximize: false;
-    }
-
-    WindowOutline {
-        maximized: root.maximized;
     }
 }
