@@ -307,6 +307,7 @@ fn to_slint_color(c: Color) -> slint::Color {
 impl Editor {
     fn new(app: &Rc<App>, path: &Path, decode: bool) -> Rc<Self> {
         let window = VideoWindow::new().expect("video window");
+        crate::chrome::install(&window);
         track_appearance(app, &window);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let markups = Rc::new(VecModel::<VideoMarkup>::default());

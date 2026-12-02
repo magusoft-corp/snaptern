@@ -1,7 +1,7 @@
 // First-run welcome: asks for the screen-capture permission, offers launch at login and
 // shows the global shortcuts. Owner: lead.
 
-import { Theme, PillButton, Toggle, Separator } from "theme.slint";
+import { Theme, PillButton, Toggle, Separator, WindowChrome, OverlayTitleBar, WindowOutline } from "theme.slint";
 
 export struct WelcomeShortcut {
     keys: string,
@@ -64,6 +64,8 @@ export component WelcomeWindow inherits Window {
     default-font-family: Theme.font-family;
     preferred-width: 540px;
     min-width: 500px;
+    no-frame: WindowChrome.custom;
+    resize-border-width: WindowChrome.custom ? 6px : 0px;
 
     // 0 = not asked yet, 1 = allowed, 2 = waiting / needs action in system settings, 3 = denied.
     in property <int> screen-state;
@@ -86,6 +88,7 @@ export component WelcomeWindow inherits Window {
 
     VerticalLayout {
         padding: 28px;
+        padding-top: WindowChrome.custom ? 40px : 28px;
         padding-bottom: 20px;
         spacing: 18px;
 
@@ -273,5 +276,15 @@ export component WelcomeWindow inherits Window {
                 clicked => { root.done(); }
             }
         }
+    }
+
+    OverlayTitleBar {
+        maximized: root.maximized;
+        can-minimize: true;
+        can-maximize: false;
+    }
+
+    WindowOutline {
+        maximized: root.maximized;
     }
 }

@@ -1,5 +1,5 @@
 // Image editor window: unified toolbar, canvas, inspector, status bar, OCR sheet.
-import { Theme, ToolButton, PillButton, VSeparator, Toast, HudPanel, SaveChangesSheet } from "theme.slint";
+import { Theme, ToolButton, PillButton, VSeparator, Toast, HudPanel, SaveChangesSheet, TitleBarDrag, WindowControls, WindowChrome, WindowOutline } from "theme.slint";
 import { Palette } from "std-widgets.slint";
 import {
     EdTool, EdHandle, EdRect, EdStyle, EdBackdropView,
@@ -20,6 +20,8 @@ export component EditorWindow inherits Window {
     preferred-height: 800px;
     min-width: 760px;
     min-height: 480px;
+    no-frame: WindowChrome.custom;
+    resize-border-width: WindowChrome.custom ? 6px : 0px;
 
     // ----- document / view -----
     in property <string> doc-title: "Snaptern";
@@ -227,9 +229,10 @@ export component EditorWindow inherits Window {
             toolbar := Rectangle {
                 height: Theme.toolbar-height;
                 background: Theme.toolbar-bg;
+                TitleBarDrag { }
                 HorizontalLayout {
                     padding-left: 12px;
-                    padding-right: 12px;
+                    padding-right: WindowChrome.custom ? 10px : 12px;
                     spacing: 2px;
                     alignment: start;
                     for t[i] in root.tools: HorizontalLayout {
@@ -383,6 +386,12 @@ export component EditorWindow inherits Window {
                             hover-changed(h) => { root.tip-hover("toggle-inspector", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                             checked: root.inspector-visible;
                             clicked => { root.action("toggle-inspector"); }
+                        }
+                        if WindowChrome.custom: VSeparator {
+                            y: (parent.height - self.height) / 2;
+                        }
+                        WindowControls {
+                            maximized: root.maximized;
                         }
                     }
                 }
@@ -1019,6 +1028,22 @@ export component EditorWindow inherits Window {
                             height: 14px;
                         }
                     }
+                    // Frameless windows have no title bar showing the document's name.
+                    if WindowChrome.custom: Text {
+                        text: root.title;
+                        font-size: Theme.font-small + 1px;
+                        font-weight: 500;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        max-width: 280px;
+                    }
+                    if WindowChrome.custom: Rectangle {
+                        width: 17px;
+                        VSeparator {
+                            height: 14px;
+                        }
+                    }
                     Text {
                         text: root.size-text;
                         font-size: Theme.font-small + 1px;
@@ -1116,5 +1141,9 @@ export component EditorWindow inherits Window {
             discard() => { root.save-prompt-answered(1); }
             cancel() => { root.save-prompt-answered(2); }
         }
+    }
+
+    WindowOutline {
+        maximized: root.maximized;
     }
 }

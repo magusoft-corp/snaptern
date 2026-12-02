@@ -119,6 +119,7 @@ pub fn open(app: &Rc<App>) {
             crate::home::open(app);
             return;
         };
+        crate::chrome::install(&w);
         crate::settings_window::track_appearance(app, &w);
         set_state(&w, initial_state());
         w.set_launch_at_login(app.settings.borrow().launch_at_login);

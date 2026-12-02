@@ -1,4 +1,4 @@
-import { Theme, ToolButton, PillButton, Segmented, ColorSwatch, VSeparator, Sheet, Toggle, Toast, SaveChangesSheet } from "theme.slint";
+import { Theme, ToolButton, PillButton, Segmented, ColorSwatch, VSeparator, Sheet, Toggle, Toast, SaveChangesSheet, TitleBarDrag, WindowControls, WindowChrome, WindowOutline } from "theme.slint";
 import { VideoMarkup, VideoCut, VideoTick, Timeline } from "video-timeline.slint";
 import { EdTip, TipCard } from "editor-widgets.slint";
 // Styling (video/style.rs): inspector, zoom lane, fixed zoom focus.
@@ -44,6 +44,8 @@ export component VideoWindow inherits Window {
     preferred-height: 760px;
     min-width: 860px;
     min-height: 560px;
+    no-frame: WindowChrome.custom;
+    resize-border-width: WindowChrome.custom ? 6px : 0px;
 
     in property <string> file-name;
     in property <string> subtitle;
@@ -257,9 +259,11 @@ export component VideoWindow inherits Window {
                 height: Theme.toolbar-height;
                 background: Theme.toolbar-bg;
 
+                TitleBarDrag { }
+
                 VerticalLayout {
                     x: 16px;
-                    width: max(0px, min(300px, (parent.width - tools.width) / 2 - 28px));
+                    width: max(0px, min(300px, tools.x - 28px));
                     visible: self.width > 60px;
                     alignment: center;
                     spacing: 1px;
@@ -280,7 +284,8 @@ export component VideoWindow inherits Window {
                 }
 
                 tools := HorizontalLayout {
-                    x: (parent.width - self.width) / 2;
+                    // Centered, unless that runs into the buttons on the right.
+                    x: min((parent.width - self.width) / 2, shortcuts-button.x - self.width - 12px);
                     width: self.preferred-width;
                     spacing: 4px;
                     property <[{icon: image, tip: string}]> items: [
@@ -401,7 +406,7 @@ export component VideoWindow inherits Window {
                     }
                 }
 
-                ToolButton {
+                shortcuts-button := ToolButton {
                     x: inspector-button.x - self.width - 4px;
                     y: (parent.height - self.height) / 2;
                     icon: @image-url("icons/keyboard.svg");
@@ -411,8 +416,19 @@ export component VideoWindow inherits Window {
                     clicked => { root.shortcuts-open = true; }
                 }
 
+                window-controls := WindowControls {
+                    x: parent.width - self.width - 10px;
+                    height: parent.height;
+                    maximized: root.maximized;
+                }
+
+                if WindowChrome.custom: VSeparator {
+                    x: window-controls.x - 7px;
+                    y: (parent.height - self.height) / 2;
+                }
+
                 export-button := PillButton {
-                    x: parent.width - self.width - 14px;
+                    x: WindowChrome.custom ? window-controls.x - self.width - 14px : parent.width - self.width - 14px;
                     width: self.min-width;
                     icon: @image-url("icons/upload.svg");
                     text: "Export";
@@ -1329,5 +1345,9 @@ export component VideoWindow inherits Window {
         frame: root.tip-frame;
         window-width: root.width;
         window-height: root.height;
+    }
+
+    WindowOutline {
+        maximized: root.maximized;
     }
 }

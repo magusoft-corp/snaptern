@@ -5,6 +5,7 @@ slint::include_modules!();
 
 mod agents;
 mod app;
+mod chrome;
 mod cli;
 mod imaging;
 mod tooltip;

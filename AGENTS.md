@@ -47,6 +47,9 @@ Keep them stable; you may add functions and fields, but do not remove or rename 
 - Design system: **always** use `crates/app/ui/theme.slint` (`Theme` tokens, `ToolButton`, `PillButton`, `Segmented`, `ColorSwatch`, `GroupBox`, `FormRow`, `HudPanel`, `Toast`).
   Icons: Lucide SVGs in `crates/app/ui/icons/` (stroke icons, colorize with `Theme.text`). Add more from `https://unpkg.com/lucide-static@0.460.0/icons/<name>.svg`.
 - Every window sets `default-font-family: Theme.font-family;` (bundled Inter; system font on macOS).
+- Window chrome: on Windows and Linux windows are frameless (`no-frame: WindowChrome.custom`, `resize-border-width`) and draw their own controls in the theme's colors.
+  A window with a toolbar puts `TitleBarDrag` behind it and `WindowControls` at its right end; a window without one ends with `OverlayTitleBar`; both end with `WindowOutline`.
+  Call `chrome::install(&window)` right after creating it. macOS keeps the native traffic lights.
 - Each window module exposes `pub fn shots(app, shot)` that renders its demo states for `--screenshots` (see `shots.rs`, `shots::demo_image`).
   Use it to look at your UI: `SNAPTERN_SHOTS_ONLY=editor cargo run -p snaptern -- --screenshots /tmp/x` then view the PNGs.
 - **Never launch the GUI on the desktop** (`cargo run -p snaptern` without `--screenshots`) — a human is using this machine. Headless screenshots and tests only.

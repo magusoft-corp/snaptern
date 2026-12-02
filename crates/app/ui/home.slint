@@ -1,4 +1,4 @@
-import { Theme, PillButton, ToolButton, Segmented, Toast } from "theme.slint";
+import { Theme, PillButton, ToolButton, Segmented, Toast, TitleBarDrag, WindowControls, WindowChrome, WindowOutline, VSeparator } from "theme.slint";
 import { ScrollView } from "std-widgets.slint";
 import { UpdatePanel, UpdateState } from "update.slint";
 
@@ -289,6 +289,8 @@ export component HomeWindow inherits Window {
     preferred-height: 520px;
     min-width: 560px;
     min-height: 380px;
+    no-frame: WindowChrome.custom;
+    resize-border-width: WindowChrome.custom ? 6px : 0px;
 
     // Shortcut hints, in the order of the tiles below (empty = none).
     in property <[string]> shortcuts;
@@ -380,9 +382,10 @@ export component HomeWindow inherits Window {
             Rectangle {
                 height: Theme.toolbar-height;
                 background: Theme.toolbar-bg;
+                TitleBarDrag { }
                 HorizontalLayout {
                     padding-left: margin;
-                    padding-right: 14px;
+                    padding-right: WindowChrome.custom ? 10px : 14px;
                     spacing: 10px;
                     VerticalLayout {
                         alignment: center;
@@ -432,6 +435,15 @@ export component HomeWindow inherits Window {
                             tooltip: "Settings";
                             clicked => { root.open-settings(); }
                         }
+                    }
+
+                    if WindowChrome.custom: VerticalLayout {
+                        alignment: center;
+                        VSeparator { }
+                    }
+
+                    WindowControls {
+                        maximized: root.maximized;
                     }
                 }
 
@@ -733,5 +745,9 @@ export component HomeWindow inherits Window {
         y: parent.height - self.height - 18px;
         text: toast-text;
         shown: toast-shown;
+    }
+
+    WindowOutline {
+        maximized: root.maximized;
     }
 }

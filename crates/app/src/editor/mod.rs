@@ -383,6 +383,7 @@ impl EditorWin {
                 return None;
             }
         };
+        crate::chrome::install(&window);
         let ed = new_editor(app, doc, path);
         let physical = app.settings.borrow().use_physical_pixels;
         let tips = Tooltips::new(&window);
@@ -1208,7 +1209,10 @@ impl EditorWin {
             .size()
             .to_logical(w.window().scale_factor())
             .width;
-        w.set_toolbar_level(toolbar_level(width, gallery.len() > 1));
+        w.set_toolbar_level(toolbar_level(
+            width - WINDOW_CONTROLS_WIDTH,
+            gallery.len() > 1,
+        ));
         w.set_viewer_active(gallery.len() > 1);
         w.set_viewer_position(gallery.position_text().into());
     }
@@ -2547,6 +2551,14 @@ fn save_image_over(
     }
     Ok(())
 }
+
+/// Toolbar room taken by the integrated window controls (`WindowControls`, Windows and
+/// Linux) and the separator before them.
+const WINDOW_CONTROLS_WIDTH: f32 = if cfg!(target_os = "macos") {
+    0.0
+} else {
+    110.0
+};
 
 /// How much the editor toolbar collapses at a window width (see `toolbar-level` in
 /// editor.slint). The viewer's ‹ 2/5 › group needs about 112 px more.

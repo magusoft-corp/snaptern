@@ -1,6 +1,6 @@
 // Explains a missing screen-capture permission. Owner: capture-ux agent.
 
-import { Theme, PillButton } from "theme.slint";
+import { Theme, PillButton, WindowChrome, OverlayTitleBar, WindowOutline } from "theme.slint";
 
 export component PermissionWindow inherits Window {
     title: "Screen Capture Permission";
@@ -8,6 +8,8 @@ export component PermissionWindow inherits Window {
     default-font-family: Theme.font-family;
     preferred-width: 460px;
     min-width: 420px;
+    no-frame: WindowChrome.custom;
+    resize-border-width: WindowChrome.custom ? 6px : 0px;
 
     in property <string> heading: "Snaptern needs permission to capture your screen";
     in property <string> body;
@@ -23,6 +25,7 @@ export component PermissionWindow inherits Window {
 
     VerticalLayout {
         padding: 28px;
+        padding-top: WindowChrome.custom ? 40px : 28px;
         padding-bottom: 20px;
         spacing: 14px;
 
@@ -127,5 +130,15 @@ export component PermissionWindow inherits Window {
                 }
             }
         }
+    }
+
+    OverlayTitleBar {
+        maximized: root.maximized;
+        can-minimize: false;
+        can-maximize: false;
+    }
+
+    WindowOutline {
+        maximized: root.maximized;
     }
 }
