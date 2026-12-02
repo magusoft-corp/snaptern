@@ -933,6 +933,9 @@ export component PopupValue inherits Rectangle {
 // macOS keeps the native traffic lights.
 export global WindowChrome {
     out property <bool> custom: Platform.os != OperatingSystemType.macos;
+    // Linux compositors draw frameless windows square, so the window is transparent and
+    // `WindowFrame` rounds its corners.
+    out property <bool> rounded: Platform.os == OperatingSystemType.linux;
     // Wired in Rust (`chrome::install`). `close` asks like the system close button would.
     callback minimize();
     callback toggle-maximize();
@@ -1038,11 +1041,23 @@ export component OverlayTitleBar inherits Rectangle {
     }
 }
 
-// Hairline around a frameless window so it stays distinct from what's behind it.
-// Place it last in the window.
-export component WindowOutline inherits Rectangle {
+// The whole content of a window. Where the window is frameless it draws the window's background
+// with a hairline around it, and on Linux it rounds the corners: the window itself is
+// transparent there, and square again while maximized.
+export component WindowFrame inherits Rectangle {
     in property <bool> maximized;
-    visible: WindowChrome.custom && !maximized;
-    border-width: 1px;
-    border-color: Theme.dark ? #ffffff1f : #00000038;
+    in property <brush> fill: Theme.window-bg;
+    property <bool> round: WindowChrome.rounded && !root.maximized;
+
+    background: fill;
+    border-radius: round ? Theme.window-radius : 0px;
+    clip: round;
+
+    @children
+
+    if WindowChrome.custom && !root.maximized: Rectangle {
+        border-radius: root.border-radius;
+        border-width: 1px;
+        border-color: Theme.dark ? #ffffff1f : #00000038;
+    }
 }

@@ -1,5 +1,5 @@
 // Image editor window: unified toolbar, canvas, inspector, status bar, OCR sheet.
-import { Theme, ToolButton, PillButton, VSeparator, Toast, HudPanel, SaveChangesSheet, TitleBarDrag, WindowControls, WindowChrome, WindowOutline } from "theme.slint";
+import { Theme, ToolButton, PillButton, VSeparator, Toast, HudPanel, SaveChangesSheet, TitleBarDrag, WindowControls, WindowChrome, WindowFrame } from "theme.slint";
 import { Palette } from "std-widgets.slint";
 import {
     EdTool, EdHandle, EdRect, EdStyle, EdBackdropView,
@@ -14,11 +14,12 @@ import { ExportSheet } from "editor-export.slint";
 export component EditorWindow inherits Window {
     title: root.doc-title + (root.modified ? " — Edited" : "");
     icon: @image-url("icons/aperture.svg");
-    background: Theme.window-bg;
+    background: WindowChrome.rounded ? transparent : Theme.window-bg;
     default-font-family: Theme.font-family;
     preferred-width: 1280px;
     preferred-height: 800px;
-    min-width: 760px;
+    // 760 px of toolbar, plus the window controls where they are drawn (`WINDOW_CONTROLS_WIDTH`).
+    min-width: WindowChrome.custom ? 870px : 760px;
     min-height: 480px;
     no-frame: WindowChrome.custom;
     resize-border-width: WindowChrome.custom ? 6px : 0px;
@@ -210,940 +211,939 @@ export component EditorWindow inherits Window {
     property <int> first-hidden: root.toolbar-level >= 3 ? 9 : root.toolbar-level == 2 ? 14 : 17;
     property <bool> show-viewer-group: root.viewer-active && root.toolbar-level < 3;
 
-    keys := FocusScope {
-        key-pressed(ev) => {
-            if root.key(ev.text, ev.modifiers.control || ev.modifiers.meta, ev.modifiers.shift, ev.modifiers.alt, ev.repeat) {
-                return accept;
-            }
-            return reject;
-        }
-        key-released(ev) => {
-            if root.key-released(ev.text) {
-                return accept;
-            }
-            return reject;
-        }
+    WindowFrame {
+        maximized: root.maximized;
 
-        VerticalLayout {
-            // ================= Toolbar =================
-            toolbar := Rectangle {
-                height: Theme.toolbar-height;
-                background: Theme.toolbar-bg;
-                TitleBarDrag { }
-                HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: WindowChrome.custom ? 10px : 12px;
-                    spacing: 2px;
-                    alignment: start;
-                    for t[i] in root.tools: HorizontalLayout {
+        keys := FocusScope {
+            key-pressed(ev) => {
+                if root.key(ev.text, ev.modifiers.control || ev.modifiers.meta, ev.modifiers.shift, ev.modifiers.alt, ev.repeat) {
+                    return accept;
+                }
+                return reject;
+            }
+            key-released(ev) => {
+                if root.key-released(ev.text) {
+                    return accept;
+                }
+                return reject;
+            }
+
+            VerticalLayout {
+                // ================= Toolbar =================
+                toolbar := Rectangle {
+                    height: Theme.toolbar-height;
+                    background: Theme.toolbar-bg;
+                    TitleBarDrag { }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: WindowChrome.custom ? 10px : 12px;
                         spacing: 2px;
-                        if i < root.first-hidden: ToolButton {
-                            y: (parent.height - self.height) / 2;
-                            icon: t.icon;
-                            tooltip: t.name;
-                            description: "Shortcut: " + t.key;
-                            external-tip: true;
-                            checked: i == root.tool;
-                            hover-changed(h) => { root.tip-hover("tool:" + i, h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-                            clicked => { root.tool-clicked(i); }
+                        for t[i] in root.tools: HorizontalLayout {
+                            spacing: 2px;
+                            if i < root.first-hidden: ToolButton {
+                                y: (parent.height - self.height) / 2;
+                                icon: t.icon;
+                                tooltip: t.name;
+                                description: "Shortcut: " + t.key;
+                                external-tip: true;
+                                checked: i == root.tool;
+                                hover-changed(h) => { root.tip-hover("tool:" + i, h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                                clicked => { root.tool-clicked(i); }
+                            }
+                            if t.group-end && i < root.first-hidden - 1: Rectangle {
+                                width: 13px;
+                                VSeparator {
+                                    x: 6px;
+                                }
+                            }
                         }
-                        if t.group-end && i < root.first-hidden - 1: Rectangle {
+                        if root.first-hidden < 17: overflow-button := ToolbarToggle {
+                            y: (parent.height - self.height) / 2;
+                            icon: @image-url("icons/chevrons-right.svg");
+                            tooltip: "More Tools";
+                            highlight: root.tool >= root.first-hidden;
+                            clicked => { overflow-menu.show({ x: self.absolute-position.x - toolbar.absolute-position.x, y: self.absolute-position.y - toolbar.absolute-position.y + self.height + 6px }); }
+                        }
+                        Rectangle {
                             width: 13px;
                             VSeparator {
                                 x: 6px;
                             }
                         }
-                    }
-                    if root.first-hidden < 17: overflow-button := ToolbarToggle {
-                        y: (parent.height - self.height) / 2;
-                        icon: @image-url("icons/chevrons-right.svg");
-                        tooltip: "More Tools";
-                        highlight: root.tool >= root.first-hidden;
-                        clicked => { overflow-menu.show({ x: self.absolute-position.x - toolbar.absolute-position.x, y: self.absolute-position.y - toolbar.absolute-position.y + self.height + 6px }); }
-                    }
-                    Rectangle {
-                        width: 13px;
-                        VSeparator {
-                            x: 6px;
-                        }
-                    }
-                    ToolButton {
-                        y: (parent.height - self.height) / 2;
-                        icon: @image-url("icons/undo-2.svg");
-                        tooltip: "Undo";
-                        external-tip: true;
-                        hover-changed(h) => { root.tip-hover("undo", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-                        enabled: root.can-undo;
-                        clicked => { root.action("undo"); }
-                    }
-                    ToolButton {
-                        y: (parent.height - self.height) / 2;
-                        icon: @image-url("icons/redo-2.svg");
-                        tooltip: "Redo";
-                        external-tip: true;
-                        hover-changed(h) => { root.tip-hover("redo", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-                        enabled: root.can-redo;
-                        clicked => { root.action("redo"); }
-                    }
-                    if root.show-viewer-group: Rectangle {
-                        width: 13px;
-                        VSeparator {
-                            x: 6px;
-                        }
-                    }
-                    if root.show-viewer-group: HorizontalLayout {
-                        spacing: 0px;
                         ToolButton {
                             y: (parent.height - self.height) / 2;
-                            size: 26px;
-                            icon-size: 15px;
-                            icon: @image-url("icons/chevron-left.svg");
-                            tooltip: "Previous Image";
+                            icon: @image-url("icons/undo-2.svg");
+                            tooltip: "Undo";
                             external-tip: true;
-                            clicked => { root.action("prev-image"); }
-                            hover-changed(h) => { root.tip-hover("prev-image", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-                        }
-                        Text {
-                            min-width: 44px;
-                            text: root.viewer-position;
-                            font-size: Theme.font-small + 1px;
-                            font-weight: 600;
-                            color: Theme.text-secondary;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                            hover-changed(h) => { root.tip-hover("undo", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                            enabled: root.can-undo;
+                            clicked => { root.action("undo"); }
                         }
                         ToolButton {
                             y: (parent.height - self.height) / 2;
-                            size: 26px;
-                            icon-size: 15px;
-                            icon: @image-url("icons/chevron-right.svg");
-                            tooltip: "Next Image";
+                            icon: @image-url("icons/redo-2.svg");
+                            tooltip: "Redo";
                             external-tip: true;
-                            clicked => { root.action("next-image"); }
-                            hover-changed(h) => { root.tip-hover("next-image", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                            hover-changed(h) => { root.tip-hover("redo", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                            enabled: root.can-redo;
+                            clicked => { root.action("redo"); }
+                        }
+                        if root.show-viewer-group: Rectangle {
+                            width: 13px;
+                            VSeparator {
+                                x: 6px;
+                            }
+                        }
+                        if root.show-viewer-group: HorizontalLayout {
+                            spacing: 0px;
+                            ToolButton {
+                                y: (parent.height - self.height) / 2;
+                                size: 26px;
+                                icon-size: 15px;
+                                icon: @image-url("icons/chevron-left.svg");
+                                tooltip: "Previous Image";
+                                external-tip: true;
+                                clicked => { root.action("prev-image"); }
+                                hover-changed(h) => { root.tip-hover("prev-image", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                            }
+                            Text {
+                                min-width: 44px;
+                                text: root.viewer-position;
+                                font-size: Theme.font-small + 1px;
+                                font-weight: 600;
+                                color: Theme.text-secondary;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            ToolButton {
+                                y: (parent.height - self.height) / 2;
+                                size: 26px;
+                                icon-size: 15px;
+                                icon: @image-url("icons/chevron-right.svg");
+                                tooltip: "Next Image";
+                                external-tip: true;
+                                clicked => { root.action("next-image"); }
+                                hover-changed(h) => { root.tip-hover("next-image", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 8px;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+                            ToolbarPill {
+                                y: (parent.height - self.height) / 2;
+                                icon: @image-url("icons/scan-text.svg");
+                                text: "Copy Text";
+                                compact: root.compact;
+                                clicked => { root.action("ocr"); }
+                                hover-changed(h) => { root.tip-hover("ocr", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                            }
+                            ToolButton {
+                                y: (parent.height - self.height) / 2;
+                                icon: @image-url("icons/pin.svg");
+                                tooltip: "Pin to Screen";
+                                external-tip: true;
+                                hover-changed(h) => { root.tip-hover("pin", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                                clicked => { root.action("pin"); }
+                            }
+                            ToolButton {
+                                y: (parent.height - self.height) / 2;
+                                icon: @image-url("icons/share-2.svg");
+                                tooltip: "Share Nearby";
+                                external-tip: true;
+                                hover-changed(h) => { root.tip-hover("share-nearby", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                                clicked => { root.action("share-nearby"); }
+                            }
+                            ToolbarPill {
+                                y: (parent.height - self.height) / 2;
+                                icon: @image-url("icons/copy.svg");
+                                text: "Copy";
+                                compact: root.compact;
+                                primary: true;
+                                clicked => { root.action("copy"); }
+                                hover-changed(h) => { root.tip-hover("copy", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                            }
+                            ToolbarPill {
+                                y: (parent.height - self.height) / 2;
+                                icon: @image-url("icons/download.svg");
+                                text: "Save";
+                                compact: root.compact;
+                                clicked => { root.action("save"); }
+                                hover-changed(h) => { root.tip-hover("save", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                            }
+                            more := ToolButton {
+                                y: (parent.height - self.height) / 2;
+                                icon: @image-url("icons/ellipsis.svg");
+                                tooltip: "More";
+                                external-tip: true;
+                                hover-changed(h) => { root.tip-hover("more", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                                clicked => { more-menu.show({ x: self.absolute-position.x - toolbar.absolute-position.x + self.width - 230px, y: self.absolute-position.y - toolbar.absolute-position.y + self.height + 6px }); }
+                            }
+                            ToolbarToggle {
+                                y: (parent.height - self.height) / 2;
+                                icon: @image-url("icons/panel-right.svg");
+                                tooltip: "Inspector";
+                                hover-changed(h) => { root.tip-hover("toggle-inspector", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                                checked: root.inspector-visible;
+                                clicked => { root.action("toggle-inspector"); }
+                            }
+                            if WindowChrome.custom: VSeparator {
+                                y: (parent.height - self.height) / 2;
+                            }
+                            WindowControls {
+                                maximized: root.maximized;
+                            }
+                        }
+                    }
+                    overflow-menu := ContextMenuArea {
+                        Menu {
+                            if root.first-hidden <= 9: MenuItem {
+                                title: "Blur";
+                                icon: @image-url("icons/droplets.svg");
+                                activated => { root.tool-clicked(9); }
+                            }
+                            if root.first-hidden <= 10: MenuItem {
+                                title: "Pixelate";
+                                icon: @image-url("icons/grid-3x3.svg");
+                                activated => { root.tool-clicked(10); }
+                            }
+                            if root.first-hidden <= 11: MenuItem {
+                                title: "Redact";
+                                icon: @image-url("icons/eye-off.svg");
+                                activated => { root.tool-clicked(11); }
+                            }
+                            if root.first-hidden <= 12: MenuItem {
+                                title: "Spotlight";
+                                icon: @image-url("icons/flashlight.svg");
+                                activated => { root.tool-clicked(12); }
+                            }
+                            if root.first-hidden <= 13: MenuItem {
+                                title: "Magnifier";
+                                icon: @image-url("icons/loupe.svg");
+                                activated => { root.tool-clicked(13); }
+                            }
+                            if root.first-hidden <= 9: MenuSeparator { }
+                            if root.first-hidden <= 14: MenuItem {
+                                title: "Ruler";
+                                icon: @image-url("icons/ruler.svg");
+                                activated => { root.tool-clicked(14); }
+                            }
+                            if root.first-hidden <= 15: MenuItem {
+                                title: "Crop";
+                                icon: @image-url("icons/crop.svg");
+                                activated => { root.tool-clicked(15); }
+                            }
+                            if root.first-hidden <= 16: MenuItem {
+                                title: "Color Picker";
+                                icon: @image-url("icons/pipette.svg");
+                                activated => { root.tool-clicked(16); }
+                            }
+                        }
+                    }
+                    more-menu := ContextMenuArea {
+                        Menu {
+                            MenuItem {
+                                title: "Save Project…";
+                                icon: @image-url("icons/file-down.svg");
+                                activated => { root.action("save-project"); }
+                            }
+                            MenuItem {
+                                title: "Export As…";
+                                icon: @image-url("icons/share-2.svg");
+                                activated => { root.action("export"); }
+                            }
+                            MenuItem {
+                                title: "Insert Image…";
+                                icon: @image-url("icons/image-plus.svg");
+                                activated => { root.action("insert-image"); }
+                            }
+                            MenuSeparator { }
+                            MenuItem {
+                                title: "Remove Background";
+                                icon: @image-url("icons/wand-sparkles.svg");
+                                enabled: root.remove-bg-available;
+                                activated => { root.action("remove-background"); }
+                            }
+                            MenuItem {
+                                title: "Rotate Right";
+                                icon: @image-url("icons/rotate-cw.svg");
+                                activated => { root.action("rotate-cw"); }
+                            }
+                            MenuItem {
+                                title: "Rotate Left";
+                                icon: @image-url("icons/rotate-ccw.svg");
+                                activated => { root.action("rotate-ccw"); }
+                            }
+                            MenuItem {
+                                title: "Crop…";
+                                icon: @image-url("icons/crop.svg");
+                                activated => { root.tool-clicked(15); }
+                            }
+                            MenuSeparator { }
+                            MenuItem {
+                                title: "Open Containing Folder";
+                                icon: @image-url("icons/folder-open.svg");
+                                enabled: root.has-file;
+                                activated => { root.action("open-folder"); }
+                            }
                         }
                     }
                     Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.separator;
+                    }
+                }
+
+                // ================= Canvas + inspector =================
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    canvas := Rectangle {
                         horizontal-stretch: 1;
-                        min-width: 8px;
+                        background: Theme.canvas-bg;
+                        clip: true;
+                        accessible-role: image;
+                        accessible-label: root.doc-title;
+                        accessible-description: root.size-text + ". " + root.hint-text;
+                        changed width => { root.canvas-resized(); }
+                        changed height => { root.canvas-resized(); }
+
+                        // Backdrop preview, rendered by snaptern-render exactly as exported: the layer
+                        // under the canvas and the card cap (corners, inset, border) above it.
+                        if root.backdrop-view.enabled: Image {
+                            x: root.backdrop-view.rect.x;
+                            y: root.backdrop-view.rect.y;
+                            width: root.backdrop-view.rect.w;
+                            height: root.backdrop-view.rect.h;
+                            source: root.backdrop-view.image;
+                            image-fit: fill;
+                        }
+
+                        // Paper under the image: drop shadow on the neutral canvas.
+                        if !root.backdrop-view.enabled: Rectangle {
+                            x: root.frame-rect.x;
+                            y: root.frame-rect.y;
+                            width: root.frame-rect.w;
+                            height: root.frame-rect.h;
+                            background: #ffffff;
+                            drop-shadow-blur: root.frame-shadow ? 22px : 0;
+                            drop-shadow-offset-y: 4px;
+                            drop-shadow-color: Theme.dark ? #00000099 : #00000040;
+                        }
+
+                        Rectangle {
+                            x: root.frame-rect.x;
+                            y: root.frame-rect.y;
+                            width: root.frame-rect.w;
+                            height: root.frame-rect.h;
+                            Image {
+                                x: root.image-rect.x - parent.x;
+                                y: root.image-rect.y - parent.y;
+                                width: root.image-rect.w;
+                                height: root.image-rect.h;
+                                source: root.canvas-image;
+                                image-fit: fill;
+                            }
+                        }
+
+                        if root.backdrop-view.enabled: Image {
+                            x: root.backdrop-view.cap-rect.x;
+                            y: root.backdrop-view.cap-rect.y;
+                            width: root.backdrop-view.cap-rect.w;
+                            height: root.backdrop-view.cap-rect.h;
+                            source: root.backdrop-view.cap;
+                            image-fit: fill;
+                        }
+
+                        // OCR search matches.
+                        for r in root.highlights: Rectangle {
+                            x: r.x - 2px;
+                            y: r.y - 2px;
+                            width: r.w + 4px;
+                            height: r.h + 4px;
+                            border-radius: 3px;
+                            background: #ffcc0055;
+                            border-width: 1.5px;
+                            border-color: #ffb300;
+                        }
+
+                        // Live Text selection.
+                        for r in root.text-selection: Rectangle {
+                            x: r.x - 1px;
+                            y: r.y - 2px;
+                            width: r.w + 2px;
+                            height: r.h + 4px;
+                            border-radius: 3px;
+                            background: Theme.accent.with-alpha(0.3);
+                        }
+
+                        // Color picker area.
+                        if root.has-color-area: Rectangle {
+                            x: root.color-area.x;
+                            y: root.color-area.y;
+                            width: root.color-area.w;
+                            height: root.color-area.h;
+                            border-width: 1px;
+                            border-color: #ffffff;
+                            background: #007aff1f;
+                            Rectangle {
+                                x: -1px;
+                                y: -1px;
+                                width: parent.width + 2px;
+                                height: parent.height + 2px;
+                                border-width: 1px;
+                                border-color: #00000066;
+                            }
+                        }
+
+                        // Selection: hairline bounds + handles.
+                        if root.has-selection && root.selection-box && !root.text-edit.active: Rectangle {
+                            x: root.selection-rect.x;
+                            y: root.selection-rect.y;
+                            width: root.selection-rect.w;
+                            height: root.selection-rect.h;
+                            border-width: 1px;
+                            border-color: Theme.accent;
+                            border-radius: 2px;
+                        }
+                        for h in root.handles: Rectangle {
+                            x: h.x - self.width / 2;
+                            y: h.y - self.height / 2;
+                            width: h.kind == 1 ? 12px : 10px;
+                            height: self.width;
+                            border-radius: h.kind == 1 ? self.width / 2 : 2.5px;
+                            background: h.kind == 1 ? Theme.accent : #ffffff;
+                            border-width: h.kind == 1 ? 2px : 1px;
+                            border-color: h.kind == 1 ? #ffffff : Theme.accent;
+                            drop-shadow-blur: 3px;
+                            drop-shadow-color: #00000040;
+                        }
+
+                        // Crop: dim outside, frame, thirds, handles, size badge.
+                        if root.crop-active: Rectangle {
+                            property <EdRect> c: root.crop-rect;
+                            Rectangle {
+                                x: 0;
+                                y: 0;
+                                width: parent.width;
+                                height: max(0, c.y);
+                                background: Theme.overlay-dim;
+                            }
+                            Rectangle {
+                                x: 0;
+                                y: c.y + c.h;
+                                width: parent.width;
+                                height: max(0, parent.height - c.y - c.h);
+                                background: Theme.overlay-dim;
+                            }
+                            Rectangle {
+                                x: 0;
+                                y: c.y;
+                                width: max(0, c.x);
+                                height: c.h;
+                                background: Theme.overlay-dim;
+                            }
+                            Rectangle {
+                                x: c.x + c.w;
+                                y: c.y;
+                                width: max(0, parent.width - c.x - c.w);
+                                height: c.h;
+                                background: Theme.overlay-dim;
+                            }
+                            Rectangle {
+                                x: c.x;
+                                y: c.y;
+                                width: c.w;
+                                height: c.h;
+                                border-width: 1px;
+                                border-color: #ffffff;
+                                for i in 2: Rectangle {
+                                    x: parent.width * (i + 1) / 3;
+                                    width: 1px;
+                                    background: #ffffff59;
+                                }
+                                for i in 2: Rectangle {
+                                    y: parent.height * (i + 1) / 3;
+                                    height: 1px;
+                                    background: #ffffff59;
+                                }
+                            }
+                            // L-shaped corner grips and edge bars.
+                            for corner in [
+                                { x: c.x, y: c.y, sx: 1, sy: 1 },
+                                { x: c.x + c.w, y: c.y, sx: -1, sy: 1 },
+                                { x: c.x + c.w, y: c.y + c.h, sx: -1, sy: -1 },
+                                { x: c.x, y: c.y + c.h, sx: 1, sy: -1 },
+                            ]: Rectangle {
+                                Rectangle {
+                                    x: corner.sx > 0 ? corner.x - 3px : corner.x - 18px;
+                                    y: corner.sy > 0 ? corner.y - 3px : corner.y - 1px;
+                                    width: 21px;
+                                    height: 4px;
+                                    background: #ffffff;
+                                    drop-shadow-blur: 2px;
+                                    drop-shadow-color: #00000060;
+                                }
+                                Rectangle {
+                                    x: corner.sx > 0 ? corner.x - 3px : corner.x - 1px;
+                                    y: corner.sy > 0 ? corner.y - 3px : corner.y - 18px;
+                                    width: 4px;
+                                    height: 21px;
+                                    background: #ffffff;
+                                    drop-shadow-blur: 2px;
+                                    drop-shadow-color: #00000060;
+                                }
+                            }
+                            for edge in [
+                                { x: c.x + c.w / 2 - 10px, y: c.y - 3px, w: 20px, h: 4px },
+                                { x: c.x + c.w / 2 - 10px, y: c.y + c.h - 1px, w: 20px, h: 4px },
+                                { x: c.x - 3px, y: c.y + c.h / 2 - 10px, w: 4px, h: 20px },
+                                { x: c.x + c.w - 1px, y: c.y + c.h / 2 - 10px, w: 4px, h: 20px },
+                            ]: Rectangle {
+                                x: edge.x;
+                                y: edge.y;
+                                width: edge.w;
+                                height: edge.h;
+                                background: #ffffff;
+                                drop-shadow-blur: 2px;
+                                drop-shadow-color: #00000060;
+                            }
+                            Rectangle {
+                                x: c.x + (c.w - self.width) / 2;
+                                y: c.y + c.h + 10px > parent.height - 30px ? c.y + c.h - 32px : c.y + c.h + 10px;
+                                width: size-label.preferred-width + 16px;
+                                height: 22px;
+                                border-radius: 11px;
+                                background: #1c1c1ee6;
+                                size-label := Text {
+                                    text: root.crop-size;
+                                    font-size: Theme.font-small;
+                                    font-weight: 500;
+                                    color: #ffffff;
+                                }
+                            }
+                        }
+
+                        canvas-touch := TouchArea {
+                            mouse-cursor: root.cursor-kind == 1 ? MouseCursor.crosshair
+                                : root.cursor-kind == 2 ? MouseCursor.move
+                                : root.cursor-kind == 3 ? MouseCursor.text
+                                : root.cursor-kind == 4 ? MouseCursor.grab
+                                : root.cursor-kind == 5 ? MouseCursor.grabbing
+                                : root.cursor-kind == 6 ? MouseCursor.pointer
+                                : MouseCursor.default;
+                            pointer-event(ev) => {
+                                root.canvas-pointer(
+                                    ev.kind == PointerEventKind.down ? 0 : ev.kind == PointerEventKind.up ? 1 : ev.kind == PointerEventKind.move ? 2 : 3,
+                                    ev.button == PointerEventButton.left ? 0 : ev.button == PointerEventButton.right ? 1 : ev.button == PointerEventButton.middle ? 2 : 3,
+                                    self.mouse-x, self.mouse-y,
+                                    ev.modifiers.shift, ev.modifiers.alt, ev.modifiers.control || ev.modifiers.meta);
+                                if ev.kind == PointerEventKind.down && !root.text-edit.active {
+                                    keys.focus();
+                                }
+                                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right && !root.ocr-visible {
+                                    canvas-menu.show({ x: self.mouse-x, y: self.mouse-y });
+                                }
+                            }
+                            double-clicked => {
+                                root.canvas-double(self.mouse-x, self.mouse-y);
+                            }
+                            scroll-event(ev) => {
+                                if root.canvas-scroll(self.mouse-x, self.mouse-y, ev.delta-x, ev.delta-y, ev.modifiers.control || ev.modifiers.meta, ev.modifiers.shift) {
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+
+                        canvas-menu := ContextMenuArea {
+                            x: 0;
+                            y: 0;
+                            width: 0;
+                            height: 0;
+                            Menu {
+                                if root.has-text-selection: MenuItem {
+                                    title: "Copy Text";
+                                    activated => { root.action("copy-live-text"); }
+                                }
+                                MenuItem {
+                                    title: "Copy Image";
+                                    activated => { root.action("copy"); }
+                                }
+                                MenuItem {
+                                    title: "Copy Annotation";
+                                    enabled: root.has-selection;
+                                    activated => { root.action("copy-annotation"); }
+                                }
+                                MenuItem {
+                                    title: "Paste";
+                                    activated => { root.action("paste"); }
+                                }
+                                MenuSeparator { }
+                                MenuItem {
+                                    title: "Duplicate";
+                                    enabled: root.has-selection;
+                                    activated => { root.action("duplicate"); }
+                                }
+                                MenuItem {
+                                    title: "Bring to Front";
+                                    enabled: root.has-selection;
+                                    activated => { root.action("bring-to-front"); }
+                                }
+                                MenuItem {
+                                    title: "Send to Back";
+                                    enabled: root.has-selection;
+                                    activated => { root.action("send-to-back"); }
+                                }
+                                MenuSeparator { }
+                                MenuItem {
+                                    title: "Delete";
+                                    enabled: root.has-selection;
+                                    activated => { root.action("delete"); }
+                                }
+                            }
+                        }
+
+                        // Inline text editor placed over the annotation being edited.
+                        Rectangle {
+                            visible: root.text-edit.active;
+                            x: root.text-edit.x - 6px;
+                            y: root.text-edit.y - 3px;
+                            width: max(text-input.preferred-width, root.text-edit.font-size * 2) + 12px;
+                            height: text-input.preferred-height + 6px;
+                            border-radius: root.text-edit.has-bg ? self.height / 4 : 3px;
+                            background: root.text-edit.has-bg ? root.text-edit.bg : transparent;
+                            border-width: 1px;
+                            border-color: Theme.accent;
+                            text-input := TextInput {
+                                x: 6px;
+                                y: 3px;
+                                width: max(self.preferred-width, root.text-edit.font-size * 2);
+                                text <=> root.edit-text;
+                                single-line: false;
+                                enabled: root.text-edit.active;
+                                font-size: root.text-edit.font-size;
+                                font-weight: root.text-edit.bold ? 700 : 500;
+                                color: root.text-edit.color;
+                                selection-background-color: #007aff55;
+                                accessible-label: "Annotation text";
+                                edited => { root.text-edited(self.text); }
+                            }
+                        }
+
+                        // Viewer mode: previous / next chevrons at the edges while hovering.
+                        if root.viewer-active: ViewerChevron {
+                            x: 16px;
+                            y: (parent.height - self.height) / 2;
+                            left: true;
+                            shown: !canvas-touch.pressed && !root.text-edit.active && !root.crop-active
+                                && ((canvas-touch.has-hover && canvas-touch.mouse-x < 120px) || self.hovered || root.chevrons-pinned);
+                            clicked => { root.action("prev-image"); }
+                        }
+                        if root.viewer-active: ViewerChevron {
+                            x: parent.width - self.width - 16px;
+                            y: (parent.height - self.height) / 2;
+                            left: false;
+                            shown: !canvas-touch.pressed && !root.text-edit.active && !root.crop-active
+                                && ((canvas-touch.has-hover && canvas-touch.mouse-x > canvas-touch.width - 120px) || self.hovered || root.chevrons-pinned);
+                            clicked => { root.action("next-image"); }
+                        }
+
+                        // Crop actions HUD.
+                        if root.crop-active: HudPanel {
+                            x: (parent.width - self.width) / 2;
+                            y: 14px;
+                            width: crop-bar.preferred-width;
+                            height: 44px;
+                            crop-bar := HorizontalLayout {
+                                padding: 8px;
+                                padding-left: 14px;
+                                spacing: 8px;
+                                Text {
+                                    text: "Crop";
+                                    font-size: Theme.font-body;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle { width: 8px; }
+                                PillButton {
+                                    text: "Reset";
+                                    clicked => { root.action("crop-reset"); }
+                                }
+                                PillButton {
+                                    text: "Cancel";
+                                    clicked => { root.action("crop-cancel"); }
+                                }
+                                PillButton {
+                                    icon: @image-url("icons/check.svg");
+                                    text: "Apply";
+                                    primary: true;
+                                    clicked => { root.action("crop-apply"); }
+                                }
+                            }
+                        }
+
+                        // Long-running work (background removal).
+                        if root.busy: HudPanel {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 220px;
+                            height: 92px;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 12px;
+                                BusyDots { }
+                                Text {
+                                    text: root.busy-text;
+                                    horizontal-alignment: center;
+                                    font-size: Theme.font-body;
+                                    color: Theme.text;
+                                }
+                            }
+                        }
+
+                        // Files dragged over the window.
+                        if root.drop-hover: Rectangle {
+                            border-width: 3px;
+                            border-color: Theme.accent;
+                            background: Theme.accent.with-alpha(0.08);
+                            HudPanel {
+                                width: drop-label.preferred-width + 32px;
+                                height: 40px;
+                                drop-label := Text {
+                                    text: "Drop an image to add it · drop a project to open it";
+                                    font-size: Theme.font-body;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                }
+                            }
+                        }
+
+                        Toast {
+                            x: (parent.width - self.width) / 2;
+                            y: parent.height - self.height - 22px;
+                            text: root.toast-text;
+                            shown: root.toast-shown;
+                            accessible-role: text;
+                            accessible-label: root.toast-shown ? root.toast-text : "";
+                            accessible-live-region: polite;
+                        }
+                    }
+
+                    if root.inspector-visible: Inspector {
+                        width: 264px;
+                        style: root.style;
+                        palette: root.palette;
+                        palette-names: root.palette-names;
+                        crop: root.crop;
+                        crop-edit(k, v) => { root.crop-edit(k, v); }
+                        action(a) => { root.action(a); }
+                        backdrop: root.backdrop-model;
+                        backdrop-wallpapers: root.backdrop-wallpapers;
+                        backdrop-gradients: root.backdrop-gradients;
+                        backdrop-images: root.backdrop-images;
+                        backdrop-mesh-colors: root.backdrop-mesh-colors;
+                        color-info: root.color-info;
+                        show-color: root.show-color;
+                        ruler: root.ruler;
+                        style-edit(k, v) => { root.style-edit(k, v); }
+                        hex-edit(t) => { root.hex-edit(t); }
+                        palette-pick(i) => { root.palette-pick(i); }
+                        backdrop-edit(k, v) => { root.backdrop-edit(k, v); }
+                        backdrop-pick(t, i) => { root.backdrop-pick(t, i); }
+                        backdrop-pick-color(c) => { root.backdrop-pick-color(c); }
+                        backdrop-choose-image => { root.backdrop-choose-image(); }
+                        backdrop-desktop => { root.backdrop-desktop(); }
+                        backdrop-shuffle => { root.backdrop-shuffle(); }
+                        backdrop-make-default => { root.backdrop-make-default(); }
+                        color-copy(k) => { root.color-copy(k); }
+                        color-swap => { root.color-swap(); }
+                        ruler-units(i) => { root.ruler-units(i); }
+                        tip-hover(k, h, x, y, w, ht) => { root.tip-hover(k, h, x, y, w, ht); }
+                    }
+                }
+
+                // ================= Status bar =================
+                Rectangle {
+                    height: 28px;
+                    background: Theme.toolbar-bg;
+                    Rectangle {
+                        y: 0;
+                        height: 1px;
+                        background: Theme.separator;
                     }
                     HorizontalLayout {
-                        spacing: 8px;
-                        alignment: end;
-                        ToolbarPill {
+                        padding-left: 8px;
+                        padding-right: 14px;
+                        spacing: 2px;
+                        ToolButton {
                             y: (parent.height - self.height) / 2;
-                            icon: @image-url("icons/scan-text.svg");
-                            text: "Copy Text";
-                            compact: root.compact;
-                            clicked => { root.action("ocr"); }
-                            hover-changed(h) => { root.tip-hover("ocr", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                            size: 22px;
+                            icon-size: 13px;
+                            icon: @image-url("icons/zoom-out.svg");
+                            tooltip: "Zoom Out";
+                            external-tip: true;
+                            hover-changed(h) => { root.tip-hover("zoom-out", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                            clicked => { root.action("zoom-out"); }
+                        }
+                        Rectangle {
+                            width: 52px;
+                            accessible-role: button;
+                            accessible-label: "Actual size";
+                            Text {
+                                text: root.zoom-text;
+                                font-size: Theme.font-small + 1px;
+                                font-weight: 500;
+                                color: Theme.text;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.action("zoom-actual"); }
+                            }
                         }
                         ToolButton {
                             y: (parent.height - self.height) / 2;
-                            icon: @image-url("icons/pin.svg");
-                            tooltip: "Pin to Screen";
+                            size: 22px;
+                            icon-size: 13px;
+                            icon: @image-url("icons/zoom-in.svg");
+                            tooltip: "Zoom In";
                             external-tip: true;
-                            hover-changed(h) => { root.tip-hover("pin", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-                            clicked => { root.action("pin"); }
+                            hover-changed(h) => { root.tip-hover("zoom-in", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                            clicked => { root.action("zoom-in"); }
                         }
                         ToolButton {
                             y: (parent.height - self.height) / 2;
-                            icon: @image-url("icons/share-2.svg");
-                            tooltip: "Share Nearby";
+                            size: 22px;
+                            icon-size: 13px;
+                            icon: @image-url("icons/maximize.svg");
+                            tooltip: "Zoom to Fit";
                             external-tip: true;
-                            hover-changed(h) => { root.tip-hover("share-nearby", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-                            clicked => { root.action("share-nearby"); }
+                            hover-changed(h) => { root.tip-hover("zoom-fit", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                            clicked => { root.action("zoom-fit"); }
                         }
-                        ToolbarPill {
-                            y: (parent.height - self.height) / 2;
-                            icon: @image-url("icons/copy.svg");
-                            text: "Copy";
-                            compact: root.compact;
-                            primary: true;
-                            clicked => { root.action("copy"); }
-                            hover-changed(h) => { root.tip-hover("copy", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                        Rectangle {
+                            width: 17px;
+                            VSeparator {
+                                height: 14px;
+                            }
                         }
-                        ToolbarPill {
-                            y: (parent.height - self.height) / 2;
-                            icon: @image-url("icons/download.svg");
-                            text: "Save";
-                            compact: root.compact;
-                            clicked => { root.action("save"); }
-                            hover-changed(h) => { root.tip-hover("save", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                        // Frameless windows have no title bar showing the document's name.
+                        if WindowChrome.custom: Text {
+                            text: root.title;
+                            font-size: Theme.font-small + 1px;
+                            font-weight: 500;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            max-width: 280px;
                         }
-                        more := ToolButton {
-                            y: (parent.height - self.height) / 2;
-                            icon: @image-url("icons/ellipsis.svg");
-                            tooltip: "More";
-                            external-tip: true;
-                            hover-changed(h) => { root.tip-hover("more", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-                            clicked => { more-menu.show({ x: self.absolute-position.x - toolbar.absolute-position.x + self.width - 230px, y: self.absolute-position.y - toolbar.absolute-position.y + self.height + 6px }); }
+                        if WindowChrome.custom: Rectangle {
+                            width: 17px;
+                            VSeparator {
+                                height: 14px;
+                            }
                         }
-                        ToolbarToggle {
-                            y: (parent.height - self.height) / 2;
-                            icon: @image-url("icons/panel-right.svg");
-                            tooltip: "Inspector";
-                            hover-changed(h) => { root.tip-hover("toggle-inspector", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-                            checked: root.inspector-visible;
-                            clicked => { root.action("toggle-inspector"); }
+                        Text {
+                            text: root.size-text;
+                            font-size: Theme.font-small + 1px;
+                            color: Theme.text-secondary;
+                            vertical-alignment: center;
                         }
-                        if WindowChrome.custom: VSeparator {
-                            y: (parent.height - self.height) / 2;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            // Keeps the size and the hint apart on narrow windows.
+                            min-width: 16px;
                         }
-                        WindowControls {
-                            maximized: root.maximized;
-                        }
-                    }
-                }
-                overflow-menu := ContextMenuArea {
-                    Menu {
-                        if root.first-hidden <= 9: MenuItem {
-                            title: "Blur";
-                            icon: @image-url("icons/droplets.svg");
-                            activated => { root.tool-clicked(9); }
-                        }
-                        if root.first-hidden <= 10: MenuItem {
-                            title: "Pixelate";
-                            icon: @image-url("icons/grid-3x3.svg");
-                            activated => { root.tool-clicked(10); }
-                        }
-                        if root.first-hidden <= 11: MenuItem {
-                            title: "Redact";
-                            icon: @image-url("icons/eye-off.svg");
-                            activated => { root.tool-clicked(11); }
-                        }
-                        if root.first-hidden <= 12: MenuItem {
-                            title: "Spotlight";
-                            icon: @image-url("icons/flashlight.svg");
-                            activated => { root.tool-clicked(12); }
-                        }
-                        if root.first-hidden <= 13: MenuItem {
-                            title: "Magnifier";
-                            icon: @image-url("icons/loupe.svg");
-                            activated => { root.tool-clicked(13); }
-                        }
-                        if root.first-hidden <= 9: MenuSeparator { }
-                        if root.first-hidden <= 14: MenuItem {
-                            title: "Ruler";
-                            icon: @image-url("icons/ruler.svg");
-                            activated => { root.tool-clicked(14); }
-                        }
-                        if root.first-hidden <= 15: MenuItem {
-                            title: "Crop";
-                            icon: @image-url("icons/crop.svg");
-                            activated => { root.tool-clicked(15); }
-                        }
-                        if root.first-hidden <= 16: MenuItem {
-                            title: "Color Picker";
-                            icon: @image-url("icons/pipette.svg");
-                            activated => { root.tool-clicked(16); }
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: root.hint-text;
+                            font-size: Theme.font-small + 1px;
+                            color: Theme.text-secondary;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                            overflow: elide;
                         }
                     }
-                }
-                more-menu := ContextMenuArea {
-                    Menu {
-                        MenuItem {
-                            title: "Save Project…";
-                            icon: @image-url("icons/file-down.svg");
-                            activated => { root.action("save-project"); }
-                        }
-                        MenuItem {
-                            title: "Export As…";
-                            icon: @image-url("icons/share-2.svg");
-                            activated => { root.action("export"); }
-                        }
-                        MenuItem {
-                            title: "Insert Image…";
-                            icon: @image-url("icons/image-plus.svg");
-                            activated => { root.action("insert-image"); }
-                        }
-                        MenuSeparator { }
-                        MenuItem {
-                            title: "Remove Background";
-                            icon: @image-url("icons/wand-sparkles.svg");
-                            enabled: root.remove-bg-available;
-                            activated => { root.action("remove-background"); }
-                        }
-                        MenuItem {
-                            title: "Rotate Right";
-                            icon: @image-url("icons/rotate-cw.svg");
-                            activated => { root.action("rotate-cw"); }
-                        }
-                        MenuItem {
-                            title: "Rotate Left";
-                            icon: @image-url("icons/rotate-ccw.svg");
-                            activated => { root.action("rotate-ccw"); }
-                        }
-                        MenuItem {
-                            title: "Crop…";
-                            icon: @image-url("icons/crop.svg");
-                            activated => { root.tool-clicked(15); }
-                        }
-                        MenuSeparator { }
-                        MenuItem {
-                            title: "Open Containing Folder";
-                            icon: @image-url("icons/folder-open.svg");
-                            enabled: root.has-file;
-                            activated => { root.action("open-folder"); }
-                        }
-                    }
-                }
-                Rectangle {
-                    y: parent.height - 1px;
-                    height: 1px;
-                    background: Theme.separator;
                 }
             }
 
-            // ================= Canvas + inspector =================
-            HorizontalLayout {
-                vertical-stretch: 1;
-                canvas := Rectangle {
-                    horizontal-stretch: 1;
-                    background: Theme.canvas-bg;
-                    clip: true;
-                    accessible-role: image;
-                    accessible-label: root.doc-title;
-                    accessible-description: root.size-text + ". " + root.hint-text;
-                    changed width => { root.canvas-resized(); }
-                    changed height => { root.canvas-resized(); }
-
-                    // Backdrop preview, rendered by snaptern-render exactly as exported: the layer
-                    // under the canvas and the card cap (corners, inset, border) above it.
-                    if root.backdrop-view.enabled: Image {
-                        x: root.backdrop-view.rect.x;
-                        y: root.backdrop-view.rect.y;
-                        width: root.backdrop-view.rect.w;
-                        height: root.backdrop-view.rect.h;
-                        source: root.backdrop-view.image;
-                        image-fit: fill;
-                    }
-
-                    // Paper under the image: drop shadow on the neutral canvas.
-                    if !root.backdrop-view.enabled: Rectangle {
-                        x: root.frame-rect.x;
-                        y: root.frame-rect.y;
-                        width: root.frame-rect.w;
-                        height: root.frame-rect.h;
-                        background: #ffffff;
-                        drop-shadow-blur: root.frame-shadow ? 22px : 0;
-                        drop-shadow-offset-y: 4px;
-                        drop-shadow-color: Theme.dark ? #00000099 : #00000040;
-                    }
-
-                    Rectangle {
-                        x: root.frame-rect.x;
-                        y: root.frame-rect.y;
-                        width: root.frame-rect.w;
-                        height: root.frame-rect.h;
-                        Image {
-                            x: root.image-rect.x - parent.x;
-                            y: root.image-rect.y - parent.y;
-                            width: root.image-rect.w;
-                            height: root.image-rect.h;
-                            source: root.canvas-image;
-                            image-fit: fill;
-                        }
-                    }
-
-                    if root.backdrop-view.enabled: Image {
-                        x: root.backdrop-view.cap-rect.x;
-                        y: root.backdrop-view.cap-rect.y;
-                        width: root.backdrop-view.cap-rect.w;
-                        height: root.backdrop-view.cap-rect.h;
-                        source: root.backdrop-view.cap;
-                        image-fit: fill;
-                    }
-
-                    // OCR search matches.
-                    for r in root.highlights: Rectangle {
-                        x: r.x - 2px;
-                        y: r.y - 2px;
-                        width: r.w + 4px;
-                        height: r.h + 4px;
-                        border-radius: 3px;
-                        background: #ffcc0055;
-                        border-width: 1.5px;
-                        border-color: #ffb300;
-                    }
-
-                    // Live Text selection.
-                    for r in root.text-selection: Rectangle {
-                        x: r.x - 1px;
-                        y: r.y - 2px;
-                        width: r.w + 2px;
-                        height: r.h + 4px;
-                        border-radius: 3px;
-                        background: Theme.accent.with-alpha(0.3);
-                    }
-
-                    // Color picker area.
-                    if root.has-color-area: Rectangle {
-                        x: root.color-area.x;
-                        y: root.color-area.y;
-                        width: root.color-area.w;
-                        height: root.color-area.h;
-                        border-width: 1px;
-                        border-color: #ffffff;
-                        background: #007aff1f;
-                        Rectangle {
-                            x: -1px;
-                            y: -1px;
-                            width: parent.width + 2px;
-                            height: parent.height + 2px;
-                            border-width: 1px;
-                            border-color: #00000066;
-                        }
-                    }
-
-                    // Selection: hairline bounds + handles.
-                    if root.has-selection && root.selection-box && !root.text-edit.active: Rectangle {
-                        x: root.selection-rect.x;
-                        y: root.selection-rect.y;
-                        width: root.selection-rect.w;
-                        height: root.selection-rect.h;
-                        border-width: 1px;
-                        border-color: Theme.accent;
-                        border-radius: 2px;
-                    }
-                    for h in root.handles: Rectangle {
-                        x: h.x - self.width / 2;
-                        y: h.y - self.height / 2;
-                        width: h.kind == 1 ? 12px : 10px;
-                        height: self.width;
-                        border-radius: h.kind == 1 ? self.width / 2 : 2.5px;
-                        background: h.kind == 1 ? Theme.accent : #ffffff;
-                        border-width: h.kind == 1 ? 2px : 1px;
-                        border-color: h.kind == 1 ? #ffffff : Theme.accent;
-                        drop-shadow-blur: 3px;
-                        drop-shadow-color: #00000040;
-                    }
-
-                    // Crop: dim outside, frame, thirds, handles, size badge.
-                    if root.crop-active: Rectangle {
-                        property <EdRect> c: root.crop-rect;
-                        Rectangle {
-                            x: 0;
-                            y: 0;
-                            width: parent.width;
-                            height: max(0, c.y);
-                            background: Theme.overlay-dim;
-                        }
-                        Rectangle {
-                            x: 0;
-                            y: c.y + c.h;
-                            width: parent.width;
-                            height: max(0, parent.height - c.y - c.h);
-                            background: Theme.overlay-dim;
-                        }
-                        Rectangle {
-                            x: 0;
-                            y: c.y;
-                            width: max(0, c.x);
-                            height: c.h;
-                            background: Theme.overlay-dim;
-                        }
-                        Rectangle {
-                            x: c.x + c.w;
-                            y: c.y;
-                            width: max(0, parent.width - c.x - c.w);
-                            height: c.h;
-                            background: Theme.overlay-dim;
-                        }
-                        Rectangle {
-                            x: c.x;
-                            y: c.y;
-                            width: c.w;
-                            height: c.h;
-                            border-width: 1px;
-                            border-color: #ffffff;
-                            for i in 2: Rectangle {
-                                x: parent.width * (i + 1) / 3;
-                                width: 1px;
-                                background: #ffffff59;
-                            }
-                            for i in 2: Rectangle {
-                                y: parent.height * (i + 1) / 3;
-                                height: 1px;
-                                background: #ffffff59;
-                            }
-                        }
-                        // L-shaped corner grips and edge bars.
-                        for corner in [
-                            { x: c.x, y: c.y, sx: 1, sy: 1 },
-                            { x: c.x + c.w, y: c.y, sx: -1, sy: 1 },
-                            { x: c.x + c.w, y: c.y + c.h, sx: -1, sy: -1 },
-                            { x: c.x, y: c.y + c.h, sx: 1, sy: -1 },
-                        ]: Rectangle {
-                            Rectangle {
-                                x: corner.sx > 0 ? corner.x - 3px : corner.x - 18px;
-                                y: corner.sy > 0 ? corner.y - 3px : corner.y - 1px;
-                                width: 21px;
-                                height: 4px;
-                                background: #ffffff;
-                                drop-shadow-blur: 2px;
-                                drop-shadow-color: #00000060;
-                            }
-                            Rectangle {
-                                x: corner.sx > 0 ? corner.x - 3px : corner.x - 1px;
-                                y: corner.sy > 0 ? corner.y - 3px : corner.y - 18px;
-                                width: 4px;
-                                height: 21px;
-                                background: #ffffff;
-                                drop-shadow-blur: 2px;
-                                drop-shadow-color: #00000060;
-                            }
-                        }
-                        for edge in [
-                            { x: c.x + c.w / 2 - 10px, y: c.y - 3px, w: 20px, h: 4px },
-                            { x: c.x + c.w / 2 - 10px, y: c.y + c.h - 1px, w: 20px, h: 4px },
-                            { x: c.x - 3px, y: c.y + c.h / 2 - 10px, w: 4px, h: 20px },
-                            { x: c.x + c.w - 1px, y: c.y + c.h / 2 - 10px, w: 4px, h: 20px },
-                        ]: Rectangle {
-                            x: edge.x;
-                            y: edge.y;
-                            width: edge.w;
-                            height: edge.h;
-                            background: #ffffff;
-                            drop-shadow-blur: 2px;
-                            drop-shadow-color: #00000060;
-                        }
-                        Rectangle {
-                            x: c.x + (c.w - self.width) / 2;
-                            y: c.y + c.h + 10px > parent.height - 30px ? c.y + c.h - 32px : c.y + c.h + 10px;
-                            width: size-label.preferred-width + 16px;
-                            height: 22px;
-                            border-radius: 11px;
-                            background: #1c1c1ee6;
-                            size-label := Text {
-                                text: root.crop-size;
-                                font-size: Theme.font-small;
-                                font-weight: 500;
-                                color: #ffffff;
-                            }
-                        }
-                    }
-
-                    canvas-touch := TouchArea {
-                        mouse-cursor: root.cursor-kind == 1 ? MouseCursor.crosshair
-                            : root.cursor-kind == 2 ? MouseCursor.move
-                            : root.cursor-kind == 3 ? MouseCursor.text
-                            : root.cursor-kind == 4 ? MouseCursor.grab
-                            : root.cursor-kind == 5 ? MouseCursor.grabbing
-                            : root.cursor-kind == 6 ? MouseCursor.pointer
-                            : MouseCursor.default;
-                        pointer-event(ev) => {
-                            root.canvas-pointer(
-                                ev.kind == PointerEventKind.down ? 0 : ev.kind == PointerEventKind.up ? 1 : ev.kind == PointerEventKind.move ? 2 : 3,
-                                ev.button == PointerEventButton.left ? 0 : ev.button == PointerEventButton.right ? 1 : ev.button == PointerEventButton.middle ? 2 : 3,
-                                self.mouse-x, self.mouse-y,
-                                ev.modifiers.shift, ev.modifiers.alt, ev.modifiers.control || ev.modifiers.meta);
-                            if ev.kind == PointerEventKind.down && !root.text-edit.active {
-                                keys.focus();
-                            }
-                            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right && !root.ocr-visible {
-                                canvas-menu.show({ x: self.mouse-x, y: self.mouse-y });
-                            }
-                        }
-                        double-clicked => {
-                            root.canvas-double(self.mouse-x, self.mouse-y);
-                        }
-                        scroll-event(ev) => {
-                            if root.canvas-scroll(self.mouse-x, self.mouse-y, ev.delta-x, ev.delta-y, ev.modifiers.control || ev.modifiers.meta, ev.modifiers.shift) {
-                                return accept;
-                            }
-                            return reject;
-                        }
-                    }
-
-                    canvas-menu := ContextMenuArea {
-                        x: 0;
-                        y: 0;
-                        width: 0;
-                        height: 0;
-                        Menu {
-                            if root.has-text-selection: MenuItem {
-                                title: "Copy Text";
-                                activated => { root.action("copy-live-text"); }
-                            }
-                            MenuItem {
-                                title: "Copy Image";
-                                activated => { root.action("copy"); }
-                            }
-                            MenuItem {
-                                title: "Copy Annotation";
-                                enabled: root.has-selection;
-                                activated => { root.action("copy-annotation"); }
-                            }
-                            MenuItem {
-                                title: "Paste";
-                                activated => { root.action("paste"); }
-                            }
-                            MenuSeparator { }
-                            MenuItem {
-                                title: "Duplicate";
-                                enabled: root.has-selection;
-                                activated => { root.action("duplicate"); }
-                            }
-                            MenuItem {
-                                title: "Bring to Front";
-                                enabled: root.has-selection;
-                                activated => { root.action("bring-to-front"); }
-                            }
-                            MenuItem {
-                                title: "Send to Back";
-                                enabled: root.has-selection;
-                                activated => { root.action("send-to-back"); }
-                            }
-                            MenuSeparator { }
-                            MenuItem {
-                                title: "Delete";
-                                enabled: root.has-selection;
-                                activated => { root.action("delete"); }
-                            }
-                        }
-                    }
-
-                    // Inline text editor placed over the annotation being edited.
-                    Rectangle {
-                        visible: root.text-edit.active;
-                        x: root.text-edit.x - 6px;
-                        y: root.text-edit.y - 3px;
-                        width: max(text-input.preferred-width, root.text-edit.font-size * 2) + 12px;
-                        height: text-input.preferred-height + 6px;
-                        border-radius: root.text-edit.has-bg ? self.height / 4 : 3px;
-                        background: root.text-edit.has-bg ? root.text-edit.bg : transparent;
-                        border-width: 1px;
-                        border-color: Theme.accent;
-                        text-input := TextInput {
-                            x: 6px;
-                            y: 3px;
-                            width: max(self.preferred-width, root.text-edit.font-size * 2);
-                            text <=> root.edit-text;
-                            single-line: false;
-                            enabled: root.text-edit.active;
-                            font-size: root.text-edit.font-size;
-                            font-weight: root.text-edit.bold ? 700 : 500;
-                            color: root.text-edit.color;
-                            selection-background-color: #007aff55;
-                            accessible-label: "Annotation text";
-                            edited => { root.text-edited(self.text); }
-                        }
-                    }
-
-                    // Viewer mode: previous / next chevrons at the edges while hovering.
-                    if root.viewer-active: ViewerChevron {
-                        x: 16px;
-                        y: (parent.height - self.height) / 2;
-                        left: true;
-                        shown: !canvas-touch.pressed && !root.text-edit.active && !root.crop-active
-                            && ((canvas-touch.has-hover && canvas-touch.mouse-x < 120px) || self.hovered || root.chevrons-pinned);
-                        clicked => { root.action("prev-image"); }
-                    }
-                    if root.viewer-active: ViewerChevron {
-                        x: parent.width - self.width - 16px;
-                        y: (parent.height - self.height) / 2;
-                        left: false;
-                        shown: !canvas-touch.pressed && !root.text-edit.active && !root.crop-active
-                            && ((canvas-touch.has-hover && canvas-touch.mouse-x > canvas-touch.width - 120px) || self.hovered || root.chevrons-pinned);
-                        clicked => { root.action("next-image"); }
-                    }
-
-                    // Crop actions HUD.
-                    if root.crop-active: HudPanel {
-                        x: (parent.width - self.width) / 2;
-                        y: 14px;
-                        width: crop-bar.preferred-width;
-                        height: 44px;
-                        crop-bar := HorizontalLayout {
-                            padding: 8px;
-                            padding-left: 14px;
-                            spacing: 8px;
-                            Text {
-                                text: "Crop";
-                                font-size: Theme.font-body;
-                                font-weight: 600;
-                                color: Theme.text;
-                                vertical-alignment: center;
-                            }
-                            Rectangle { width: 8px; }
-                            PillButton {
-                                text: "Reset";
-                                clicked => { root.action("crop-reset"); }
-                            }
-                            PillButton {
-                                text: "Cancel";
-                                clicked => { root.action("crop-cancel"); }
-                            }
-                            PillButton {
-                                icon: @image-url("icons/check.svg");
-                                text: "Apply";
-                                primary: true;
-                                clicked => { root.action("crop-apply"); }
-                            }
-                        }
-                    }
-
-                    // Long-running work (background removal).
-                    if root.busy: HudPanel {
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        width: 220px;
-                        height: 92px;
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 12px;
-                            BusyDots { }
-                            Text {
-                                text: root.busy-text;
-                                horizontal-alignment: center;
-                                font-size: Theme.font-body;
-                                color: Theme.text;
-                            }
-                        }
-                    }
-
-                    // Files dragged over the window.
-                    if root.drop-hover: Rectangle {
-                        border-width: 3px;
-                        border-color: Theme.accent;
-                        background: Theme.accent.with-alpha(0.08);
-                        HudPanel {
-                            width: drop-label.preferred-width + 32px;
-                            height: 40px;
-                            drop-label := Text {
-                                text: "Drop an image to add it · drop a project to open it";
-                                font-size: Theme.font-body;
-                                font-weight: 600;
-                                color: Theme.text;
-                            }
-                        }
-                    }
-
-                    Toast {
-                        x: (parent.width - self.width) / 2;
-                        y: parent.height - self.height - 22px;
-                        text: root.toast-text;
-                        shown: root.toast-shown;
-                        accessible-role: text;
-                        accessible-label: root.toast-shown ? root.toast-text : "";
-                        accessible-live-region: polite;
-                    }
+            // ================= OCR sheet =================
+            // Docked at the right so the search matches on the canvas stay visible.
+            if root.ocr-visible: Rectangle {
+                background: #0000000d;
+                TouchArea {
+                    clicked => { root.action("ocr-close"); }
                 }
-
-                if root.inspector-visible: Inspector {
-                    width: 264px;
-                    style: root.style;
-                    palette: root.palette;
-                    palette-names: root.palette-names;
-                    crop: root.crop;
-                    crop-edit(k, v) => { root.crop-edit(k, v); }
-                    action(a) => { root.action(a); }
-                    backdrop: root.backdrop-model;
-                    backdrop-wallpapers: root.backdrop-wallpapers;
-                    backdrop-gradients: root.backdrop-gradients;
-                    backdrop-images: root.backdrop-images;
-                    backdrop-mesh-colors: root.backdrop-mesh-colors;
-                    color-info: root.color-info;
-                    show-color: root.show-color;
-                    ruler: root.ruler;
-                    style-edit(k, v) => { root.style-edit(k, v); }
-                    hex-edit(t) => { root.hex-edit(t); }
-                    palette-pick(i) => { root.palette-pick(i); }
-                    backdrop-edit(k, v) => { root.backdrop-edit(k, v); }
-                    backdrop-pick(t, i) => { root.backdrop-pick(t, i); }
-                    backdrop-pick-color(c) => { root.backdrop-pick-color(c); }
-                    backdrop-choose-image => { root.backdrop-choose-image(); }
-                    backdrop-desktop => { root.backdrop-desktop(); }
-                    backdrop-shuffle => { root.backdrop-shuffle(); }
-                    backdrop-make-default => { root.backdrop-make-default(); }
-                    color-copy(k) => { root.color-copy(k); }
-                    color-swap => { root.color-swap(); }
-                    ruler-units(i) => { root.ruler-units(i); }
+                OcrSheet {
+                    x: parent.width - self.width - 12px;
+                    y: Theme.toolbar-height + 10px;
+                    match-text: root.ocr-matches;
+                    match-count: root.ocr-match-count;
+                    has-text: root.ocr-has-text;
+                    next-match => { root.action("ocr-next"); }
+                    previous-match => { root.action("ocr-prev"); }
+                    retry => { root.action("ocr-retry"); }
+                    phase: root.ocr-phase;
+                    message: root.ocr-message;
+                    text <=> root.ocr-text;
+                    join-lines: root.ocr-join;
+                    summary: root.ocr-summary;
+                    qr-codes: root.ocr-qr;
+                    sensitive-count: root.ocr-sensitive;
+                    models-dir: root.models-dir;
+                    close => { root.action("ocr-close"); }
+                    copy-text(t) => { root.ocr-copy(t); }
+                    join-toggled(b) => { root.ocr-join-toggled(b); }
+                    search(t) => { root.ocr-search(t); }
+                    qr-copy(i) => { root.qr-copy(i); }
+                    qr-open(i) => { root.qr-open(i); }
+                    redact(blur) => { root.ocr-redact(blur); }
+                    open-models-dir => { root.action("open-models-dir"); }
                     tip-hover(k, h, x, y, w, ht) => { root.tip-hover(k, h, x, y, w, ht); }
                 }
             }
 
-            // ================= Status bar =================
-            Rectangle {
-                height: 28px;
-                background: Theme.toolbar-bg;
-                Rectangle {
-                    y: 0;
-                    height: 1px;
-                    background: Theme.separator;
-                }
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 14px;
-                    spacing: 2px;
-                    ToolButton {
-                        y: (parent.height - self.height) / 2;
-                        size: 22px;
-                        icon-size: 13px;
-                        icon: @image-url("icons/zoom-out.svg");
-                        tooltip: "Zoom Out";
-                        external-tip: true;
-                        hover-changed(h) => { root.tip-hover("zoom-out", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-                        clicked => { root.action("zoom-out"); }
-                    }
-                    Rectangle {
-                        width: 52px;
-                        accessible-role: button;
-                        accessible-label: "Actual size";
-                        Text {
-                            text: root.zoom-text;
-                            font-size: Theme.font-small + 1px;
-                            font-weight: 500;
-                            color: Theme.text;
-                        }
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.action("zoom-actual"); }
-                        }
-                    }
-                    ToolButton {
-                        y: (parent.height - self.height) / 2;
-                        size: 22px;
-                        icon-size: 13px;
-                        icon: @image-url("icons/zoom-in.svg");
-                        tooltip: "Zoom In";
-                        external-tip: true;
-                        hover-changed(h) => { root.tip-hover("zoom-in", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-                        clicked => { root.action("zoom-in"); }
-                    }
-                    ToolButton {
-                        y: (parent.height - self.height) / 2;
-                        size: 22px;
-                        icon-size: 13px;
-                        icon: @image-url("icons/maximize.svg");
-                        tooltip: "Zoom to Fit";
-                        external-tip: true;
-                        hover-changed(h) => { root.tip-hover("zoom-fit", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-                        clicked => { root.action("zoom-fit"); }
-                    }
-                    Rectangle {
-                        width: 17px;
-                        VSeparator {
-                            height: 14px;
-                        }
-                    }
-                    // Frameless windows have no title bar showing the document's name.
-                    if WindowChrome.custom: Text {
-                        text: root.title;
-                        font-size: Theme.font-small + 1px;
-                        font-weight: 500;
-                        color: Theme.text;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        max-width: 280px;
-                    }
-                    if WindowChrome.custom: Rectangle {
-                        width: 17px;
-                        VSeparator {
-                            height: 14px;
-                        }
-                    }
-                    Text {
-                        text: root.size-text;
-                        font-size: Theme.font-small + 1px;
-                        color: Theme.text-secondary;
-                        vertical-alignment: center;
-                    }
-                    Rectangle {
-                        horizontal-stretch: 1;
-                        // Keeps the size and the hint apart on narrow windows.
-                        min-width: 16px;
-                    }
-                    Text {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        text: root.hint-text;
-                        font-size: Theme.font-small + 1px;
-                        color: Theme.text-secondary;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                }
+            // ================= Shared tooltip (above everything) =================
+            TipCard {
+                tip: root.tip;
+                frame: root.tip-frame;
+                window-width: root.width;
+                window-height: root.height;
+            }
+
+            // ================= Export sheet (modal) =================
+            ExportSheet {
+                width: root.width;
+                height: root.height;
+                open: root.export-open;
+                formats: root.export-formats;
+                format <=> root.export-format;
+                hint: root.export-hint;
+                has-quality: root.export-has-quality;
+                lossless-at-max: root.export-lossless-at-max;
+                quality <=> root.export-quality;
+                size-text: root.export-size;
+                format-changed(i) => { root.export-format-changed(i); }
+                quality-changed(q) => { root.export-quality-changed(q); }
+                export => { root.export-answered(true); }
+                cancel => { root.export-answered(false); }
+            }
+
+            // ================= Save changes sheet (modal, above everything) =================
+            SaveChangesSheet {
+                width: root.width;
+                height: root.height;
+                open: root.save-prompt-open;
+                title: root.save-prompt-title;
+                save() => { root.save-prompt-answered(0); }
+                discard() => { root.save-prompt-answered(1); }
+                cancel() => { root.save-prompt-answered(2); }
             }
         }
-
-        // ================= OCR sheet =================
-        // Docked at the right so the search matches on the canvas stay visible.
-        if root.ocr-visible: Rectangle {
-            background: #0000000d;
-            TouchArea {
-                clicked => { root.action("ocr-close"); }
-            }
-            OcrSheet {
-                x: parent.width - self.width - 12px;
-                y: Theme.toolbar-height + 10px;
-                match-text: root.ocr-matches;
-                match-count: root.ocr-match-count;
-                has-text: root.ocr-has-text;
-                next-match => { root.action("ocr-next"); }
-                previous-match => { root.action("ocr-prev"); }
-                retry => { root.action("ocr-retry"); }
-                phase: root.ocr-phase;
-                message: root.ocr-message;
-                text <=> root.ocr-text;
-                join-lines: root.ocr-join;
-                summary: root.ocr-summary;
-                qr-codes: root.ocr-qr;
-                sensitive-count: root.ocr-sensitive;
-                models-dir: root.models-dir;
-                close => { root.action("ocr-close"); }
-                copy-text(t) => { root.ocr-copy(t); }
-                join-toggled(b) => { root.ocr-join-toggled(b); }
-                search(t) => { root.ocr-search(t); }
-                qr-copy(i) => { root.qr-copy(i); }
-                qr-open(i) => { root.qr-open(i); }
-                redact(blur) => { root.ocr-redact(blur); }
-                open-models-dir => { root.action("open-models-dir"); }
-                tip-hover(k, h, x, y, w, ht) => { root.tip-hover(k, h, x, y, w, ht); }
-            }
-        }
-
-        // ================= Shared tooltip (above everything) =================
-        TipCard {
-            tip: root.tip;
-            frame: root.tip-frame;
-            window-width: root.width;
-            window-height: root.height;
-        }
-
-        // ================= Export sheet (modal) =================
-        ExportSheet {
-            width: root.width;
-            height: root.height;
-            open: root.export-open;
-            formats: root.export-formats;
-            format <=> root.export-format;
-            hint: root.export-hint;
-            has-quality: root.export-has-quality;
-            lossless-at-max: root.export-lossless-at-max;
-            quality <=> root.export-quality;
-            size-text: root.export-size;
-            format-changed(i) => { root.export-format-changed(i); }
-            quality-changed(q) => { root.export-quality-changed(q); }
-            export => { root.export-answered(true); }
-            cancel => { root.export-answered(false); }
-        }
-
-        // ================= Save changes sheet (modal, above everything) =================
-        SaveChangesSheet {
-            width: root.width;
-            height: root.height;
-            open: root.save-prompt-open;
-            title: root.save-prompt-title;
-            save() => { root.save-prompt-answered(0); }
-            discard() => { root.save-prompt-answered(1); }
-            cancel() => { root.save-prompt-answered(2); }
-        }
-    }
-
-    WindowOutline {
-        maximized: root.maximized;
     }
 }

@@ -1,7 +1,7 @@
 // Nearby sharing: the "Share Nearby" sheet (send) and the incoming-request panel (receive).
 // Owner: nearby-sharing package (nearby.rs).
 
-import { Theme, PillButton, Separator, WindowChrome, OverlayTitleBar, WindowOutline } from "theme.slint";
+import { Theme, PillButton, Separator, WindowChrome, OverlayTitleBar, WindowFrame } from "theme.slint";
 
 export struct NearbyDevice {
     name: string,
@@ -174,7 +174,7 @@ component DeviceTile inherits Rectangle {
 export component NearbyWindow inherits Window {
     title: "Share Nearby";
     icon: @image-url("../../../assets/icons/snaptern-64.png");
-    background: Theme.window-bg;
+    background: WindowChrome.rounded ? transparent : Theme.window-bg;
     default-font-family: Theme.font-family;
     preferred-width: 480px;
     preferred-height: 400px;
@@ -213,145 +213,110 @@ export component NearbyWindow inherits Window {
     callback dismiss();
 
     forward-focus: keys;
-    keys := FocusScope {
-        key-pressed(event) => {
-            if event.text == Key.Escape || ((event.modifiers.control || event.modifiers.meta) && event.text == "w") {
-                root.dismiss();
-                return accept;
-            }
-            reject
-        }
-    }
 
-    VerticalLayout {
-        // What is being shared.
-        HorizontalLayout {
-            padding: 18px;
-            padding-top: WindowChrome.custom ? 36px : 18px;
-            padding-bottom: 14px;
-            spacing: 12px;
-            Rectangle {
-                width: 52px;
-                height: 52px;
-                border-radius: Theme.radius;
-                background: Theme.dark ? #ffffff12 : #0000000f;
-                clip: true;
-                if root.has-preview: Image {
-                    width: parent.width;
-                    height: parent.height;
-                    source: root.preview;
-                    image-fit: cover;
+    WindowFrame {
+        maximized: root.maximized;
+
+        keys := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Escape || ((event.modifiers.control || event.modifiers.meta) && event.text == "w") {
+                    root.dismiss();
+                    return accept;
                 }
-                if !root.has-preview: Image {
-                    width: 24px;
-                    height: 24px;
-                    source: root.video ? @image-url("icons/film.svg") : @image-url("icons/file.svg");
-                    colorize: Theme.text-tertiary;
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                spacing: 2px;
-                Text {
-                    text: root.file-title;
-                    font-size: Theme.font-body;
-                    font-weight: 600;
-                    color: Theme.text;
-                    overflow: elide;
-                }
-                Text {
-                    text: root.file-detail;
-                    font-size: Theme.font-small + 1px;
-                    color: Theme.text-secondary;
-                    overflow: elide;
-                }
+                reject
             }
         }
 
-        Separator { }
-
-        // Devices.
-        list := Rectangle {
-            vertical-stretch: 1;
-            background: Theme.content-bg;
-            property <int> columns: max(1, floor((self.width - 24px) / 108px));
-
-            if root.devices.length > 0: Flickable {
-                content-height: ceil(root.devices.length / list.columns) * 136px + 24px + (root.hidden-note != "" ? 44px : 0px);
-                if root.hidden-note != "": Text {
-                    x: 20px;
-                    y: 12px + ceil(root.devices.length / list.columns) * 136px;
-                    width: list.width - 40px;
-                    text: root.hidden-note;
-                    font-size: Theme.font-small + 1px;
-                    color: Theme.text-secondary;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                }
-                for device[i] in root.devices: DeviceTile {
-                    x: 12px + mod(i, list.columns) * 108px + (list.width - 24px - list.columns * 108px) / 2;
-                    y: 12px + floor(i / list.columns) * 136px;
-                    device: device;
-                    clicked => { root.pick(i); }
-                    cancel => { root.cancel(i); }
-                }
-            }
-
-            if root.devices.length == 0: VerticalLayout {
-                alignment: center;
-                spacing: 10px;
-                padding: 28px;
-                HorizontalLayout {
-                    alignment: center;
-                    Image {
-                        source: root.problem != "" ? @image-url("icons/triangle-alert.svg") : @image-url("icons/radar.svg");
-                        width: 34px;
-                        height: 34px;
-                        colorize: root.problem != "" ? Theme.orange : Theme.accent;
-                        opacity: root.problem != "" ? 1 : 0.55 + 0.45 * Math.sin(animation-tick() / 1ms * 0.18deg);
+        VerticalLayout {
+            // What is being shared.
+            HorizontalLayout {
+                padding: 18px;
+                padding-top: WindowChrome.custom ? 36px : 18px;
+                padding-bottom: 14px;
+                spacing: 12px;
+                Rectangle {
+                    width: 52px;
+                    height: 52px;
+                    border-radius: Theme.radius;
+                    background: Theme.dark ? #ffffff12 : #0000000f;
+                    clip: true;
+                    if root.has-preview: Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.preview;
+                        image-fit: cover;
+                    }
+                    if !root.has-preview: Image {
+                        width: 24px;
+                        height: 24px;
+                        source: root.video ? @image-url("icons/film.svg") : @image-url("icons/file.svg");
+                        colorize: Theme.text-tertiary;
                     }
                 }
-                Text {
-                    text: root.problem != "" ? root.problem : "Looking for nearby devices…";
-                    font-size: Theme.font-body;
-                    font-weight: 600;
-                    color: Theme.text;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                }
-                Text {
-                    text: root.hidden-note != "" ? root.hidden-note : root.hint;
-                    font-size: Theme.font-small + 1px;
-                    color: Theme.text-secondary;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: root.file-title;
+                        font-size: Theme.font-body;
+                        font-weight: 600;
+                        color: Theme.text;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.file-detail;
+                        font-size: Theme.font-small + 1px;
+                        color: Theme.text-secondary;
+                        overflow: elide;
+                    }
                 }
             }
 
-            if root.qr-open: Rectangle {
+            Separator { }
+
+            // Devices.
+            list := Rectangle {
+                vertical-stretch: 1;
                 background: Theme.content-bg;
-                TouchArea { }
-                VerticalLayout {
+                property <int> columns: max(1, floor((self.width - 24px) / 108px));
+
+                if root.devices.length > 0: Flickable {
+                    content-height: ceil(root.devices.length / list.columns) * 136px + 24px + (root.hidden-note != "" ? 44px : 0px);
+                    if root.hidden-note != "": Text {
+                        x: 20px;
+                        y: 12px + ceil(root.devices.length / list.columns) * 136px;
+                        width: list.width - 40px;
+                        text: root.hidden-note;
+                        font-size: Theme.font-small + 1px;
+                        color: Theme.text-secondary;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    for device[i] in root.devices: DeviceTile {
+                        x: 12px + mod(i, list.columns) * 108px + (list.width - 24px - list.columns * 108px) / 2;
+                        y: 12px + floor(i / list.columns) * 136px;
+                        device: device;
+                        clicked => { root.pick(i); }
+                        cancel => { root.cancel(i); }
+                    }
+                }
+
+                if root.devices.length == 0: VerticalLayout {
                     alignment: center;
-                    padding: 20px;
                     spacing: 10px;
+                    padding: 28px;
                     HorizontalLayout {
                         alignment: center;
-                        Rectangle {
-                            width: min(176px, list.height - 150px);
-                            height: self.width;
-                            background: white;
-                            border-radius: Theme.radius;
-                            Image {
-                                width: parent.width - 12px;
-                                height: parent.height - 12px;
-                                source: root.qr-image;
-                                image-rendering: pixelated;
-                            }
+                        Image {
+                            source: root.problem != "" ? @image-url("icons/triangle-alert.svg") : @image-url("icons/radar.svg");
+                            width: 34px;
+                            height: 34px;
+                            colorize: root.problem != "" ? Theme.orange : Theme.accent;
+                            opacity: root.problem != "" ? 1 : 0.55 + 0.45 * Math.sin(animation-tick() / 1ms * 0.18deg);
                         }
                     }
                     Text {
-                        text: root.qr-status != "" ? root.qr-status : "Scan with the camera of any phone or tablet";
+                        text: root.problem != "" ? root.problem : "Looking for nearby devices…";
                         font-size: Theme.font-body;
                         font-weight: 600;
                         color: Theme.text;
@@ -359,104 +324,140 @@ export component NearbyWindow inherits Window {
                         wrap: word-wrap;
                     }
                     Text {
-                        text: "iPhone, iPad, Android or a computer: it opens a page to download the file. It must be on the same Wi-Fi network.";
+                        text: root.hidden-note != "" ? root.hidden-note : root.hint;
                         font-size: Theme.font-small + 1px;
                         color: Theme.text-secondary;
                         horizontal-alignment: center;
                         wrap: word-wrap;
                     }
-                    HorizontalLayout {
+                }
+
+                if root.qr-open: Rectangle {
+                    background: Theme.content-bg;
+                    TouchArea { }
+                    VerticalLayout {
                         alignment: center;
-                        spacing: 8px;
+                        padding: 20px;
+                        spacing: 10px;
+                        HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: min(176px, list.height - 150px);
+                                height: self.width;
+                                background: white;
+                                border-radius: Theme.radius;
+                                Image {
+                                    width: parent.width - 12px;
+                                    height: parent.height - 12px;
+                                    source: root.qr-image;
+                                    image-rendering: pixelated;
+                                }
+                            }
+                        }
                         Text {
-                            text: root.qr-url;
-                            font-size: Theme.font-small;
-                            color: Theme.text-tertiary;
-                            vertical-alignment: center;
-                            overflow: elide;
+                            text: root.qr-status != "" ? root.qr-status : "Scan with the camera of any phone or tablet";
+                            font-size: Theme.font-body;
+                            font-weight: 600;
+                            color: Theme.text;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
                         }
-                        PillButton {
-                            icon: @image-url("icons/copy.svg");
-                            text: "Copy Link";
-                            clicked => { root.copy-url(); }
+                        Text {
+                            text: "iPhone, iPad, Android or a computer: it opens a page to download the file. It must be on the same Wi-Fi network.";
+                            font-size: Theme.font-small + 1px;
+                            color: Theme.text-secondary;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 8px;
+                            Text {
+                                text: root.qr-url;
+                                font-size: Theme.font-small;
+                                color: Theme.text-tertiary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            PillButton {
+                                icon: @image-url("icons/copy.svg");
+                                text: "Copy Link";
+                                clicked => { root.copy-url(); }
+                            }
                         }
                     }
+                }
+            }
+
+            Separator { }
+
+            // AirDrop and Done.
+            HorizontalLayout {
+                padding: 12px;
+                padding-left: 16px;
+                spacing: 8px;
+                PillButton {
+                    icon: root.qr-open ? @image-url("icons/chevron-left.svg") : @image-url("icons/qr-code.svg");
+                    text: root.qr-open ? "Devices" : "QR Code";
+                    clicked => {
+                        if root.qr-open {
+                            root.qr-open = false;
+                        } else {
+                            root.show-qr();
+                        }
+                    }
+                }
+                if root.airdrop-mode == 1: PillButton {
+                    icon: @image-url("icons/wifi.svg");
+                    text: "AirDrop…";
+                    clicked => { root.airdrop(); }
+                }
+                if root.airdrop-mode != 1: HorizontalLayout {
+                    spacing: 6px;
+                    horizontal-stretch: 1;
+                    if root.airdrop-note != "": VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: @image-url("icons/info.svg");
+                            width: 14px;
+                            height: 14px;
+                            colorize: Theme.text-tertiary;
+                        }
+                    }
+                    Text {
+                        text: root.airdrop-note;
+                        font-size: Theme.font-small;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if root.airdrop-note != "": Text {
+                        text: "Learn More";
+                        font-size: Theme.font-small;
+                        color: Theme.accent;
+                        vertical-alignment: center;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.learn-more(); }
+                        }
+                    }
+                }
+                if root.airdrop-mode == 1: Rectangle {
+                    horizontal-stretch: 1;
+                }
+                PillButton {
+                    text: "Done";
+                    primary: true;
+                    clicked => { root.dismiss(); }
                 }
             }
         }
 
-        Separator { }
-
-        // AirDrop and Done.
-        HorizontalLayout {
-            padding: 12px;
-            padding-left: 16px;
-            spacing: 8px;
-            PillButton {
-                icon: root.qr-open ? @image-url("icons/chevron-left.svg") : @image-url("icons/qr-code.svg");
-                text: root.qr-open ? "Devices" : "QR Code";
-                clicked => {
-                    if root.qr-open {
-                        root.qr-open = false;
-                    } else {
-                        root.show-qr();
-                    }
-                }
-            }
-            if root.airdrop-mode == 1: PillButton {
-                icon: @image-url("icons/wifi.svg");
-                text: "AirDrop…";
-                clicked => { root.airdrop(); }
-            }
-            if root.airdrop-mode != 1: HorizontalLayout {
-                spacing: 6px;
-                horizontal-stretch: 1;
-                if root.airdrop-note != "": VerticalLayout {
-                    alignment: center;
-                    Image {
-                        source: @image-url("icons/info.svg");
-                        width: 14px;
-                        height: 14px;
-                        colorize: Theme.text-tertiary;
-                    }
-                }
-                Text {
-                    text: root.airdrop-note;
-                    font-size: Theme.font-small;
-                    color: Theme.text-secondary;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-                if root.airdrop-note != "": Text {
-                    text: "Learn More";
-                    font-size: Theme.font-small;
-                    color: Theme.accent;
-                    vertical-alignment: center;
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.learn-more(); }
-                    }
-                }
-            }
-            if root.airdrop-mode == 1: Rectangle {
-                horizontal-stretch: 1;
-            }
-            PillButton {
-                text: "Done";
-                primary: true;
-                clicked => { root.dismiss(); }
-            }
+        OverlayTitleBar {
+            maximized: root.maximized;
+            can-minimize: true;
+            can-maximize: false;
         }
-    }
-
-    OverlayTitleBar {
-        maximized: root.maximized;
-        can-minimize: true;
-        can-maximize: false;
-    }
-
-    WindowOutline {
-        maximized: root.maximized;
     }
 }
 
@@ -464,7 +465,7 @@ export component NearbyWindow inherits Window {
 export component IncomingWindow inherits Window {
     title: "Nearby Share";
     icon: @image-url("../../../assets/icons/snaptern-64.png");
-    background: Theme.window-bg;
+    background: WindowChrome.rounded ? transparent : Theme.window-bg;
     default-font-family: Theme.font-family;
     always-on-top: true;
     preferred-width: 400px;
@@ -493,206 +494,207 @@ export component IncomingWindow inherits Window {
     callback dismiss();
 
     forward-focus: keys;
-    keys := FocusScope {
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                if root.state == 0 {
-                    root.decline();
-                } else if root.state == 1 {
-                    root.cancel();
-                } else {
-                    root.dismiss();
-                }
-                return accept;
-            }
-            if event.text == Key.Return && root.state == 0 {
-                root.accept-request();
-                return accept;
-            }
-            reject
-        }
-    }
 
-    VerticalLayout {
-        padding: 20px;
-        padding-top: WindowChrome.custom ? 36px : 20px;
-        padding-bottom: 16px;
-        spacing: 14px;
+    WindowFrame {
+        maximized: root.maximized;
 
-        HorizontalLayout {
-            spacing: 14px;
-            DeviceAvatar {
-                size: 52px;
-                initial: root.initial;
-                tint: root.tint;
-                kind: root.kind;
-            }
-            VerticalLayout {
-                alignment: center;
-                spacing: 2px;
-                Text {
-                    text: root.sender;
-                    font-size: Theme.font-headline;
-                    font-weight: 700;
-                    color: Theme.text;
-                    overflow: elide;
-                }
-                Text {
-                    text: root.summary;
-                    font-size: Theme.font-body;
-                    color: Theme.text-secondary;
-                    wrap: word-wrap;
-                }
-            }
-        }
-
-        Rectangle {
-            background: Theme.dark ? #ffffff0d : #ffffff;
-            border-radius: Theme.radius;
-            border-width: 0.5px;
-            border-color: Theme.separator;
-            VerticalLayout {
-                padding: 6px;
-                padding-left: 10px;
-                padding-right: 10px;
-                for file in root.files: HorizontalLayout {
-                    height: 30px;
-                    spacing: 8px;
-                    VerticalLayout {
-                        alignment: center;
-                        Image {
-                            width: 16px;
-                            height: 16px;
-                            colorize: Theme.text-secondary;
-                            source: file.kind == 1 ? @image-url("icons/image.svg") : file.kind == 2 ? @image-url("icons/film.svg") : @image-url("icons/file.svg");
-                        }
+        keys := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    if root.state == 0 {
+                        root.decline();
+                    } else if root.state == 1 {
+                        root.cancel();
+                    } else {
+                        root.dismiss();
                     }
+                    return accept;
+                }
+                if event.text == Key.Return && root.state == 0 {
+                    root.accept-request();
+                    return accept;
+                }
+                reject
+            }
+        }
+
+        VerticalLayout {
+            padding: 20px;
+            padding-top: WindowChrome.custom ? 36px : 20px;
+            padding-bottom: 16px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                spacing: 14px;
+                DeviceAvatar {
+                    size: 52px;
+                    initial: root.initial;
+                    tint: root.tint;
+                    kind: root.kind;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
                     Text {
-                        horizontal-stretch: 1;
-                        text: file.name;
-                        font-size: Theme.font-body;
+                        text: root.sender;
+                        font-size: Theme.font-headline;
+                        font-weight: 700;
                         color: Theme.text;
-                        vertical-alignment: center;
                         overflow: elide;
                     }
                     Text {
-                        text: file.detail;
+                        text: root.summary;
+                        font-size: Theme.font-body;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            Rectangle {
+                background: Theme.dark ? #ffffff0d : #ffffff;
+                border-radius: Theme.radius;
+                border-width: 0.5px;
+                border-color: Theme.separator;
+                VerticalLayout {
+                    padding: 6px;
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    for file in root.files: HorizontalLayout {
+                        height: 30px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 16px;
+                                height: 16px;
+                                colorize: Theme.text-secondary;
+                                source: file.kind == 1 ? @image-url("icons/image.svg") : file.kind == 2 ? @image-url("icons/film.svg") : @image-url("icons/file.svg");
+                            }
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: file.name;
+                            font-size: Theme.font-body;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: file.detail;
+                            font-size: Theme.font-small + 1px;
+                            color: Theme.text-secondary;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if root.more != "": Text {
+                        height: 24px;
+                        text: root.more;
                         font-size: Theme.font-small + 1px;
                         color: Theme.text-secondary;
                         vertical-alignment: center;
                     }
                 }
-                if root.more != "": Text {
-                    height: 24px;
-                    text: root.more;
-                    font-size: Theme.font-small + 1px;
-                    color: Theme.text-secondary;
-                    vertical-alignment: center;
-                }
             }
-        }
 
-        // Asking: the PIN both devices show.
-        if root.state == 0: HorizontalLayout {
-            spacing: 10px;
-            Rectangle {
-                width: pin-text.preferred-width + 20px;
-                height: 30px;
-                border-radius: 6px;
-                background: Theme.dark ? #ffffff14 : #0000000d;
-                pin-text := Text {
-                    text: root.pin;
-                    font-size: 17px;
-                    font-weight: 700;
-                    letter-spacing: 3px;
-                    color: Theme.text;
-                }
-            }
-            Text {
-                text: "Check that " + root.sender + " shows the same PIN.";
-                font-size: Theme.font-small + 1px;
-                color: Theme.text-secondary;
-                vertical-alignment: center;
-                wrap: word-wrap;
-            }
-        }
-
-        // Receiving / done / failed.
-        if root.state != 0: VerticalLayout {
-            spacing: 6px;
-            if root.state == 1: Rectangle {
-                height: 6px;
-                border-radius: 3px;
-                background: Theme.dark ? #ffffff26 : #0000001a;
+            // Asking: the PIN both devices show.
+            if root.state == 0: HorizontalLayout {
+                spacing: 10px;
                 Rectangle {
-                    x: 0;
-                    width: parent.width * clamp(root.progress, 0, 1);
-                    border-radius: 3px;
-                    background: Theme.accent;
-                }
-            }
-            HorizontalLayout {
-                spacing: 6px;
-                if root.state >= 2: VerticalLayout {
-                    alignment: center;
-                    Image {
-                        width: 16px;
-                        height: 16px;
-                        source: root.state == 2 ? @image-url("icons/circle-check.svg") : @image-url("icons/triangle-alert.svg");
-                        colorize: root.state == 2 ? Theme.green : Theme.orange;
+                    width: pin-text.preferred-width + 20px;
+                    height: 30px;
+                    border-radius: 6px;
+                    background: Theme.dark ? #ffffff14 : #0000000d;
+                    pin-text := Text {
+                        text: root.pin;
+                        font-size: 17px;
+                        font-weight: 700;
+                        letter-spacing: 3px;
+                        color: Theme.text;
                     }
                 }
                 Text {
-                    text: root.status;
+                    text: "Check that " + root.sender + " shows the same PIN.";
                     font-size: Theme.font-small + 1px;
-                    color: root.state == 3 ? Theme.text : Theme.text-secondary;
+                    color: Theme.text-secondary;
                     vertical-alignment: center;
                     wrap: word-wrap;
                 }
             }
+
+            // Receiving / done / failed.
+            if root.state != 0: VerticalLayout {
+                spacing: 6px;
+                if root.state == 1: Rectangle {
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.dark ? #ffffff26 : #0000001a;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * clamp(root.progress, 0, 1);
+                        border-radius: 3px;
+                        background: Theme.accent;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    if root.state >= 2: VerticalLayout {
+                        alignment: center;
+                        Image {
+                            width: 16px;
+                            height: 16px;
+                            source: root.state == 2 ? @image-url("icons/circle-check.svg") : @image-url("icons/triangle-alert.svg");
+                            colorize: root.state == 2 ? Theme.green : Theme.orange;
+                        }
+                    }
+                    Text {
+                        text: root.status;
+                        font-size: Theme.font-small + 1px;
+                        color: root.state == 3 ? Theme.text : Theme.text-secondary;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                if root.state == 0: PillButton {
+                    text: "Decline";
+                    clicked => { root.decline(); }
+                }
+                if root.state == 0: PillButton {
+                    text: "Accept";
+                    primary: true;
+                    clicked => { root.accept-request(); }
+                }
+                if root.state == 1: PillButton {
+                    text: "Cancel";
+                    clicked => { root.cancel(); }
+                }
+                if root.state == 2: PillButton {
+                    icon: @image-url("icons/folder-open.svg");
+                    text: root.reveal-label;
+                    clicked => { root.reveal(); }
+                }
+                if root.state == 2: PillButton {
+                    text: "Open";
+                    clicked => { root.open(); }
+                }
+                if root.state >= 2: PillButton {
+                    text: "Done";
+                    primary: true;
+                    clicked => { root.dismiss(); }
+                }
+            }
         }
 
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: end;
-            if root.state == 0: PillButton {
-                text: "Decline";
-                clicked => { root.decline(); }
-            }
-            if root.state == 0: PillButton {
-                text: "Accept";
-                primary: true;
-                clicked => { root.accept-request(); }
-            }
-            if root.state == 1: PillButton {
-                text: "Cancel";
-                clicked => { root.cancel(); }
-            }
-            if root.state == 2: PillButton {
-                icon: @image-url("icons/folder-open.svg");
-                text: root.reveal-label;
-                clicked => { root.reveal(); }
-            }
-            if root.state == 2: PillButton {
-                text: "Open";
-                clicked => { root.open(); }
-            }
-            if root.state >= 2: PillButton {
-                text: "Done";
-                primary: true;
-                clicked => { root.dismiss(); }
-            }
+        OverlayTitleBar {
+            maximized: root.maximized;
+            can-minimize: false;
+            can-maximize: false;
         }
-    }
-
-    OverlayTitleBar {
-        maximized: root.maximized;
-        can-minimize: false;
-        can-maximize: false;
-    }
-
-    WindowOutline {
-        maximized: root.maximized;
     }
 }
 
@@ -700,7 +702,7 @@ export component IncomingWindow inherits Window {
 export component ReceiveQrWindow inherits Window {
     title: "Receive with QR Code";
     icon: @image-url("../../../assets/icons/snaptern-64.png");
-    background: Theme.window-bg;
+    background: WindowChrome.rounded ? transparent : Theme.window-bg;
     default-font-family: Theme.font-family;
     preferred-width: 400px;
     min-width: 360px;
@@ -719,95 +721,96 @@ export component ReceiveQrWindow inherits Window {
     callback dismiss();
 
     forward-focus: keys;
-    keys := FocusScope {
-        key-pressed(event) => {
-            if event.text == Key.Escape || ((event.modifiers.control || event.modifiers.meta) && event.text == "w") {
-                root.dismiss();
-                return accept;
-            }
-            reject
-        }
-    }
 
-    VerticalLayout {
-        padding: 22px;
-        padding-top: WindowChrome.custom ? 36px : 22px;
-        spacing: 12px;
-        HorizontalLayout {
-            alignment: center;
-            Rectangle {
-                width: 196px;
-                height: 196px;
-                background: white;
-                border-radius: Theme.radius;
-                Image {
-                    width: parent.width - 14px;
-                    height: parent.height - 14px;
-                    source: root.qr-image;
-                    image-rendering: pixelated;
+    WindowFrame {
+        maximized: root.maximized;
+
+        keys := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Escape || ((event.modifiers.control || event.modifiers.meta) && event.text == "w") {
+                    root.dismiss();
+                    return accept;
+                }
+                reject
+            }
+        }
+
+        VerticalLayout {
+            padding: 22px;
+            padding-top: WindowChrome.custom ? 36px : 22px;
+            spacing: 12px;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 196px;
+                    height: 196px;
+                    background: white;
+                    border-radius: Theme.radius;
+                    Image {
+                        width: parent.width - 14px;
+                        height: parent.height - 14px;
+                        source: root.qr-image;
+                        image-rendering: pixelated;
+                    }
+                }
+            }
+            Text {
+                text: root.status != "" ? root.status : "Scan with the camera of an iPhone, iPad or any phone";
+                font-size: Theme.font-body;
+                font-weight: 600;
+                color: Theme.text;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "A page opens where you choose photos, videos or files to send to this computer. The phone must be on the same Wi-Fi network. Works while this window is open.";
+                font-size: Theme.font-small + 1px;
+                color: Theme.text-secondary;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                Text {
+                    text: root.url;
+                    font-size: Theme.font-small;
+                    color: Theme.text-tertiary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                PillButton {
+                    icon: @image-url("icons/copy.svg");
+                    text: "Copy Link";
+                    clicked => { root.copy-url(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                padding-top: 4px;
+                if root.received-any: PillButton {
+                    icon: @image-url("icons/folder-open.svg");
+                    text: root.reveal-label;
+                    clicked => { root.reveal(); }
+                }
+                if root.received-media: PillButton {
+                    icon: @image-url("icons/image.svg");
+                    text: "Open";
+                    clicked => { root.open-received(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                PillButton {
+                    text: "Done";
+                    primary: true;
+                    clicked => { root.dismiss(); }
                 }
             }
         }
-        Text {
-            text: root.status != "" ? root.status : "Scan with the camera of an iPhone, iPad or any phone";
-            font-size: Theme.font-body;
-            font-weight: 600;
-            color: Theme.text;
-            horizontal-alignment: center;
-            wrap: word-wrap;
-        }
-        Text {
-            text: "A page opens where you choose photos, videos or files to send to this computer. The phone must be on the same Wi-Fi network. Works while this window is open.";
-            font-size: Theme.font-small + 1px;
-            color: Theme.text-secondary;
-            horizontal-alignment: center;
-            wrap: word-wrap;
-        }
-        HorizontalLayout {
-            alignment: center;
-            spacing: 8px;
-            Text {
-                text: root.url;
-                font-size: Theme.font-small;
-                color: Theme.text-tertiary;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            PillButton {
-                icon: @image-url("icons/copy.svg");
-                text: "Copy Link";
-                clicked => { root.copy-url(); }
-            }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            padding-top: 4px;
-            if root.received-any: PillButton {
-                icon: @image-url("icons/folder-open.svg");
-                text: root.reveal-label;
-                clicked => { root.reveal(); }
-            }
-            if root.received-media: PillButton {
-                icon: @image-url("icons/image.svg");
-                text: "Open";
-                clicked => { root.open-received(); }
-            }
-            Rectangle { horizontal-stretch: 1; }
-            PillButton {
-                text: "Done";
-                primary: true;
-                clicked => { root.dismiss(); }
-            }
-        }
-    }
 
-    OverlayTitleBar {
-        maximized: root.maximized;
-        can-minimize: false;
-        can-maximize: false;
-    }
-
-    WindowOutline {
-        maximized: root.maximized;
+        OverlayTitleBar {
+            maximized: root.maximized;
+            can-minimize: false;
+            can-maximize: false;
+        }
     }
 }
