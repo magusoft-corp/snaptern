@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 const CHUNK: usize = 512 * 1024;
 /// Per address; a device may announce several and only some are reachable.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long the receiving user has to accept (`kReadResponseFrameTimeout` in Google's
+/// Nearby Sharing).
+const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 
 /// Progress of one transfer, in order. Exactly one of `Sent`, `Declined`, `Cancelled` or
 /// `Failed` ends it.
@@ -133,22 +136,30 @@ fn run(
             texts: Vec::new(),
         })?;
         on_event(SendEvent::WaitingForAccept { pin: c.pin.clone() });
-        match c.reader.next_sharing()? {
-            SharingFrame::Response(Consent::Accept) => Ok(()),
-            SharingFrame::Response(Consent::NotEnoughSpace) => Err(Error::Protocol(
+        // Google's senders wait 60 s for the answer; keep-alives alone don't extend it.
+        c.reader.set_deadline(Some(Instant::now() + ANSWER_LIMIT));
+        let answer = c
+            .reader
+            .next_sharing_where(|f| matches!(f, SharingFrame::Response(_)));
+        c.reader.set_deadline(None);
+        match answer {
+            Err(Error::Closed) => Err(Error::Protocol(
+                "the other device closed the request before answering",
+            )),
+            // A cancel frame from the receiver means no; our own cancel stays a cancel.
+            Err(Error::Cancelled) if !cancel.load(Ordering::Relaxed) => Err(Error::Declined),
+            Err(e) => Err(e),
+            Ok(SharingFrame::Response(Consent::Accept)) => Ok(()),
+            Ok(SharingFrame::Response(Consent::NotEnoughSpace)) => Err(Error::Protocol(
                 "the other device doesn't have enough space",
             )),
-            SharingFrame::Response(Consent::UnsupportedType) => Err(Error::Protocol(
+            Ok(SharingFrame::Response(Consent::UnsupportedType)) => Err(Error::Protocol(
                 "the other device can't receive this kind of file",
             )),
-            SharingFrame::Response(Consent::TimedOut) => {
-                Err(Error::Protocol("the other device didn't answer in time"))
-            }
-            SharingFrame::Response(_) => Err(Error::Declined),
-            SharingFrame::Cancel => Err(Error::Declined),
-            _ => Err(Error::Protocol(
-                "expected an answer to the transfer request",
+            Ok(SharingFrame::Response(Consent::TimedOut)) => Err(Error::Protocol(
+                "the other device stopped waiting for someone to accept",
             )),
+            Ok(_) => Err(Error::Declined),
         }
     })();
     if let Err(e) = result {
@@ -274,10 +285,18 @@ fn connect(addrs: &[SocketAddr], cancel: &AtomicBool) -> Result<TcpStream, Error
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
+        log::debug!("nearby: connecting to {addr}");
+        let started = std::time::Instant::now();
         match TcpStream::connect_timeout(addr, CONNECT_TIMEOUT) {
-            Ok(s) => return Ok(s),
+            Ok(s) => {
+                log::debug!("nearby: connected to {addr} in {:?}", started.elapsed());
+                return Ok(s);
+            }
             Err(e) => {
-                log::debug!("nearby: {addr} unreachable: {e}");
+                log::info!(
+                    "nearby: {addr} unreachable after {:?}: {e}",
+                    started.elapsed()
+                );
                 last = e;
             }
         }

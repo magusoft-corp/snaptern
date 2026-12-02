@@ -132,7 +132,24 @@ A test process with the receiver on used 3.6 MB RSS in total with 3 threads; wit
 10. macOS: AirDrop… opens the system window with the file; Windows and Linux show the unavailable note.
 11. Linux with OpenDrop and OWL on a supported card: Apple devices in "Everyone for 10 minutes" appear and receive a file.
 
-## 7. Open issues
+## 7. Field test with a Galaxy S24 (2026-11-30)
+
+The Quick Share lab (`tools/quickshare-lab`) ran 14 guided attempts with a Galaxy S24 (Android 17, One UI) on a UniFi Wi-Fi network and recorded decrypted frames, mDNS packets, Bluetooth beacons and phone reachability.
+Hotspot and Bluetooth-off scenarios were skipped.
+
+| Finding | Evidence | Change |
+|---|---|---|
+| The phone sends its own `Response(Accept)` before or after its Introduction, at random | 3 of 8 receive connections had it first; Snaptern aborted with "expected an introduction" (the "fails, then works on retry" pattern) | Both sides skip interleaved sharing frames; paired-key frames are accepted in either order |
+| The phone sends PROGRESS_UPDATE (sharing type 7) and BANDWIDTH_UPGRADE_RETRY (offline type 12) | Every receive; a 500 MB transfer with both completed | Ignored, as before |
+| The phone announces itself hidden until it hears the FE2C wake-up beacon, even when set to Everyone | Never visible without a beacon; visible after one | The share window says hidden phones appear once woken |
+| BlueZ's default 1.28 s advertising interval wakes the phone slowly | Snaptern 14–28 s, rquickshare about 3 s; a 32-byte connectable variant went out as extended advertising and never woke it | Wake-up at 100 ms; a test keeps the beacon within 31 bytes |
+| A phone that stops waiting for its user sends `Response` and hangs up before the closing empty chunk | Snaptern dropped the answer and reported "closed the connection" | BYTES payloads complete at their announced size; senders wait at most 60 s for the answer and say why it ended |
+| With "Share with Apple devices" on, the phone leaves Wi-Fi while its share sheet is open | It stopped answering pings for 20–72 s; with the option off it found the computer in 3–10 s | Receive settings suggest reopening the sheet or turning the option off |
+
+Keep-alives were not a cause: the phone sends one every 5 s and counts any frame as a sign of life.
+Still to confirm on the phone: the lab's round-2 scenarios (V1–V9) cover each change above.
+
+## 8. Open issues
 
 * **BLE wake-up** is built on Linux (`crates/share/src/ble.rs`, BlueZ `LEAdvertisingManager1` over zbus, broadcast with service UUID `FE2C` and the 24-byte "sharing" service data). Tested with two Samsung phones (November 2026): both announced themselves over mDNS within seconds, as hidden because they were set to Contacts, which the share window now explains. macOS has no public API for service data; Windows has `BluetoothLEAdvertisementPublisher` (not built).
 * **No AirDrop on most Linux laptops.** AWDL needs monitor mode and frame injection (OWL); cards such as Qualcomm QCNFA765 (`ath11k`) only offer managed/AP/P2P, so no bundled software can provide AirDrop there. The QR-code page (`crates/share/src/web.rs`) is the replacement for Apple devices in both directions.

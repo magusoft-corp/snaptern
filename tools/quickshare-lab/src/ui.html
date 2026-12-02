@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quick Share Lab</title>
+<style>
+:root {
+  --bg: #f5f5f7; --panel: #fff; --text: #1d1d1f; --muted: #6e6e73; --line: #d2d2d7;
+  --accent: #0a84ff; --ok: #1f9d55; --bad: #d70015; --warn: #b25000; --chip: #eef1f6;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #1c1c1e; --panel: #2c2c2e; --text: #f5f5f7; --muted: #a1a1a6; --line: #3a3a3c;
+    --chip: #3a3a3c; --ok: #30d158; --bad: #ff453a; --warn: #ff9f0a; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 16px;
+  background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
+header h1 { font-size: 16px; margin: 0 12px 0 0; }
+.small { font-size: 12px; color: var(--muted); }
+.chip { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--chip); font-size: 12px; margin: 2px 4px 2px 0; }
+.chip.ok { color: var(--ok); } .chip.bad { color: var(--bad); } .chip.warn { color: var(--warn); }
+button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text);
+  border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
+button:disabled { opacity: .45; cursor: default; }
+main { display: grid; grid-template-columns: 340px 1fr; gap: 16px; padding: 16px; max-width: 1400px; margin: 0 auto; }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; }
+.card h2 { font-size: 15px; margin: 0 0 8px; }
+.card h3 { font-size: 13px; margin: 14px 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.list .group { font-size: 12px; color: var(--muted); margin: 12px 0 4px; text-transform: uppercase; letter-spacing: .04em; }
+.item { display: flex; gap: 8px; align-items: flex-start; padding: 8px; border-radius: 8px; cursor: pointer; }
+.item:hover { background: var(--chip); }
+.item.sel { background: var(--chip); outline: 2px solid var(--accent); }
+.item .id { font-weight: 600; width: 28px; flex: none; }
+.item .t { flex: 1; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--line); flex: none; margin-top: 5px; }
+.dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); } .dot.part { background: var(--warn); }
+label { display: block; font-size: 12px; color: var(--muted); margin-top: 8px; }
+input, textarea, select { width: 100%; font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+ol, ul { margin: 4px 0; padding-left: 20px; }
+.look { font-size: 22px; font-weight: 700; }
+.pin { font: 700 34px var(--mono); letter-spacing: .12em; color: var(--accent); }
+.timeline { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
+.step { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font-size: 12px; }
+.step.on { border-color: var(--ok); }
+.step b { display: block; font-size: 13px; }
+#log { font: 12px/1.4 var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+  height: 360px; overflow: auto; padding: 8px; white-space: pre-wrap; word-break: break-word; }
+#log .milestone { color: var(--accent); font-weight: 700; }
+#log .warn, #log .error { color: var(--bad); }
+#log .debug, #log .trace { color: var(--muted); }
+.q { margin-top: 10px; }
+.q .opts label { display: inline-flex; align-items: center; gap: 6px; margin: 4px 12px 4px 0; color: var(--text); font-size: 13px; }
+.q .opts input { width: auto; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.attempts td, .attempts th { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.attempts { border-collapse: collapse; width: 100%; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Quick Share Lab</h1>
+  <span id="hdr-net" class="chip"></span>
+  <span id="hdr-cap" class="chip"></span>
+  <button id="btn-cap" title="Copies tcpdump and btmon into the lab folder and lets them capture (asks for your password)">Enable packet capture</button>
+  <span id="hdr-rqs" class="chip"></span>
+  <span id="hdr-app" class="chip bad" style="display:none">Snaptern app is receiving - turn its receiving off for clean results</span>
+  <span style="flex:1"></span>
+  <span id="hdr-session" class="small"></span>
+  <button id="btn-new">New session</button>
+</header>
+<main>
+  <div>
+    <div class="card">
+      <h2>Phone</h2>
+      <div class="grid2">
+        <div><label>Model</label><input id="s-model" placeholder="Galaxy S24"></div>
+        <div><label>Android / One UI</label><input id="s-android" placeholder="Android 16, One UI 8"></div>
+        <div><label>Phone IP on Wi-Fi (optional)</label><input id="s-ip" placeholder="10.1.20.55"></div>
+        <div><label>Phone's Quick Share name (part)</label><input id="s-name" placeholder="Galaxy"></div>
+      </div>
+      <label>Notes (router, other devices…)</label><input id="s-notes">
+      <div class="row" style="margin-top:10px"><button id="btn-setup">Save phone details</button><span id="setup-ok" class="small"></span></div>
+    </div>
+    <div class="card list" id="list"></div>
+  </div>
+  <div id="detail"></div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+let S = null, sel = null, since = 0, showAll = false, lastStopped = null, setupLoaded = false;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  return r.json();
+}
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function verdict(a) {
+  const r = a.answers && (a.answers.phone_result || '');
+  if (a.outcome === 'success' || /^Sent|^Received/.test(r)) return 'ok';
+  if (a.answers && Object.keys(a.answers).length) return (a.outcome === 'no_contact') ? 'bad' : (a.outcome === 'failed' ? 'bad' : 'part');
+  return a.outcome === 'failed' || a.outcome === 'no_contact' ? 'bad' : 'part';
+}
+
+function renderList() {
+  let html = '', group = '';
+  for (const sc of S.scenarios) {
+    if (sc.group !== group) { group = sc.group; html += `<div class="group">${esc(group)}</div>`; }
+    const atts = S.attempts.filter(a => a.id === sc.id);
+    const last = atts[atts.length - 1];
+    const dot = last ? verdict(last) : '';
+    const running = S.running && S.running.id === sc.id;
+    html += `<div class="item ${sel === sc.id ? 'sel' : ''}" data-id="${sc.id}">
+      <span class="dot ${dot}"></span><span class="id">${sc.id}</span>
+      <span class="t">${esc(sc.title)}<br><span class="small">${running ? '● running' : atts.length ? atts.length + ' attempt(s), last: ' + esc(last.outcome) + (last.answers ? '' : ' · answers missing') : 'not run'}</span></span></div>`;
+  }
+  $('#list').innerHTML = html;
+  document.querySelectorAll('.item').forEach(el => el.onclick = () => { sel = el.dataset.id; renderList(); renderDetail(); });
+}
+
+function chips(sc) {
+  const c = [];
+  c.push(['direction', {observe: 'observe only', receive: 'phone → computer', send: 'computer → phone'}[sc.direction]]);
+  if (sc.engine !== 'none') c.push(['engine', sc.engine]);
+  if (sc.announce !== 'none') c.push(['mDNS', sc.announce]);
+  if (sc.wake !== 'none') c.push(['BLE wake', sc.wake]);
+  if (sc.payload !== 'none') c.push(['file', sc.payload]);
+  if (sc.accept_delay) c.push(['accept after', sc.accept_delay + ' s']);
+  return c.map(([k, v]) => `<span class="chip">${k}: <b>${esc(v)}</b></span>`).join('');
+}
+
+function timeline(m) {
+  const f = ms => ms == null ? '—' : (ms / 1000).toFixed(1) + ' s';
+  const steps = [
+    ['Ready', m.ready_ms], ['Phone BLE beacon', m.phone_beacon_ms], ['Phone mDNS query', m.phone_query_ms],
+    ['Found phone', m.discovered_ms], ['Request / PIN', m.request_ms], ['Accepted', m.accepted_ms], ['Done', m.done_ms]];
+  return `<div class="timeline">${steps.map(([n, v]) => `<div class="step ${v != null ? 'on' : ''}"><b>${n}</b>${f(v)}</div>`).join('')}</div>`;
+}
+
+function questionsForm(sc, attempt) {
+  return `<div class="card" id="qform"><h2>Questions · ${sc.id} attempt ${attempt.attempt}</h2>
+    <div class="small">Lab outcome: <b>${esc(attempt.outcome)}</b>. Answer what you saw on the phone.</div>
+    ${sc.questions.map(q => `<div class="q"><div>${esc(q.text)}</div>${q.options.length
+      ? `<div class="opts">${q.options.map(o => `<label><input type="radio" name="q_${q.id}" value="${esc(o)}"> ${esc(o)}</label>`).join('')}</div>`
+      : `<textarea name="q_${q.id}" rows="2"></textarea>`}</div>`).join('')}
+    <div class="row" style="margin-top:12px"><button class="primary" id="btn-answers">Save answers</button><span id="ans-ok" class="small"></span></div></div>`;
+}
+
+function renderDetail() {
+  const sc = S.scenarios.find(s => s.id === sel);
+  if (!sc) { $('#detail').innerHTML = `<div class="card"><h2>Pick a scenario</h2><p>Work top to bottom. Fill in the phone details first. Each scenario takes 1–3 minutes; run each one at least twice if you have time.</p><p class="small">Everything is recorded in ${esc(S.session)}.</p></div>`; return; }
+  const running = S.running && S.running.id === sc.id;
+  const busy = S.running && !running;
+  const atts = S.attempts.filter(a => a.id === sc.id);
+  const pending = atts.filter(a => !a.answers).slice(-1)[0];
+  const m = running ? S.running.milestones : null;
+  $('#detail').innerHTML = `
+    <div class="card">
+      <h2>${sc.id} · ${esc(sc.title)}</h2>
+      <div>${chips(sc)}</div>
+      <p>${esc(sc.goal)}</p>
+      <h3>Before you start</h3><ul>${sc.setup.map(s => `<li>${esc(s)}</li>`).join('')}</ul>
+      <h3>Steps</h3><ol>${sc.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>
+      <div class="row" style="margin-top:12px">
+        ${running ? `<button class="danger" id="btn-stop">Stop</button>` : `<button class="primary" id="btn-start" ${busy ? 'disabled' : ''}>Start attempt ${atts.length + 1}</button>`}
+        ${busy ? `<span class="small">${S.running.id} is running</span>` : ''}
+        <span id="start-err" class="small" style="color:var(--bad)"></span>
+      </div>
+    </div>
+    ${running ? `<div class="card">
+      <div class="row" style="justify-content:space-between">
+        <div>${sc.direction === 'receive' ? `<div class="small">On the phone, tap</div><div class="look">${esc(sc.engine === 'rquickshare' ? 'this computer\'s host name' : S.running.device_name)}</div>` : sc.direction === 'send' ? `<div class="small">Sending as</div><div class="look">${esc(S.running.device_name)}</div>` : `<div class="look">Observing…</div>`}</div>
+        <div style="text-align:right"><div class="small">PIN</div><div class="pin">${esc(m.pin || '----')}</div></div>
+      </div>
+      <div class="small">${S.running.elapsed} s · ${m.total ? (100 * m.bytes / m.total).toFixed(0) + ' % of ' + (m.total / 1e6).toFixed(1) + ' MB' : ''} ${m.phone_ip ? '· phone ' + esc(m.phone_ip) : ''} ${m.discovered.length ? '· found: ' + esc(m.discovered.join('; ')) : ''} ${m.hidden.length ? '· hidden: ' + esc(m.hidden.join(', ')) : ''}</div>
+      ${timeline(m)}
+    </div>` : ''}
+    ${!running && pending ? questionsForm(sc, pending) : ''}
+    <div class="card">
+      <div class="row" style="justify-content:space-between"><h2 style="margin:0">Live log</h2>
+      <label style="margin:0;display:flex;gap:6px;align-items:center;color:var(--text)"><input type="checkbox" id="all" style="width:auto" ${showAll ? 'checked' : ''}> show debug</label></div>
+      <div id="log"></div>
+    </div>
+    ${atts.length ? `<div class="card"><h2>Attempts</h2><table class="attempts"><tr><th>#</th><th>Lab outcome</th><th>Phone result</th><th>Folder</th></tr>
+      ${atts.map(a => `<tr><td>${a.attempt}</td><td>${esc(a.outcome)}</td><td>${esc(a.answers ? (a.answers.phone_result || a.answers.wifi_icon || 'answered') : 'not answered')}</td><td class="small">${esc(a.dir)}</td></tr>`).join('')}</table></div>` : ''}`;
+  const st = $('#btn-start');
+  if (st) st.onclick = async () => { st.disabled = true; st.textContent = 'Starting…'; const r = await api('/api/start', {id: sc.id}); if (!r.ok) $('#start-err').textContent = r.error; logEl = null; await refresh(true); };
+  const sp = $('#btn-stop');
+  if (sp) sp.onclick = async () => { sp.disabled = true; sp.textContent = 'Stopping…'; await api('/api/stop', {}); await refresh(true); };
+  const ba = $('#btn-answers');
+  if (ba) ba.onclick = async () => {
+    const answers = {};
+    for (const q of sc.questions) {
+      const el = document.querySelector(`[name="q_${q.id}"]:checked`) || document.querySelector(`textarea[name="q_${q.id}"]`);
+      answers[q.id] = el ? el.value : '';
+    }
+    await api('/api/answers', {id: sc.id, attempt: pending.attempt, answers});
+    await refresh(true);
+  };
+  $('#all').onchange = e => { showAll = e.target.checked; since = 0; $('#log').innerHTML = ''; };
+  logEl = $('#log'); since = 0;
+}
+
+let logEl = null;
+async function pollLog() {
+  if (!logEl) return;
+  const evs = await api(`/api/events?since=${since}${showAll ? '&all=1' : ''}`);
+  if (!evs.length) return;
+  const stick = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 20;
+  const frag = evs.map(e => `<div class="${e.level}">${(e.t / 1000).toFixed(1).padStart(6)} ${esc(e.src).padEnd(8)} ${esc(e.msg)}</div>`).join('');
+  logEl.insertAdjacentHTML('beforeend', frag);
+  while (logEl.childElementCount > 2500) logEl.firstElementChild.remove();
+  since = evs[evs.length - 1].seq;
+  if (stick) logEl.scrollTop = logEl.scrollHeight;
+}
+
+async function refresh(full) {
+  const prevRunning = S && S.running ? S.running.id : null;
+  S = await api('/api/state');
+  const n = S.net;
+  $('#hdr-net').innerHTML = `network: <b>${esc(n.iface || 'none')}</b> ${esc(n.ip || '')}`;
+  $('#hdr-cap').className = 'chip ' + (S.capture ? 'ok' : 'warn');
+  $('#hdr-cap').textContent = S.capture ? 'packet capture on' : 'packet capture off (optional)';
+  $('#btn-cap').style.display = S.capture ? 'none' : '';
+  $('#hdr-rqs').className = 'chip ' + (S.rqs ? 'ok' : 'bad');
+  $('#hdr-rqs').textContent = S.rqs ? 'rquickshare engine ready' : 'rquickshare engine missing';
+  $('#hdr-session').textContent = S.session;
+  $('#hdr-app').style.display = S.app_receiving && !S.running ? '' : 'none';
+  if (!setupLoaded) {
+    $('#s-model').value = S.setup.phone_model; $('#s-android').value = S.setup.android;
+    $('#s-ip').value = S.setup.phone_ip; $('#s-name').value = S.setup.phone_name; $('#s-notes').value = S.setup.notes;
+    setupLoaded = true;
+  }
+  if (!sel) sel = S.running ? S.running.id : null;
+  const nowRunning = S.running ? S.running.id : null;
+  renderList();
+  if (full || prevRunning !== nowRunning) { const keep = logEl ? logEl.innerHTML : ''; renderDetail(); if (keep && !full) logEl.innerHTML = keep; }
+  else if (S.running && S.running.id === sel) {
+    // Update the live card only.
+    renderLiveOnly();
+  }
+}
+
+function renderLiveOnly() {
+  const keep = logEl ? logEl.innerHTML : '', top = logEl ? logEl.scrollTop : 0, s = since;
+  renderDetail();
+  logEl.innerHTML = keep; logEl.scrollTop = top; since = s;
+}
+
+$('#btn-setup').onclick = async () => {
+  await api('/api/setup', {phone_model: $('#s-model').value, android: $('#s-android').value, phone_ip: $('#s-ip').value, phone_name: $('#s-name').value, notes: $('#s-notes').value});
+  $('#setup-ok').textContent = 'saved';
+  setTimeout(() => $('#setup-ok').textContent = '', 1500);
+};
+$('#btn-cap').onclick = async () => {
+  $('#btn-cap').disabled = true; $('#btn-cap').textContent = 'Waiting for password…';
+  const r = await api('/api/capture', {});
+  $('#btn-cap').disabled = false; $('#btn-cap').textContent = 'Enable packet capture';
+  if (!r.ok) alert('Could not enable capture:\n' + r.error);
+  refresh(false);
+};
+$('#btn-new').onclick = async () => {
+  if (!confirm('Start a new session folder? The current one stays on disk.')) return;
+  const r = await api('/api/new-session', {}); if (!r.ok) alert(r.error);
+  sel = null; refresh(true);
+};
+
+refresh(true);
+setInterval(() => refresh(false), 1000);
+setInterval(pollLog, 600);
+</script>
+</body>
+</html>

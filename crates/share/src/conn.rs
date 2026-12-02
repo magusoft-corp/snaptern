@@ -21,12 +21,33 @@ use std::time::{Duration, Instant};
 
 /// Largest frame accepted from the network (NearDrop uses the same bound).
 pub const MAX_FRAME: usize = 5 * 1024 * 1024;
-/// Android drops connections that stay silent; it sends a keep-alive every 10 s itself.
+/// Android drops connections that stay silent; it sends a keep-alive every 5 s itself
+/// (Galaxy S24, Android 17) and counts any frame it reads as a sign of life.
 const KEEP_ALIVE_EVERY: Duration = Duration::from_secs(10);
 /// How often a blocked read wakes up to send keep-alives and notice cancellation.
 const POLL: Duration = Duration::from_millis(500);
 /// Give up when the other side says nothing at all for this long.
 const SILENCE_LIMIT: Duration = Duration::from_secs(60);
+
+/// Log target of the frame-by-frame trace (`RUST_LOG=snaptern_share::wire=trace`).
+pub const WIRE: &str = "snaptern_share::wire";
+
+/// One line about a frame for the wire trace; file contents are left out.
+fn summary(frame: &OfflineFrame) -> String {
+    match frame {
+        OfflineFrame::PayloadTransfer(p) => format!(
+            "payload id={} type={} offset={} len={} total={} flags={}{}",
+            p.id,
+            p.payload_type,
+            p.offset,
+            p.body.len(),
+            p.total_size,
+            p.flags,
+            if p.control { " control" } else { "" }
+        ),
+        other => format!("{other:?}"),
+    }
+}
 
 /// Shared sending half of a connection.
 #[derive(Clone)]
@@ -52,6 +73,7 @@ impl Writer {
     }
 
     fn write_raw(&self, frame: &[u8]) -> Result<(), Error> {
+        log::trace!(target: WIRE, "send ukey2 {} bytes", frame.len());
         let mut w = self.lock();
         write_frame(&mut w.stream, frame)?;
         w.last_write = Instant::now();
@@ -62,6 +84,7 @@ impl Writer {
     pub fn send(&self, frame: &OfflineFrame) -> Result<(), Error> {
         let bytes = frame.encode();
         let mut w = self.lock();
+        log::trace!(target: WIRE, "send {}{}", summary(frame), if w.keys.is_some() { "" } else { " (plain)" });
         let wire = match w.keys.as_mut() {
             Some(keys) => keys.seal(&bytes),
             None => bytes,
@@ -74,6 +97,7 @@ impl Writer {
     /// Sends a sharing frame as a BYTES payload: the whole message, then an empty chunk
     /// flagged as the last one (what Android does).
     pub fn send_sharing(&self, frame: &SharingFrame) -> Result<(), Error> {
+        log::debug!(target: WIRE, "send sharing {frame:?}");
         let body = frame.encode();
         let id = crypto::random_i64();
         let total = body.len() as i64;
@@ -144,7 +168,11 @@ pub struct Reader {
     writer: Writer,
     cancel: Arc<AtomicBool>,
     bytes_payloads: HashMap<i64, Vec<u8>>,
+    /// BYTES payloads delivered once complete, whose closing empty chunk may still come.
+    finished_bytes: Vec<i64>,
     last_read: Instant,
+    /// Give up waiting at this moment even while the other side sends keep-alives.
+    deadline: Option<Instant>,
 }
 
 impl Reader {
@@ -156,7 +184,9 @@ impl Reader {
             writer,
             cancel,
             bytes_payloads: HashMap::new(),
+            finished_bytes: Vec::new(),
             last_read: Instant::now(),
+            deadline: None,
         })
     }
 
@@ -174,6 +204,9 @@ impl Reader {
                     self.last_read = Instant::now();
                 }
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    if self.deadline.is_some_and(|d| Instant::now() >= d) {
+                        return Err(Error::TimedOut);
+                    }
                     if self.last_read.elapsed() > SILENCE_LIMIT {
                         return Err(Error::Protocol("the other device stopped responding"));
                     }
@@ -202,6 +235,9 @@ impl Reader {
         }
         let mut frame = vec![0u8; len];
         self.fill(&mut frame)?;
+        if self.keys.is_none() {
+            log::trace!(target: WIRE, "recv {len} bytes before encryption");
+        }
         Ok(frame)
     }
 
@@ -212,7 +248,9 @@ impl Reader {
             Some(keys) => keys.open(&raw)?,
             None => raw,
         };
-        OfflineFrame::decode(&plain)
+        let frame = OfflineFrame::decode(&plain)?;
+        log::trace!(target: WIRE, "recv {}", summary(&frame));
+        Ok(frame)
     }
 
     /// The next event of an established connection; answers keep-alives on the way.
@@ -221,7 +259,9 @@ impl Reader {
             match self.read_offline()? {
                 OfflineFrame::PayloadTransfer(p) if p.payload_type == offline::PAYLOAD_BYTES => {
                     if let Some(frame) = self.add_bytes_chunk(p)? {
-                        return Ok(Event::Sharing(SharingFrame::decode(&frame)?));
+                        let frame = SharingFrame::decode(&frame)?;
+                        log::debug!(target: WIRE, "recv sharing {frame:?}");
+                        return Ok(Event::Sharing(frame));
                     }
                 }
                 OfflineFrame::PayloadTransfer(p) => return Ok(Event::FileChunk(p)),
@@ -235,19 +275,37 @@ impl Reader {
         }
     }
 
+    /// Collects a BYTES payload. It is complete when it reaches its announced size: phones
+    /// may hang up right after the data, before the empty closing chunk (a Galaxy did so
+    /// with its last answer), so the closing chunk is not waited for and is dropped later.
     fn add_bytes_chunk(&mut self, p: PayloadTransfer) -> Result<Option<Vec<u8>>, Error> {
         if p.total_size < 0 || p.total_size as usize > MAX_FRAME {
             return Err(Error::Protocol("payload too large"));
+        }
+        if self.finished_bytes.contains(&p.id) {
+            if p.flags & offline::FLAG_LAST_CHUNK != 0 {
+                self.finished_bytes.retain(|id| *id != p.id);
+            }
+            return Ok(None);
         }
         let buf = self.bytes_payloads.entry(p.id).or_default();
         if p.offset != buf.len() as i64 || buf.len() + p.body.len() > p.total_size as usize {
             return Err(Error::Protocol("payload chunk out of order"));
         }
         buf.extend_from_slice(&p.body);
-        if p.flags & offline::FLAG_LAST_CHUNK != 0 {
+        let last = p.flags & offline::FLAG_LAST_CHUNK != 0;
+        if last || buf.len() == p.total_size as usize {
+            if !last {
+                self.finished_bytes.push(p.id);
+            }
             return Ok(self.bytes_payloads.remove(&p.id));
         }
         Ok(None)
+    }
+
+    /// Fails [`Error::TimedOut`] when nothing but keep-alives arrived by `deadline`.
+    pub fn set_deadline(&mut self, deadline: Option<Instant>) {
+        self.deadline = deadline;
     }
 
     /// The next sharing frame, failing on anything else.
@@ -256,6 +314,22 @@ impl Reader {
             Event::Sharing(f) => Ok(f),
             Event::FileChunk(_) => Err(Error::Protocol("file data before the transfer started")),
             Event::Disconnection => Err(Error::Closed),
+        }
+    }
+
+    /// The next sharing frame `wanted` accepts. Frames phones interleave on their own
+    /// (progress updates, a consent echo before the introduction, paired-key repeats) are
+    /// skipped instead of failing the transfer; a cancel ends it.
+    pub fn next_sharing_where(
+        &mut self,
+        wanted: impl Fn(&SharingFrame) -> bool,
+    ) -> Result<SharingFrame, Error> {
+        loop {
+            match self.next_sharing()? {
+                SharingFrame::Cancel => return Err(Error::Cancelled),
+                f if wanted(&f) => return Ok(f),
+                other => log::debug!("skipping sharing frame {other:?}"),
+            }
         }
     }
 
@@ -482,15 +556,23 @@ pub fn exchange_paired_keys(conn: &mut Connection) -> Result<(), Error> {
             secret_id_hash: crypto::random_bytes::<6>().to_vec(),
             signed_data: crypto::random_bytes::<72>().to_vec(),
         })?;
-    match conn.reader.next_sharing()? {
-        SharingFrame::PairedKeyEncryption { .. } => {}
-        SharingFrame::Cancel => return Err(Error::Cancelled),
-        _ => return Err(Error::Protocol("expected paired key encryption")),
+    // Either side's result may arrive before its encryption frame; answer the encryption
+    // frame once and finish when both have been seen.
+    let (mut theirs, mut result) = (false, false);
+    while !(theirs && result) {
+        match conn.reader.next_sharing_where(|f| {
+            matches!(
+                f,
+                SharingFrame::PairedKeyEncryption { .. } | SharingFrame::PairedKeyResult
+            )
+        })? {
+            SharingFrame::PairedKeyEncryption { .. } if !theirs => {
+                theirs = true;
+                conn.writer.send_sharing(&SharingFrame::PairedKeyResult)?;
+            }
+            SharingFrame::PairedKeyResult => result = true,
+            other => log::debug!("skipping a repeated {other:?}"),
+        }
     }
-    conn.writer.send_sharing(&SharingFrame::PairedKeyResult)?;
-    match conn.reader.next_sharing()? {
-        SharingFrame::PairedKeyResult => Ok(()),
-        SharingFrame::Cancel => Err(Error::Cancelled),
-        _ => Err(Error::Protocol("expected paired key result")),
-    }
+    Ok(())
 }

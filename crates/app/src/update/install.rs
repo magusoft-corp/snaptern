@@ -1016,13 +1016,16 @@ mod tests {
         .unwrap();
         assert!(start.elapsed() >= std::time::Duration::from_millis(400));
         reaper.join().unwrap().unwrap();
-        for _ in 0..50 {
-            if out.exists() {
+        // The shell creates the file before it writes "ok", so wait for the content.
+        let mut launched = String::new();
+        for _ in 0..250 {
+            launched = fs::read_to_string(&out).unwrap_or_default();
+            if launched.trim() == "ok" {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert_eq!(read(&out).trim(), "ok");
+        assert_eq!(launched.trim(), "ok");
         assert!(finish_update(&["--bogus".into()]).is_err());
     }
 }
