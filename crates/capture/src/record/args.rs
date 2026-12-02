@@ -329,6 +329,21 @@ pub(crate) fn concat_args(list_file: &Path, output: &Path) -> Vec<String> {
     ]
 }
 
+/// `args` without any `-thread_queue_size <n>`. ffmpeg 9 made it a muxer option, so before
+/// an input it stops ffmpeg from starting.
+pub(crate) fn without_input_queues(args: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        if arg == "-thread_queue_size" {
+            it.next();
+        } else {
+            out.push(arg);
+        }
+    }
+    out
+}
+
 /// Contents of a concat-demuxer list file.
 pub(crate) fn concat_list(segments: &[std::path::PathBuf]) -> String {
     segments
@@ -534,6 +549,27 @@ mod tests {
             j.starts_with("-y -stats_period 0.05 -vaapi_device /dev/dri/renderD128 -probesize 32")
         );
         assert!(j.contains("crop=trunc(iw/2)*2:trunc(ih/2)*2,format=nv12,hwupload[v]"));
+    }
+
+    #[test]
+    fn input_queues_can_be_left_out() {
+        let video = VideoInput::X11Grab {
+            display: ":0".into(),
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 480,
+            cursor: true,
+        };
+        let audio = [AudioInput::Pulse("default".into())];
+        let path = PathBuf::from("/tmp/seg.mp4");
+        let full = segment_args(&video, &audio, &x264(), 30, &path);
+        assert!(joined(&full).contains("-thread_queue_size 512"));
+        let fitted = without_input_queues(full.clone());
+        assert!(!fitted.iter().any(|a| a.contains("thread_queue")));
+        assert_eq!(fitted.len(), full.len() - 4);
+        assert!(joined(&fitted).contains("-f x11grab -framerate 30"));
+        assert!(joined(&fitted).contains("-f pulse -i default"));
     }
 
     #[test]

@@ -280,7 +280,8 @@ impl CameraRecorder {
 
     fn start_segment(&mut self) -> Result<(), CaptureError> {
         let segment = self.segment_path();
-        let process = FfmpegProcess::spawn(&camera_args(&self.input, &segment), true)
+        let args = super::for_this_ffmpeg(camera_args(&self.input, &segment));
+        let process = FfmpegProcess::spawn(&args, true)
             .map_err(|e| CaptureError::Other(format!("camera: {e}")))?;
         self.segments.push(segment);
         self.process = Some(process);
