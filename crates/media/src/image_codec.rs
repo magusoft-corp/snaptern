@@ -105,12 +105,23 @@ pub fn open_image(path: &Path) -> Result<RgbaImage, MediaError> {
     };
     match sniff(&head[..n]) {
         Some(format) => decode_file(path, format, None),
-        None => Ok(image::ImageReader::open(path)?
-            .with_guessed_format()?
-            .decode()
-            .map_err(img_err)?
-            .into_rgba8()),
+        None => decode_upright(image::ImageReader::open(path)?.with_guessed_format()?),
     }
+}
+
+/// Decodes with the `image` crate and applies the EXIF orientation, so a portrait phone
+/// photo (landscape pixels tagged "rotate 90°") comes out upright.
+fn decode_upright<R: std::io::BufRead + std::io::Seek>(
+    reader: image::ImageReader<R>,
+) -> Result<RgbaImage, MediaError> {
+    use image::ImageDecoder;
+    let mut decoder = reader.into_decoder().map_err(img_err)?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder).map_err(img_err)?;
+    img.apply_orientation(orientation);
+    Ok(img.into_rgba8())
 }
 
 /// Decodes an image held in memory.
@@ -128,9 +139,9 @@ pub fn decode_image(bytes: &[u8]) -> Result<RgbaImage, MediaError> {
             tmp.flush()?;
             decode_file(tmp.path(), format, Some(bytes))
         }
-        None => Ok(image::load_from_memory(bytes)
-            .map_err(img_err)?
-            .into_rgba8()),
+        None => decode_upright(
+            image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?,
+        ),
     }
 }
 

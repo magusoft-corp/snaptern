@@ -64,7 +64,7 @@ pub fn output_path(output: Option<&Path>, stem: &str, ext: &str) -> anyhow::Resu
 
 /// Small preview of an image file for MCP image content (PNG, longest side ≤ `max`).
 pub fn preview_png(path: &Path, max: u32) -> anyhow::Result<Vec<u8>> {
-    let img = image::open(path)?.to_rgba8();
+    let img = snaptern_media::image_codec::open_image(path)?;
     let (w, h) = img.dimensions();
     let scale = (max as f32 / w.max(h).max(1) as f32).min(1.0);
     let thumb = image::imageops::thumbnail(

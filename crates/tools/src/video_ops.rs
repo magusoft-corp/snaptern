@@ -1386,9 +1386,8 @@ impl Overlays {
                     if w < 1.0 || ih < 1.0 {
                         bail!("overlay {i}: image rect needs a positive size");
                     }
-                    let img = image::open(path)
-                        .with_context(|| format!("overlay {i}: could not open image {path}"))?
-                        .to_rgba8();
+                    let img = snaptern_media::image_codec::open_image(path.as_ref())
+                        .with_context(|| format!("overlay {i}: could not open image {path}"))?;
                     let img = image::imageops::resize(
                         &img,
                         w.round() as u32,
