@@ -301,6 +301,12 @@ pub fn edit(params: &EditParams) -> anyhow::Result<VideoResult> {
             &mut |_| true,
         )
         .map_err(|e| anyhow!("export failed: {e}"))?;
+        let failed = frames.person.failures();
+        if failed > 0 {
+            warnings.push(format!(
+                "the person couldn't be found in {failed} webcam frames (see the log)"
+            ));
+        }
         return video_result(output, warnings);
     }
     project.markups = overlays.markups;

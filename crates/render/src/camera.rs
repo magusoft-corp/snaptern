@@ -273,16 +273,26 @@ pub fn put_behind(image: &RgbaImage, matte: &GrayImage, behind: Behind) -> RgbaI
     );
     let mut out = image.clone();
     for (x, y, p) in out.enumerate_pixels_mut() {
-        let a = gray(
+        // The subject over the new background (source-over, straight alpha); transparent
+        // pixels of the image stay transparent however strong the matte is there.
+        let m = gray(
             matte,
             (x as f32 + 0.5) * mx - 0.5,
             (y as f32 + 0.5) * my - 0.5,
         );
+        let a = m * f32::from(p[3]) / 255.0;
         let b = back.get_pixel(x, y).0;
+        let ba = f32::from(b[3]) / 255.0 * (1.0 - a);
+        let alpha = a + ba;
         for c in 0..3 {
-            p[c] = (f32::from(b[c]) + (f32::from(p[c]) - f32::from(b[c])) * a).round() as u8;
+            let v = if alpha > 0.0 {
+                (f32::from(p[c]) * a + f32::from(b[c]) * ba) / alpha
+            } else {
+                0.0
+            };
+            p[c] = v.round() as u8;
         }
-        p[3] = p[3].max(b[3]);
+        p[3] = (alpha * 255.0).round() as u8;
     }
     out
 }
@@ -541,6 +551,11 @@ mod tests {
         assert_eq!(out.dimensions(), frame.dimensions());
         assert_eq!(out.get_pixel(5, 20).0, [220, 30, 30, 255]);
         assert_eq!(out.get_pixel(60, 20).0, [255, 255, 255, 255]);
+        // A transparent pixel of the image stays hidden behind the new background.
+        let mut hidden = frame.clone();
+        hidden.put_pixel(5, 20, image::Rgba([220, 30, 30, 0]));
+        let out = put_behind(&hidden, &matte, Behind::Picture(&white));
+        assert_eq!(out.get_pixel(5, 20).0, [255, 255, 255, 255]);
         let blurred = put_behind(&frame, &matte, Behind::Blur);
         assert_eq!(blurred.get_pixel(5, 20).0, [220, 30, 30, 255]);
         let near = blurred.get_pixel(34, 20).0;

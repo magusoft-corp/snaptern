@@ -828,9 +828,18 @@ pub struct Styler {
     images: HashMap<ImageId, Arc<RgbaImage>>,
     /// The webcam video of the current project, read as the preview moves.
     camera: Option<(PathBuf, snaptern_media::CameraFeed)>,
-    /// The person in the webcam (background removal, auto-centring).
-    person: snaptern_ml::PersonStage,
+    /// The person in the webcam (background removal, auto-centring); created on first use.
+    person: Option<snaptern_ml::PersonStage>,
+    /// The picture behind the webcam person, for the background, scene and backdrop it was
+    /// rendered for.
+    scene: Option<(SceneKey, Option<RgbaImage>)>,
 }
+
+type SceneKey = (
+    snaptern_core::video::CameraBackground,
+    snaptern_core::Scene,
+    Background,
+);
 
 /// Largest side of webcam frames decoded for the bubble.
 const CAMERA_MAX_SIDE: u32 = 720;
@@ -960,19 +969,28 @@ impl Styler {
         let overlay = project.camera;
         if let Some(frame) = Self::camera_frame(&mut self.camera, project, position) {
             let (w, h) = image.dimensions();
-            let look = self.person.look(frame, position - overlay.offset, &overlay);
-            let images = {
+            let look = self
+                .person
+                .get_or_insert_with(snaptern_ml::PersonStage::for_preview)
+                .look(frame, position - overlay.offset, &overlay);
+            let key = (
+                overlay.background,
+                overlay.scene,
+                project.backdrop.background.clone(),
+            );
+            if self.scene.as_ref().is_none_or(|(k, _)| *k != key) {
                 let mut images = Images::new();
                 if let Background::Image { image } = project.backdrop.background
                     && let Some(img) = self.images.get(&image)
                 {
                     images.insert(image, img.clone());
                 }
-                images
-            };
-            let scene =
-                snaptern_render::camera_scene(&overlay, &project.backdrop.background, &images);
-            draw_camera(&mut image, (w, h), frame, &overlay, &look, scene.as_ref());
+                let bg = &project.backdrop.background;
+                let scene = snaptern_render::camera_scene(&overlay, bg, &images);
+                self.scene = Some((key, scene));
+            }
+            let scene = self.scene.as_ref().and_then(|(_, s)| s.as_ref());
+            draw_camera(&mut image, (w, h), frame, &overlay, &look, scene);
         }
         let (w, h) = image.dimensions();
         let caption = project.caption_at(position);

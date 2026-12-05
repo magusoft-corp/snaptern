@@ -179,5 +179,11 @@ fn person_matte_streams_video() {
         assert_eq!(matte.dimensions(), (512, 288));
     }
     eprintln!("rvm 1080p frames: {times:.1?}");
+    // A new frame size (another camera) starts afresh instead of feeding mismatched state.
+    let portrait = RgbaImage::from_pixel(720, 1280, Rgba([200, 40, 50, 255]));
+    assert_eq!(
+        matter.matte(&portrait, 0.43).unwrap().dimensions(),
+        (288, 512)
+    );
     release_models();
 }
