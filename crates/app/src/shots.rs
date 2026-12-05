@@ -20,7 +20,11 @@ thread_local! {
     static WINDOWS: RefCell<Vec<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(Vec::new()) };
 }
 
-struct ShotsPlatform;
+struct ShotsPlatform {
+    /// Slint keeps an event-loop proxy for the whole process, so a platform with one can be
+    /// installed on one thread only. Tests install a platform per thread and go without.
+    queue: bool,
+}
 
 type Queued = Box<dyn FnOnce() + Send>;
 
@@ -49,7 +53,8 @@ impl Platform for ShotsPlatform {
     }
 
     fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
-        Some(Box::new(QueueProxy))
+        self.queue
+            .then(|| Box::new(QueueProxy) as Box<dyn slint::platform::EventLoopProxy>)
     }
 }
 
@@ -130,7 +135,18 @@ pub fn render_window(window: &slint::Window, width: u32, height: u32) -> Option<
 }
 
 pub fn install_platform() -> anyhow::Result<()> {
-    slint::platform::set_platform(Box::new(ShotsPlatform)).map_err(|e| anyhow::anyhow!("{e:?}"))
+    set_platform(false)
+}
+
+/// Like [`install_platform`], and work that background threads hand to the event loop waits
+/// for [`pump`]. Only one thread per process can install it.
+pub fn install_pumped_platform() -> anyhow::Result<()> {
+    set_platform(true)
+}
+
+fn set_platform(queue: bool) -> anyhow::Result<()> {
+    slint::platform::set_platform(Box::new(ShotsPlatform { queue }))
+        .map_err(|e| anyhow::anyhow!("{e:?}"))
 }
 
 pub fn render_all(dir: &Path) -> anyhow::Result<()> {

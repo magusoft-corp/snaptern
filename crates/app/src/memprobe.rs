@@ -15,7 +15,7 @@ const SCALE: f32 = 2.0;
 const EDITOR: (u32, u32) = (1280, 800);
 
 pub fn run(cycles: usize) -> anyhow::Result<()> {
-    crate::shots::install_platform()?;
+    crate::shots::install_pumped_platform()?;
     let tmp = std::env::temp_dir().join(format!("snaptern-memprobe-{}", std::process::id()));
     // SAFETY: single-threaded at this point; no other threads read the environment.
     unsafe {
@@ -158,6 +158,7 @@ fn rusage() -> libc::rusage_info_v4 {
     info
 }
 
+#[cfg(target_os = "macos")]
 const MB: f64 = 1024.0 * 1024.0;
 
 /// What Activity Monitor shows as Memory.
