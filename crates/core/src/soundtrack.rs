@@ -479,6 +479,9 @@ impl TrackLicence {
                     .into(),
             );
         }
+        if self.kind.needs_credit() && self.artist.trim().is_empty() {
+            return Some("the credit names no artist: add who made the track.".into());
+        }
         None
     }
 
@@ -709,6 +712,13 @@ mod tests {
             "library track without a clearance code"
         );
         s.music[0].licence.clearance = "CERT-1".into();
+        assert!(s.warnings().is_empty());
+        s.music[0].licence.kind = LicenceKind::CcBy;
+        assert!(
+            s.warnings()[0].contains("no artist"),
+            "a CC BY credit names the artist"
+        );
+        s.music[0].licence.artist = "Ann".into();
         assert!(s.warnings().is_empty());
     }
 
