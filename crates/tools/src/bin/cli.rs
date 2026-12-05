@@ -594,7 +594,13 @@ fn main() {
         eprintln!("error: internal error: {message}{location}");
         std::process::exit(1);
     }));
-    let cli = Cli::parse();
+    // Debug builds need about 1 MB of stack to build the parser: all of Windows' main thread.
+    let cli = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(Cli::parse)
+        .expect("start the argument parser")
+        .join()
+        .unwrap_or_else(|_| std::process::exit(1));
     if let Err(e) = run(cli) {
         eprintln!("error: {e:#}");
         std::process::exit(1);
