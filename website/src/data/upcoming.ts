@@ -1,21 +1,21 @@
-// "New in 0.5" — features that are being built and are not in a release yet.
+// "New in 0.8" — features that are being built and are not in a release yet.
 // This is the only place the site mentions them. Edit or empty this list freely;
 // set `version` to the release they ship in, or clear `items` to hide the section.
 export const upcoming = {
-  version: '0.5',
+  version: '0.8',
   released: true,
   items: [
     {
-      title: 'One-click setup for AI agents',
-      text: 'Register the Snaptern MCP server with Claude Code, Claude Desktop, Codex, Gemini CLI, Grok CLI, Cursor, VS Code and more from Settings, without editing config files.',
+      title: 'Captions made on your computer',
+      text: 'Turn your narration into captions in 25 European languages with a speech model that runs offline, fix a name once, and export subtitles for YouTube.',
     },
     {
-      title: 'JPEG XL, HEIC and AVIF',
-      text: 'Open and export modern image formats alongside PNG, JPEG and WebP.',
+      title: 'Step notes and chapters',
+      text: 'Short notes fill the parts nobody narrates, suggested from your clicks and shortcuts, and become YouTube chapters for the description.',
     },
     {
-      title: 'Quick Share and AirDrop',
-      text: 'Send screenshots and recordings to nearby Android phones, Chromebooks and Windows PCs with Quick Share, and receive from them; AirDrop on macOS.',
+      title: 'Music and sound for YouTube',
+      text: 'Add free music you may use in monetized videos, let it step back while you speak, and even out the loudness to −14 LUFS, the level YouTube plays at.',
     },
   ],
 };
