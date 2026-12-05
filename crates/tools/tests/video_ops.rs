@@ -68,8 +68,10 @@ fn edit(input: &Path) -> EditParams {
         size: None,
         fps: None,
         mute: false,
+        subtitles: false,
         output: None,
         style: Default::default(),
+        sound: Default::default(),
     }
 }
 
@@ -465,7 +467,9 @@ fn demo() {
 
 use snaptern_core::cursor::{CURSOR_TRACK_VERSION, CursorSample, CursorTrack, cursor_track_path};
 use snaptern_core::video::{CursorMode, VideoProject, ZoomTarget};
-use snaptern_tools::spec::{BackdropSpec, CursorSpec, VideoStyleSpec, ZoomSpec};
+use snaptern_tools::spec::{
+    BackdropSpec, CursorSpec, MusicSpec, NoteSpec, SoundSpec, VideoStyleSpec, ZoomSpec,
+};
 
 /// A 640×360 cursor track (editable cursor) moving across the frame with a click at 1 s.
 fn track(cursor_in_video: bool) -> CursorTrack {
@@ -534,6 +538,13 @@ fn style_spec_resolves_into_the_project() {
         camera: None,
         keystrokes: None,
         captions: false,
+        caption_rules: Some("bbc".into()),
+        notes: vec![NoteSpec {
+            start: 1.0,
+            end: 2.5,
+            text: " Click Export ".into(),
+        }],
+        notes_position: Some("bottom".into()),
     };
     let mut p = project();
     let mut warnings = Vec::new();
@@ -553,6 +564,23 @@ fn style_spec_resolves_into_the_project() {
     assert!((p.zooms[0].start - 0.7).abs() < 1e-9);
     assert_eq!(p.zooms[1].target, ZoomTarget::Point { x: 0.25, y: 0.75 });
     assert_ne!(p.zooms[0].id, p.zooms[1].id);
+    // Notes are captions of their own kind; line rules and placement are kept.
+    assert_eq!(p.captions.len(), 1);
+    let note = &p.captions[0];
+    assert_eq!(note.kind, snaptern_core::video::CaptionKind::Note);
+    assert_eq!(
+        (note.start, note.end, note.text.as_str()),
+        (1.0, 2.5, "Click Export")
+    );
+    assert!(p.caption_style.enabled);
+    assert_eq!(
+        p.caption_style.preset,
+        snaptern_core::subtitles::SubtitlePreset::Bbc
+    );
+    assert_eq!(
+        p.caption_style.notes,
+        snaptern_core::video::NotePlacement::Bottom
+    );
 
     // Baked-in cursors cannot be restyled; a missing track disables auto zoom.
     let mut p = project();
@@ -845,4 +873,67 @@ fn keystroke_labels_from_the_keys_file() {
         diff(&after, &frame_at(&base, 1.9), strip) < 8.0,
         "gone afterwards"
     );
+}
+
+#[test]
+fn sound_spec_adds_music_with_its_licence() {
+    let Some(ffmpeg) = snaptern_media::ffmpeg_path() else {
+        eprintln!("skipped: ffmpeg not found");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let music = dir.path().join("pad.wav");
+    let ok = Command::new(ffmpeg)
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg("sine=frequency=220:sample_rate=48000:duration=3")
+        .arg(&music)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    let saved = snaptern_core::soundtrack::TrackLicence {
+        kind: snaptern_core::soundtrack::LicenceKind::CcBy,
+        version: "4.0".into(),
+        title: "Pad".into(),
+        artist: "Tester".into(),
+        ..Default::default()
+    };
+    saved.save_beside(&music).unwrap();
+    let sound = SoundSpec {
+        music: vec![MusicSpec {
+            path: music.clone(),
+            start: Some(1.0),
+            volume_db: Some(-14.0),
+            looped: Some(false),
+            ..MusicSpec::default()
+        }],
+        ducking_db: Some(9.0),
+        loudness: Some(-14.0),
+        ..SoundSpec::default()
+    };
+    let mut p = project();
+    let mut warnings = Vec::new();
+    video_ops::apply_sound(&mut p, &sound, false, &mut warnings).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let s = &p.soundtrack;
+    assert!(s.is_active() && s.ducking && s.ducking_db == 9.0);
+    assert_eq!(s.loudness, Some(-14.0));
+    let clip = &s.music[0];
+    assert_eq!((clip.start, clip.gain_db, clip.looped), (1.0, -14.0, false));
+    assert!((clip.duration - 3.0).abs() < 0.1, "{}", clip.duration);
+    assert_eq!(clip.licence, saved, "the saved licence is used");
+    assert!(s.credits().contains("Pad"), "{}", s.credits());
+
+    // An explicit licence wins; unknown codes and missing files are errors.
+    let mut p = project();
+    let mut nc = sound.clone();
+    nc.music[0].licence = Some("by-nc".into());
+    video_ops::apply_sound(&mut p, &nc, false, &mut warnings).unwrap();
+    assert!(p.soundtrack.warnings()[0].contains("non-commercial"));
+    let mut bad = sound.clone();
+    bad.music[0].licence = Some("whatever".into());
+    assert!(video_ops::apply_sound(&mut project(), &bad, false, &mut warnings).is_err());
+    let mut missing = sound;
+    missing.music[0].path = dir.path().join("none.mp3");
+    assert!(video_ops::apply_sound(&mut project(), &missing, false, &mut warnings).is_err());
 }

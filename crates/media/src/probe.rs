@@ -58,6 +58,63 @@ pub fn probe(path: &Path) -> Result<MediaInfo, MediaError> {
     parse_ffmpeg_banner(&text).ok_or_else(|| MediaError::Ffmpeg(text.trim().to_string()))
 }
 
+/// Length in seconds of a sound file (music: MP3, M4A, OGG, FLAC, WAV…) or of a video with
+/// sound; an error when the file has no audio stream.
+pub fn audio_duration(path: &Path) -> Result<f64, MediaError> {
+    check_input(path)?;
+    if let Some(ffprobe) = ffprobe_path() {
+        let out = run(
+            &ffprobe,
+            &[
+                "-v".as_ref(),
+                "error".as_ref(),
+                "-show_entries".as_ref(),
+                "format=duration:stream=codec_type,duration".as_ref(),
+                "-of".as_ref(),
+                "json".as_ref(),
+                path.as_os_str(),
+            ],
+        )?;
+        if out.status.success()
+            && let Ok(json) = serde_json::from_slice::<Value>(&out.stdout)
+            && let Some(seconds) = parse_audio_json(&json)
+        {
+            return Ok(seconds);
+        }
+    }
+    let ffmpeg = ffmpeg_path().ok_or(MediaError::FfmpegMissing)?;
+    let out = run(
+        &ffmpeg,
+        &["-hide_banner".as_ref(), "-i".as_ref(), path.as_os_str()],
+    )?;
+    let text = String::from_utf8_lossy(&out.stderr);
+    parse_audio_banner(&text).ok_or_else(|| MediaError::Ffmpeg(text.trim().to_string()))
+}
+
+fn parse_audio_json(json: &Value) -> Option<f64> {
+    let audio = json
+        .get("streams")?
+        .as_array()?
+        .iter()
+        .find(|s| s["codec_type"] == "audio")?;
+    num(&json["format"]["duration"])
+        .or_else(|| num(&audio["duration"]))
+        .filter(|d| *d > 0.0)
+}
+
+fn parse_audio_banner(text: &str) -> Option<f64> {
+    let mut duration = None;
+    let mut audio = false;
+    for line in text.lines().map(str::trim) {
+        if let Some(rest) = line.strip_prefix("Duration: ") {
+            duration = rest.split(',').next().and_then(|d| parse_hms(d.trim()));
+        } else if line.starts_with("Stream #0:") && line.contains(": Audio: ") {
+            audio = true;
+        }
+    }
+    duration.filter(|d| audio && *d > 0.0)
+}
+
 fn num(v: &Value) -> Option<f64> {
     match v {
         Value::Number(n) => n.as_f64(),
@@ -309,5 +366,28 @@ mod tests {
     fn parses_framecrc() {
         let text = "#tb 0: 1/15360\n0,      -1024,          0,      512,    22196, 0x208ea634\n0,       -512,       1536,      512,    14298, 0x248fe31c, F=0x0\n0,  30208,  30720,  512, 9000, 0x1, F=0x1\n";
         assert_eq!(parse_framecrc_keyframes(text), vec![0.0, 2.0]);
+    }
+
+    #[test]
+    fn sound_files_have_a_length_without_a_picture() {
+        let mp3 = "Input #0, mp3, from 'track.mp3':\n  Duration: 00:02:31.05, start: 0.025057, bitrate: 128 kb/s\n  Stream #0:0: Audio: mp3 (mp3float), 44100 Hz, stereo, fltp, 128 kb/s\n";
+        assert!((parse_audio_banner(mp3).unwrap() - 151.05).abs() < 1e-9);
+        assert_eq!(
+            parse_ffmpeg_banner(mp3).map(|i| i.duration),
+            None,
+            "probe wants video"
+        );
+        let silent = "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'a.mp4':\n  Duration: 00:00:05.00, start: 0.000000, bitrate: 900 kb/s\n  Stream #0:0[0x1](und): Video: h264, yuv420p, 640x360, 30 fps\n";
+        assert_eq!(parse_audio_banner(silent), None);
+        let json: Value = serde_json::from_str(
+            r#"{"streams":[{"codec_type":"audio","duration":"3.000000"}],"format":{"duration":"3.012"}}"#,
+        )
+        .unwrap();
+        assert_eq!(parse_audio_json(&json), Some(3.012));
+        let json: Value = serde_json::from_str(
+            r#"{"streams":[{"codec_type":"video"}],"format":{"duration":"3"}}"#,
+        )
+        .unwrap();
+        assert_eq!(parse_audio_json(&json), None);
     }
 }

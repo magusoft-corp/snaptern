@@ -100,6 +100,7 @@ pub fn speed_rows(project: &VideoProject, selected: Option<usize>) -> Vec<VideoZ
             selected: selected == Some(i),
             // At 1× a section changes nothing (turned off with a right-click).
             disabled: (s.rate - 1.0).abs() < 1e-3,
+            alt: false,
         })
         .collect()
 }

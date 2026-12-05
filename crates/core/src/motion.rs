@@ -197,6 +197,28 @@ pub fn source_to_output(project: &VideoProject, t: f64) -> Option<f64> {
         .map(|p| p.out_start + (t - p.src_start) / p.rate)
 }
 
+/// Where the source range `start..end` plays in the exported video: one output range per
+/// kept piece it overlaps (trimmed and cut parts dropped, speed changes applied), adjacent
+/// ranges merged.
+pub fn source_range_to_output(project: &VideoProject, start: f64, end: f64) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for p in pieces(project) {
+        let (a, b) = (start.max(p.src_start), end.min(p.src_end));
+        if b <= a {
+            continue;
+        }
+        let range = (
+            p.out_start + (a - p.src_start) / p.rate,
+            p.out_start + (b - p.src_start) / p.rate,
+        );
+        match out.last_mut() {
+            Some(last) if (range.0 - last.1).abs() < 1e-9 => last.1 = range.1,
+            _ => out.push(range),
+        }
+    }
+    out
+}
+
 /// Visible part of the cropped source: a rectangle of size `1/scale` (in 0..1 units)
 /// centred on (`cx`, `cy`), always kept inside the source.
 #[derive(Debug, Clone, Copy, PartialEq)]

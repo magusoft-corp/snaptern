@@ -7,9 +7,7 @@
 
 use super::{Editor, State};
 use crate::backdrop_ui;
-use crate::{
-    BackdropTile, VideoCameraModel, VideoCaptionRow, VideoCursorModel, VideoZoomModel, VideoZoomRow,
-};
+use crate::{BackdropTile, VideoCameraModel, VideoCursorModel, VideoZoomModel, VideoZoomRow};
 use image::RgbaImage;
 use slint::{ModelRc, SharedString};
 use snaptern_core::cursor::{CursorTrack, cursor_track_path};
@@ -349,6 +347,7 @@ pub fn zoom_rows(project: &VideoProject, selected: Option<u64>) -> Vec<VideoZoom
                 label: format!("{:.1}×{target}", z.scale).into(),
                 selected: selected == Some(z.id),
                 disabled: z.disabled,
+                alt: false,
             }
         })
         .collect()
@@ -388,32 +387,7 @@ pub fn zoom_model(
     }
 }
 
-/// Caption state shown in the Overlays tab.
-pub struct CaptionStatus<'a> {
-    /// Progress text while captions are generated, empty when idle.
-    pub busy: &'a str,
-    pub has_audio: bool,
-    pub model: bool,
-}
-
-fn captions_note(status: &CaptionStatus) -> String {
-    if !status.has_audio {
-        "This video has no sound to turn into captions.".into()
-    } else if !status.model {
-        let dir = snaptern_core::settings::data_dir()
-            .join("models")
-            .join("whisper");
-        format!(
-            "Captions need a Whisper speech model (English, ONNX): put encoder_model.onnx, \
-             decoder_model.onnx and vocab.json in {}.",
-            crate::settings_window::display_path(&dir)
-        )
-    } else {
-        String::new()
-    }
-}
-
-pub fn camera_model(project: &VideoProject, captions: &CaptionStatus) -> VideoCameraModel {
+pub fn camera_model(project: &VideoProject) -> VideoCameraModel {
     use snaptern_core::video::{CameraShape, Corner};
     let c = &project.camera;
     VideoCameraModel {
@@ -434,12 +408,6 @@ pub fn camera_model(project: &VideoProject, captions: &CaptionStatus) -> VideoCa
         mirror: c.mirror,
         has_keys: !project.keys.is_empty(),
         keystrokes: project.keystrokes.enabled,
-        captions_model: captions.model && captions.has_audio,
-        captions_count: project.captions.len() as i32,
-        captions_on: project.caption_style.enabled,
-        captions_size: project.caption_style.size,
-        captions_busy: captions.busy.into(),
-        captions_note: captions_note(captions).into(),
     }
 }
 
@@ -932,21 +900,7 @@ impl Styler {
             snaptern_render::draw_camera(&mut image, w, h, frame, &overlay);
         }
         let (w, h) = image.dimensions();
-        let caption = project.caption_at(position);
-        if let Some(c) = caption {
-            snaptern_render::draw_caption(&mut image, w, h, &c.text, &project.caption_style);
-        }
-        if let Some((key, age)) = project.keystrokes.visible_at(&project.keys, position) {
-            snaptern_render::draw_keystroke(
-                &mut image,
-                w,
-                h,
-                &key.keys,
-                age,
-                &project.keystrokes,
-                caption.is_some(),
-            );
-        }
+        snaptern_render::draw_text_overlays(&mut image, w, h, project, position);
         let view = ViewMap {
             content,
             visible: ViewMap::IDENTITY.visible,
@@ -1005,21 +959,7 @@ pub fn export_styled(
         {
             snaptern_render::draw_camera(out, canvas.0, canvas.1, cam, &project.camera);
         }
-        let caption = project.caption_at(source_t);
-        if let Some(c) = caption {
-            snaptern_render::draw_caption(out, canvas.0, canvas.1, &c.text, &project.caption_style);
-        }
-        if let Some((key, age)) = project.keystrokes.visible_at(&project.keys, source_t) {
-            snaptern_render::draw_keystroke(
-                out,
-                canvas.0,
-                canvas.1,
-                &key.keys,
-                age,
-                &project.keystrokes,
-                caption.is_some(),
-            );
-        }
+        snaptern_render::draw_text_overlays(out, canvas.0, canvas.1, project, source_t);
         prev = Some((camera, cursor));
     };
     snaptern_media::export_composed(project, options, canvas, &mut compose, output, progress)
@@ -1099,13 +1039,6 @@ pub struct Styling {
     opened: Option<Option<VideoProject>>,
     track: Option<CursorTrack>,
     selected_zoom: Option<u64>,
-    /// Progress text while captions are generated.
-    captions_busy: Option<String>,
-    /// Set to stop the caption generation that is running.
-    captions_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
-    /// Caption count last pushed to the list (the list is rebuilt only when it changes,
-    /// so typing in a line isn't interrupted).
-    captions_shown: Option<Vec<snaptern_core::video::Caption>>,
     coalesce: Coalesce,
     styler: Styler,
     view: Option<ViewMap>,
@@ -1282,39 +1215,13 @@ impl Editor {
         {
             sty.selected_zoom = None;
         }
-        if sty.captions_shown.as_ref() != Some(&st.project.captions) {
-            let rows: Vec<VideoCaptionRow> = st
-                .project
-                .captions
-                .iter()
-                .map(|c| VideoCaptionRow {
-                    time: format!(
-                        "{} – {}",
-                        super::model::format_time(c.start),
-                        super::model::format_time(c.end)
-                    )
-                    .into(),
-                    text: c.text.clone().into(),
-                })
-                .collect();
-            self.window.set_captions(ModelRc::from(rows.as_slice()));
-            sty.captions_shown = Some(st.project.captions.clone());
-        }
         let w = &self.window;
         let track = sty.track.as_ref();
         let rows = zoom_rows(&st.project, sty.selected_zoom);
         super::update_model(&self.zoom_rows, rows, |a, b| a.id == b.id);
         w.set_zoom(zoom_model(&st.project, sty.selected_zoom, track));
         w.set_cursor_style(cursor_model(&st.project, track));
-        let busy = sty.captions_busy.clone().unwrap_or_default();
-        w.set_camera(camera_model(
-            &st.project,
-            &CaptionStatus {
-                busy: &busy,
-                has_audio: st.info.has_audio,
-                model: snaptern_ml::captions_available(),
-            },
-        ));
+        w.set_camera(camera_model(&st.project));
         w.set_can_auto_zoom(track.is_some());
 
         let short = short_side(&st.project);
@@ -1428,6 +1335,14 @@ impl Editor {
             self.sync_style();
             self.render_preview();
         }
+    }
+
+    /// Whether an edit of `key` starts a new undo step (continuous edits coalesce).
+    pub(super) fn style_coalesce(&self, key: &str) -> bool {
+        self.style
+            .borrow_mut()
+            .coalesce
+            .starts_step(key, Instant::now())
     }
 
     fn backdrop_edit(&self, key: &str, value: f32) {
@@ -1563,108 +1478,10 @@ impl Editor {
                 st.project.keystrokes.enabled = on;
                 return changed;
             }
-            if key == "captions" {
-                let on = value > 0.5;
-                let changed = st.project.caption_style.enabled != on;
-                st.project.caption_style.enabled = on;
-                return changed;
-            }
-            if key == "caption-size" {
-                let size = value.clamp(0.5, 2.0);
-                let changed = (st.project.caption_style.size - size).abs() > 1e-4;
-                st.project.caption_style.size = size;
-                return changed;
-            }
             apply_camera_edit(&mut st.project.camera, key, value)
         });
         self.sync_style();
         self.render_preview();
-    }
-
-    /// Transcribes the video's sound on a background thread and adds the captions as one
-    /// undoable edit.
-    fn generate_captions(self: &Rc<Self>) {
-        if self.style.borrow().captions_busy.is_some() {
-            return;
-        }
-        let (source, duration) = {
-            let st = self.state.borrow();
-            (st.project.source.clone(), st.project.duration)
-        };
-        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        {
-            let mut sty = self.style.borrow_mut();
-            sty.captions_busy = Some("Reading the sound…".into());
-            sty.captions_cancel = Some(Arc::clone(&cancel));
-        }
-        self.sync_style();
-        let id = self.id;
-        std::thread::spawn(move || {
-            let result = (|| -> Result<Vec<snaptern_core::video::Caption>, String> {
-                let rate = snaptern_ml::CAPTION_SAMPLE_RATE;
-                let mut reader = snaptern_media::AudioReader::open(&source, 0.0, None, rate, 1)
-                    .map_err(|e| e.to_string())?;
-                let mut failed = None;
-                // Streams 30 s at a time, so long recordings never sit in memory as a whole.
-                let segments = snaptern_ml::transcribe_stream(
-                    |buf| match reader.read(buf) {
-                        Ok(n) => n,
-                        Err(e) => {
-                            failed = Some(e.to_string());
-                            0
-                        }
-                    },
-                    duration,
-                    |done| {
-                        let text = format!("Listening… {}%", (done * 100.0).round());
-                        super::post(id, move |e| {
-                            if e.style.borrow().captions_busy.is_some() {
-                                e.style.borrow_mut().captions_busy = Some(text);
-                                e.sync_style();
-                            }
-                        });
-                        !cancel.load(std::sync::atomic::Ordering::Relaxed)
-                    },
-                )
-                .map_err(|e| e.to_string())?;
-                if let Some(e) = failed {
-                    return Err(e);
-                }
-                snaptern_ml::release_models();
-                Ok(segments
-                    .iter()
-                    .flat_map(|s| snaptern_core::video::split_caption(s.start, s.end, &s.text, 42))
-                    .collect())
-            })();
-            let cancelled = cancel.load(std::sync::atomic::Ordering::Relaxed);
-            super::post(id, move |e| {
-                {
-                    let mut sty = e.style.borrow_mut();
-                    sty.captions_busy = None;
-                    sty.captions_cancel = None;
-                }
-                if cancelled {
-                    e.toast("Captions cancelled");
-                    e.sync_style();
-                    return;
-                }
-                match result {
-                    Ok(captions) if captions.is_empty() => e.toast("No speech was found"),
-                    Ok(captions) => {
-                        let n = captions.len();
-                        e.style_edit("captions-generate", |st| {
-                            st.project.captions = captions;
-                            st.project.caption_style.enabled = true;
-                            true
-                        });
-                        e.render_preview();
-                        e.toast(&format!("Added {n} captions"));
-                    }
-                    Err(err) => e.toast(&format!("Captions failed: {err}")),
-                }
-                e.sync_style();
-            });
-        });
     }
 
     /// A click on a zoom in the lane: select it, show its settings and, when the playhead
@@ -1687,35 +1504,6 @@ impl Editor {
             self.seek((z.start + 0.8).min((z.start + z.end) / 2.0));
         }
         self.sync_style();
-    }
-
-    fn cancel_captions(&self) {
-        if let Some(cancel) = self.style.borrow().captions_cancel.as_ref() {
-            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        self.style.borrow_mut().captions_busy = Some("Stopping…".into());
-        self.sync_style();
-    }
-
-    /// A caption line edited in the Overlays tab (an empty line removes it).
-    fn caption_text(&self, index: usize, text: &str) {
-        let text = text.trim().to_string();
-        self.style_edit("caption-text", |st| {
-            match st.project.captions.get_mut(index) {
-                Some(c) if c.text == text => false,
-                Some(_) if text.is_empty() => {
-                    st.project.captions.remove(index);
-                    true
-                }
-                Some(c) => {
-                    c.text = text;
-                    true
-                }
-                None => false,
-            }
-        });
-        self.sync_style();
-        self.render_preview();
     }
 
     /// Right-click on a zoom: off (kept in the lane, dimmed) or back on.
@@ -1935,6 +1723,8 @@ pub(super) fn connect(editor: &Rc<Editor>) {
     }
     on!(on_inspector_changed, |e| {
         e.sync_style();
+        e.sync_captions();
+        e.sync_sound();
         e.render_preview();
     });
     on!(on_backdrop_edit, |e, key, value| e
@@ -1953,10 +1743,6 @@ pub(super) fn connect(editor: &Rc<Editor>) {
     on!(on_auto_zoom, |e| e.auto_zoom());
     on!(on_cursor_edit, |e, key, value| e.cursor_edit(&key, value));
     on!(on_camera_edit, |e, key, value| e.camera_edit(&key, value));
-    on!(on_generate_captions, |e| e.generate_captions());
-    on!(on_cancel_captions, |e| e.cancel_captions());
-    on!(on_caption_text, |e, index, text| e
-        .caption_text(index.max(0) as usize, &text));
     on!(on_zoom_add, |e, time| e.zoom_add(f64::from(time)));
     on!(on_zoom_selected, |e, id| e.zoom_clicked(id as u64));
     on!(on_zoom_toggled, |e, id| e.zoom_toggled(id as u64));

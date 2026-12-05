@@ -70,6 +70,34 @@ The inspector adds a **Backdrop**, **Zoom** (on the zoom lane, or **Add zooms fr
 **Export** saves MP4, WebM or GIF at the original size or smaller (4K, 1080p, 720p).
 Plain trims save instantly without quality loss.
 
+### Captions and step notes
+
+**Overlays › Captions** turns the speech into captions on your computer; nothing is uploaded.
+The first time, **Download Model** fetches the speech model (about 670 MB, NVIDIA's Parakeet); it understands 25 European languages, including English, Slovak, Czech and German.
+Captions follow subtitle standards: up to two lines of 42 characters, each shown long enough to read and broken at natural places.
+**Line rules** switch to **BBC** (shorter lines) or **Short** (one line, for vertical videos), and the captions are laid out again without transcribing.
+Fix a misheard word by editing its line, or use **Find** and **Replace** for a name that comes up often; Snaptern remembers the fix for the next transcripts.
+
+**Step notes** explain what happens where nobody speaks, such as “Click “Export””.
+**Suggest Notes** writes one for each click and shortcut in a quiet stretch, reading the button's label from the screen.
+Notes show as blue banners at the top, or stacked with the captions.
+The captions lane under the timeline shows every caption: quiet stretches are shaded, and clicking one adds a note there.
+Drag a caption to move it, drag its ends to change when it shows, and press Delete to remove it.
+
+**Save SRT & VTT** writes subtitle files that YouTube takes as closed captions, and **Copy YouTube Chapters** turns the notes into a chapter list for the description.
+Turn on **Subtitles** in the export sheet to save those files next to the video and add a subtitle track that viewers can switch on.
+
+### Music and sound
+
+**Audio › Free Music** searches Openverse for music you may use in monetized videos: CC0, public domain, or CC BY when you credit the artist.
+Snaptern asks before it goes online; searching sends only your search words, and the editor works offline without it.
+**Add File** adds music you already have; set its **Licence** under **Selected Music**, and Snaptern warns when a licence doesn't allow monetized videos.
+Music loops under the whole video with a fade in and out, and **Lower music under speech** turns it down while you talk.
+The music lane under the timeline shows each track; shaded parts are where the music is lowered.
+**Voice** raises or lowers your voice and can reduce background noise.
+**Normalize for YouTube** evens out the export at −14 LUFS, the level YouTube plays at.
+**Copy Credits** copies the credit lines that the licences ask for, ready to paste into the video description.
+
 ## Nearby sharing
 
 Snaptern sends and receives files over your Wi-Fi network with Google's **Quick Share**, so it works with Android phones and tablets, Chromebooks and Windows PCs that have Quick Share.

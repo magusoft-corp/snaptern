@@ -3031,7 +3031,7 @@
       "readOnlyHint": false,
       "title": "Edit video"
     },
-    "description": "In one pass: trims (`start`/`end`), removes `cuts`, burns in timed `overlays` (any annotation plus `start`/`end` seconds of the source, e.g. a text callout or an arrow), scales (`size`) and exports MP4, WebM or GIF. Screen Studio-style styling: `crop`, `backdrop` (as for images), `zooms` ({start, end, scale, x, y}; omit x/y to follow the cursor), `auto_zoom` (zooms on clicks from the recording's cursor track), `cursor` (styled cursor size, smoothing, click effect), `motion_blur`, `zoom_scope` (`video` keeps the backdrop still, `frame` zooms the whole card) and `speed` ([start, end, rate]). Returns the output and a preview frame.",
+    "description": "In one pass: trims (`start`/`end`), removes `cuts`, burns in timed `overlays` (any annotation plus `start`/`end` seconds of the source, e.g. a text callout or an arrow), scales (`size`) and exports MP4, WebM or GIF. Screen Studio-style styling: `crop`, `backdrop` (as for images), `zooms` ({start, end, scale, x, y}; omit x/y to follow the cursor), `auto_zoom` (zooms on clicks from the recording's cursor track), `cursor` (styled cursor size, smoothing, click effect), `motion_blur`, `zoom_scope` (`video` keeps the backdrop still, `frame` zooms the whole card) and `speed` ([start, end, rate]). Tutorials: `captions` (offline speech recognition, laid out by `caption_rules`), step `notes` for the parts nobody narrates, `subtitles` (.srt/.vtt files and a soft subtitle track), `music` (each {path, start, volume_db, licence…}; lowered under speech unless `ducking` is false), `loudness` (YouTube: -14 LUFS), `denoise`. Returns the output, a preview frame, the music `credits` and YouTube `chapters` for the description.",
     "inputSchema": {
       "$defs": {
         "BackdropSpec": {
@@ -3192,6 +3192,80 @@
               "type": "string"
             }
           },
+          "type": "object"
+        },
+        "MusicSpec": {
+          "description": "One music track under the video.",
+          "properties": {
+            "artist": {
+              "type": "string"
+            },
+            "fade_in": {
+              "description": "Fade-in seconds (default 1).",
+              "type": "number"
+            },
+            "fade_out": {
+              "description": "Fade-out seconds (default 2.5).",
+              "type": "number"
+            },
+            "length": {
+              "description": "Play at most this many seconds (default: to the end of the video).",
+              "type": "number"
+            },
+            "licence": {
+              "description": "cc0, pdm, by, by-sa, by-nc, by-nd, by-nc-sa, by-nc-nd, library, youtube or own.\nDefault: the licence Snaptern saved next to the track (`<track>.licence.json`).",
+              "type": "string"
+            },
+            "loop": {
+              "description": "Repeat the track to fill its time (default true).",
+              "type": "boolean"
+            },
+            "offset": {
+              "description": "Seconds into the track to start from (default 0).",
+              "type": "number"
+            },
+            "path": {
+              "type": "string"
+            },
+            "source_url": {
+              "type": "string"
+            },
+            "start": {
+              "description": "Second of the exported video where the track starts (default 0).",
+              "type": "number"
+            },
+            "title": {
+              "description": "Track title, artist and page, for the credit returned in `credits`.",
+              "type": "string"
+            },
+            "volume_db": {
+              "description": "Level in dB (default −10, under the voice).",
+              "type": "number"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        },
+        "NoteSpec": {
+          "description": "A step note: text shown from `start` to `end` (seconds of the source video).",
+          "properties": {
+            "end": {
+              "type": "number"
+            },
+            "start": {
+              "type": "number"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "start",
+            "end",
+            "text"
+          ],
           "type": "object"
         },
         "OverlaySpec": {
@@ -3877,9 +3951,13 @@
           "$ref": "#/$defs/CameraSpec",
           "description": "Webcam bubble from `<video>.camera.mp4` (recorded with \"Record camera\"). Shown by\ndefault when that file exists; `{\"enabled\": false}` hides it."
         },
+        "caption_rules": {
+          "description": "Caption line rules: `standard` (default: up to two lines of 42 characters at a\ncomfortable reading speed), `bbc` (two lines of 37) or `short` (one line, for\nvertical videos).",
+          "type": "string"
+        },
         "captions": {
           "default": false,
-          "description": "Burn in captions transcribed from the speech with the local Whisper model\n(`<models>/whisper/`; see docs/AUTOMATION.md).",
+          "description": "Burn in captions transcribed from the speech on this computer: Parakeet (25 European\nlanguages) when installed, else Whisper (English). See docs/AUTOMATION.md.",
           "type": "boolean"
         },
         "crop": {
@@ -3908,6 +3986,19 @@
           },
           "type": "array"
         },
+        "denoise": {
+          "default": false,
+          "description": "Reduce steady background noise (fans, hum) in the voice.",
+          "type": "boolean"
+        },
+        "ducking": {
+          "description": "Lower the music while someone speaks (default true).",
+          "type": "boolean"
+        },
+        "ducking_db": {
+          "description": "How much quieter the music gets under speech, 3–30 dB (default 12).",
+          "type": "number"
+        },
         "end": {
           "description": "Keep until this second (default: end).",
           "type": "number"
@@ -3928,14 +4019,43 @@
           "description": "Show the keyboard shortcuts recorded in `<video>.keys.json` (default true when that\nfile exists).",
           "type": "boolean"
         },
+        "loudness": {
+          "description": "Normalise the loudness to this many LUFS (YouTube plays at −14).",
+          "type": "number"
+        },
         "motion_blur": {
           "description": "Motion blur of zooms, pans and the cursor, 0–1 (default 0.5).",
           "type": "number"
+        },
+        "music": {
+          "default": [],
+          "description": "Music under the video. Each track loops to the end of the video unless it has a\n`length` or `\"loop\": false`.",
+          "items": {
+            "$ref": "#/$defs/MusicSpec"
+          },
+          "type": "array"
+        },
+        "music_captions": {
+          "default": false,
+          "description": "Caption the music where nobody speaks (\"♪ Music ♪\"), for viewers who can't hear it.",
+          "type": "boolean"
         },
         "mute": {
           "default": false,
           "description": "Drop the audio track.",
           "type": "boolean"
+        },
+        "notes": {
+          "default": [],
+          "description": "Step notes for the parts nobody narrates, e.g. `{\"start\": 6, \"end\": 9, \"text\":\n\"Click Export\"}` (seconds of the source video).",
+          "items": {
+            "$ref": "#/$defs/NoteSpec"
+          },
+          "type": "array"
+        },
+        "notes_position": {
+          "description": "Where step notes show: `top` (default) or `bottom`, above the captions.",
+          "type": "string"
         },
         "output": {
           "type": "string"
@@ -3967,6 +4087,15 @@
         },
         "start": {
           "description": "Keep from this second (default 0).",
+          "type": "number"
+        },
+        "subtitles": {
+          "default": false,
+          "description": "Also write the captions as `.srt` and `.vtt` next to the output and add them as a\nsubtitle track viewers can turn on (MP4, WebM).",
+          "type": "boolean"
+        },
+        "voice_gain_db": {
+          "description": "Voice level change, −12 to 12 dB.",
           "type": "number"
         },
         "zoom_scope": {
@@ -4161,6 +4290,26 @@
           },
           "type": "object"
         },
+        "NoteSpec": {
+          "description": "A step note: text shown from `start` to `end` (seconds of the source video).",
+          "properties": {
+            "end": {
+              "type": "number"
+            },
+            "start": {
+              "type": "number"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "start",
+            "end",
+            "text"
+          ],
+          "type": "object"
+        },
         "ZoomSpec": {
           "description": "A zoomed stretch of a video (source seconds).",
           "properties": {
@@ -4209,9 +4358,13 @@
           "$ref": "#/$defs/CameraSpec",
           "description": "Webcam bubble from `<video>.camera.mp4` (recorded with \"Record camera\"). Shown by\ndefault when that file exists; `{\"enabled\": false}` hides it."
         },
+        "caption_rules": {
+          "description": "Caption line rules: `standard` (default: up to two lines of 42 characters at a\ncomfortable reading speed), `bbc` (two lines of 37) or `short` (one line, for\nvertical videos).",
+          "type": "string"
+        },
         "captions": {
           "default": false,
-          "description": "Burn in captions transcribed from the speech with the local Whisper model\n(`<models>/whisper/`; see docs/AUTOMATION.md).",
+          "description": "Burn in captions transcribed from the speech on this computer: Parakeet (25 European\nlanguages) when installed, else Whisper (English). See docs/AUTOMATION.md.",
           "type": "boolean"
         },
         "crop": {
@@ -4242,6 +4395,18 @@
         "motion_blur": {
           "description": "Motion blur of zooms, pans and the cursor, 0–1 (default 0.5).",
           "type": "number"
+        },
+        "notes": {
+          "default": [],
+          "description": "Step notes for the parts nobody narrates, e.g. `{\"start\": 6, \"end\": 9, \"text\":\n\"Click Export\"}` (seconds of the source video).",
+          "items": {
+            "$ref": "#/$defs/NoteSpec"
+          },
+          "type": "array"
+        },
+        "notes_position": {
+          "description": "Where step notes show: `top` (default) or `bottom`, above the captions.",
+          "type": "string"
         },
         "output": {
           "type": "string"

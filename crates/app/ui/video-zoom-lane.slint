@@ -10,6 +10,14 @@ export struct VideoZoomRow {
     label: string,
     selected: bool,
     disabled: bool,
+    // Drawn in the lane's second colour (step notes in the captions lane).
+    alt: bool,
+}
+
+// A shaded stretch of a lane (seconds): silent gaps, speech under music.
+export struct VideoSpan {
+    start: float,
+    end: float,
 }
 
 component ZoomBar inherits Rectangle {
@@ -113,8 +121,17 @@ component ZoomBar inherits Rectangle {
 }
 
 export component ZoomLane inherits Rectangle {
-    // The same lane shows speed sections: colour, icon, names and the wand differ.
+    // The same lane shows speed sections, captions and music: colours, icon, names and the
+    // wand differ.
     in property <color> tint: Theme.purple;
+    in property <color> alt-tint: Theme.accent;
+    // Tooltip shown over a section.
+    in property <string> tip-key: kind == "Speed" ? "speed-section" : "zoom-section";
+    // Shaded stretches behind the sections, in `shade-tint` (over them with `shades-above`,
+    // where the sections fill the lane, like music under speech).
+    in property <[VideoSpan]> shades;
+    in property <color> shade-tint: Theme.green;
+    in property <bool> shades-above;
     in property <image> icon: @image-url("icons/zoom-in.svg");
     in property <string> kind: "Zoom";
     in property <string> hint: "Click here to zoom in at that moment";
@@ -175,6 +192,15 @@ export component ZoomLane inherits Rectangle {
             clicked => { root.add(clamp(self.mouse-x / root.track-w, 0, 1) * root.duration); }
         }
 
+        if !root.shades-above: Rectangle {
+            for span in root.shades: Rectangle {
+                x: root.tx(span.start) - root.track-x;
+                width: max(1px, root.tx(span.end) - root.tx(span.start));
+                border-radius: 3px;
+                background: root.shade-tint.with-alpha(Theme.dark ? 0.16 : 0.13);
+            }
+        }
+
         if root.zooms.length == 0 && root.live: Text {
             x: 8px;
             text: root.hint;
@@ -190,7 +216,7 @@ export component ZoomLane inherits Rectangle {
         width: max(8px, root.tx(row.end) - self.x);
         height: root.lane-h;
         zoom: row;
-        tint: root.tint;
+        tint: row.alt ? root.alt-tint : root.tint;
         icon: root.icon;
         kind: root.kind;
         track-width: root.track-w;
@@ -200,7 +226,22 @@ export component ZoomLane inherits Rectangle {
         open => { root.open(row.id); }
         toggled => { root.toggled(row.id); }
         hovered(on, x, y, w, h) => {
-            root.tip-hover(root.kind == "Speed" ? "speed-section" : "zoom-section", on, x, y, w, h);
+            root.tip-hover(root.tip-key, on, x, y, w, h);
+        }
+    }
+
+    // Over the sections: a darker band where they are turned down, clicks pass through.
+    if root.shades-above: Rectangle {
+        x: root.track-x;
+        y: root.lane-y;
+        width: root.track-w;
+        height: root.lane-h;
+        for span in root.shades: Rectangle {
+            x: root.tx(span.start) - root.track-x;
+            y: parent.height * 0.5;
+            width: max(1px, root.tx(span.end) - root.tx(span.start));
+            height: parent.height * 0.5;
+            background: root.shade-tint.with-alpha(Theme.dark ? 0.4 : 0.24);
         }
     }
 

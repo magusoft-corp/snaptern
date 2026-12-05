@@ -6,8 +6,13 @@
 //! drops samples when it falls behind that clock and plays silence when it runs ahead, so sound
 //! stays within a frame or two of the picture across cuts, speed changes and slow starts.
 //! Nothing but ~half a second of audio is ever held in memory.
+//!
+//! Background music is mixed in by the feeder from the project's soundtrack (volume, fades,
+//! loops and ducking under speech, as the export applies them); the mix is shared with the
+//! editor, so slider changes are heard while playing.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use snaptern_core::soundtrack::{Soundtrack, db_to_gain, duck_amount};
 use snaptern_media::AudioReader;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -159,29 +164,61 @@ impl Ring {
     }
 }
 
-/// Streams `segments` (source seconds) at `speed` into `ring` for the run `generation`.
-pub fn feed(
+/// What the preview mixes with the recording's sound.
+#[derive(Debug, Clone, Default)]
+pub struct Mix {
+    pub soundtrack: Soundtrack,
+    /// Output length of the video.
+    pub video_len: f64,
+    /// Speech on the output timeline that lowers the music (`subtitles::output_speech`).
+    pub duck: Vec<(f64, f64)>,
+}
+
+/// The editor's current mix, read by the feeder for every block it delivers.
+pub type SharedMix = Arc<Mutex<Mix>>;
+
+/// Music for one run: the shared mix and the output time of the run's first sample.
+pub struct MusicFeed {
+    pub mix: SharedMix,
+    pub out_start: f64,
+}
+
+/// Streams `segments` (source seconds) at `speed` into `ring` for the run `generation`:
+/// the recording's sound (`voice`, `None` when it has none) with the soundtrack (`music`)
+/// mixed under it.
+pub fn feed_mixed(
     ring: Arc<Ring>,
     generation: u64,
-    path: PathBuf,
+    voice: Option<PathBuf>,
     segments: Vec<(f64, f64, f64)>,
     speed: f64,
+    music: Option<MusicFeed>,
 ) {
     let spawned = std::thread::Builder::new()
         .name("video-audio".into())
         .spawn(move || {
             let mut chunk = vec![0f32; CHUNK * ring.channels as usize];
+            let mut mixer = music.map(|m| Mixer::new(m, ring.rate, ring.channels, speed));
+            // Frames delivered in this run, for the music's output time.
+            let mut delivered_total = 0u64;
+            let frame = ring.channels as usize;
+            let mut push = |samples: &mut [f32], total: &mut u64| -> bool {
+                if let Some(m) = mixer.as_mut() {
+                    m.mix_into(samples, *total);
+                }
+                *total += (samples.len() / frame) as u64;
+                ring.push(generation, samples)
+            };
             for (start, end, rate) in segments {
                 // ffmpeg's atempo keeps up to 4×; faster ranges play as silence.
                 let speed = speed * rate.max(0.1);
-                let silent = speed > 4.0;
+                let silent = speed > 4.0 || voice.is_none();
                 // Whole frames only, so channels never swap.
-                let frame = ring.channels as usize;
                 let mut carry: Vec<f32> = Vec::new();
                 let mut delivered = 0usize;
-                if !silent {
+                if let (false, Some(path)) = (silent, voice.as_ref()) {
                     let mut reader = match AudioReader::open_at_speed(
-                        &path,
+                        path,
                         start,
                         Some(end),
                         ring.rate,
@@ -205,7 +242,7 @@ pub fn feed(
                         };
                         carry.extend_from_slice(&chunk[..n]);
                         let whole = carry.len() / frame * frame;
-                        if !ring.push(generation, &carry[..whole]) {
+                        if !push(&mut carry[..whole], &mut delivered_total) {
                             return;
                         }
                         delivered += whole / frame;
@@ -219,7 +256,7 @@ pub fn feed(
                 while missing > 0 {
                     let n = missing.min(CHUNK);
                     chunk[..n * frame].fill(0.0);
-                    if !ring.push(generation, &chunk[..n * frame]) {
+                    if !push(&mut chunk[..n * frame], &mut delivered_total) {
                         return;
                     }
                     missing -= n;
@@ -229,6 +266,144 @@ pub fn feed(
         });
     if let Err(e) = spawned {
         log::warn!("preview audio thread: {e}");
+    }
+}
+
+/// A music file being read for the preview.
+struct ClipReader {
+    id: u64,
+    path: PathBuf,
+    reader: Option<AudioReader>,
+    /// File seconds of the next frame the reader returns.
+    pos: f64,
+}
+
+/// Mixes the soundtrack into blocks of the run, in output time.
+struct Mixer {
+    feed: MusicFeed,
+    rate: u32,
+    channels: usize,
+    speed: f64,
+    readers: Vec<ClipReader>,
+    scratch: Vec<f32>,
+}
+
+impl Mixer {
+    fn new(feed: MusicFeed, rate: u32, channels: u16, speed: f64) -> Self {
+        Self {
+            feed,
+            rate: rate.max(1),
+            channels: channels.max(1) as usize,
+            speed,
+            readers: Vec::new(),
+            scratch: Vec::new(),
+        }
+    }
+
+    /// Applies the voice level to `block` (interleaved, starting `first_frame` frames into
+    /// the run) and adds every music clip playing in it.
+    fn mix_into(&mut self, block: &mut [f32], first_frame: u64) {
+        let mix = self
+            .feed
+            .mix
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let ch = self.channels;
+        let frames = block.len() / ch;
+        let dt = self.speed / f64::from(self.rate);
+        let t0 = self.feed.out_start + first_frame as f64 * dt;
+        let voice = db_to_gain(mix.soundtrack.voice_gain_db);
+        if (voice - 1.0).abs() > 1e-4 {
+            block.iter_mut().for_each(|s| *s *= voice);
+        }
+        if self.speed > 4.0 {
+            return;
+        }
+        self.readers.retain(|r| {
+            mix.soundtrack
+                .music
+                .iter()
+                .any(|c| c.id == r.id && c.path == r.path)
+        });
+        for clip in &mix.soundtrack.music {
+            let Some((s, e)) = clip.span(mix.video_len) else {
+                continue;
+            };
+            let first = (((s - t0) / dt).ceil().max(0.0) as usize).min(frames);
+            let last = (((e - t0) / dt).ceil().max(0.0) as usize).min(frames);
+            if first >= last {
+                continue;
+            }
+            let t_first = t0 + first as f64 * dt;
+            let Some(want) = clip.file_time(t_first, mix.video_len) else {
+                continue;
+            };
+            let n = last - first;
+            self.scratch.clear();
+            self.scratch.resize(n * ch, 0.0);
+            let r = match self.readers.iter().position(|r| r.id == clip.id) {
+                Some(i) => i,
+                None => {
+                    self.readers.push(ClipReader {
+                        id: clip.id,
+                        path: clip.path.clone(),
+                        reader: None,
+                        pos: f64::NAN,
+                    });
+                    self.readers.len() - 1
+                }
+            };
+            let reader = &mut self.readers[r];
+            let mut filled = 0;
+            let mut pos = want;
+            let mut reopened = 0;
+            while filled < n * ch && reopened < 3 {
+                if reader.reader.is_none() || (reader.pos - pos).abs() > 0.08 {
+                    reader.reader = AudioReader::open_at_speed(
+                        &clip.path,
+                        pos,
+                        None,
+                        self.rate,
+                        self.channels as u16,
+                        self.speed,
+                    )
+                    .map_err(|e| log::warn!("preview music: {e}"))
+                    .ok();
+                    reader.pos = pos;
+                    reopened += 1;
+                }
+                let Some(open) = reader.reader.as_mut() else {
+                    break;
+                };
+                let got = open.read(&mut self.scratch[filled..]).unwrap_or(0) / ch * ch;
+                filled += got;
+                reader.pos += (got / ch) as f64 * dt;
+                if got == 0 {
+                    // The file ended: loop from its start, or stay silent.
+                    reader.reader = None;
+                    if !clip.looped {
+                        break;
+                    }
+                    pos = 0.0;
+                    reader.pos = f64::NAN;
+                } else {
+                    pos = reader.pos;
+                }
+            }
+            for k in 0..n {
+                let t = t_first + k as f64 * dt;
+                let mut g = clip.gain_at(t, mix.video_len);
+                if mix.soundtrack.ducking && !mix.duck.is_empty() {
+                    let amount = duck_amount(&mix.duck, t) as f32;
+                    g *= db_to_gain(-mix.soundtrack.ducking_db * amount);
+                }
+                for c in 0..ch {
+                    block[(first + k) * ch + c] += self.scratch[k * ch + c] * g;
+                }
+            }
+        }
+        block.iter_mut().for_each(|s| *s = s.clamp(-1.0, 1.0));
     }
 }
 
@@ -336,12 +511,13 @@ mod tests {
         let r = Ring::new(8000, 1);
         let epoch = Instant::now();
         let g = r.start(epoch);
-        feed(
+        feed_mixed(
             Arc::clone(&r),
             g,
-            clip,
+            Some(clip),
             vec![(0.0, 0.5, 1.0), (1.0, 1.5, 1.0)],
             2.0,
+            None,
         );
         // Drain in 50 ms steps of simulated time until the feeder is done.
         let mut out = vec![0f32; 400];
@@ -367,6 +543,65 @@ mod tests {
         let played = r.lock().position;
         assert!((3900..=4100).contains(&played), "{played} frames");
         assert!(loud > 2000, "{loud} audible samples");
+    }
+
+    /// Real ffmpeg: music is mixed at its volume and ducked by the set amount under speech.
+    #[test]
+    fn music_is_mixed_and_ducked() {
+        let Some(ffmpeg) = snaptern_media::ffmpeg_path() else {
+            eprintln!("skipped: ffmpeg not found");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let tone = dir.path().join("tone.wav");
+        let ok = std::process::Command::new(ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("aevalsrc=0.9*sin(2*PI*100*t):s=8000:d=4")
+            .arg(&tone)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let mut clip = snaptern_core::soundtrack::MusicClip::new(1, tone, 4.0);
+        clip.gain_db = 0.0;
+        clip.fade_in = 0.0;
+        clip.fade_out = 0.0;
+        let mut soundtrack = Soundtrack::default();
+        soundtrack.music.push(clip);
+        soundtrack.ducking_db = 12.0;
+        let mix = Arc::new(Mutex::new(Mix {
+            soundtrack,
+            video_len: 4.0,
+            duck: vec![(1.0, 2.5)],
+        }));
+        let mut mixer = Mixer::new(
+            MusicFeed {
+                mix: Arc::clone(&mix),
+                out_start: 0.0,
+            },
+            1000,
+            1,
+            1.0,
+        );
+        let rms = |b: &[f32]| (b.iter().map(|s| s * s).sum::<f32>() / b.len() as f32).sqrt();
+        let mut open = vec![0f32; 500];
+        mixer.mix_into(&mut open, 100);
+        let mut ducked = vec![0f32; 500];
+        mixer.mix_into(&mut ducked, 1300);
+        let (a, b) = (rms(&open), rms(&ducked));
+        assert!(a > 0.5, "music at full volume: {a}");
+        let ratio = b / a;
+        assert!(
+            (ratio - db_to_gain(-12.0)).abs() < 0.03,
+            "ducked by 12 dB: {ratio}"
+        );
+        mix.lock().unwrap().soundtrack.music[0].gain_db = -6.0;
+        let mut quieter = vec![0f32; 500];
+        mixer.mix_into(&mut quieter, 3000);
+        assert!(
+            (rms(&quieter) / a - db_to_gain(-6.0)).abs() < 0.03,
+            "volume changes apply live"
+        );
     }
 
     #[test]

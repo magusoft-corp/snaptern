@@ -1,7 +1,7 @@
-// Right inspector of the video editor: Backdrop (the shared panel), Zoom and Cursor.
-// Rust side: crates/app/src/video/style.rs.
+// Right inspector of the video editor: Backdrop (the shared panel), Zoom, Cursor, Overlays
+// and Audio. Rust side: crates/app/src/video/style.rs, captions.rs and soundtrack.rs.
 import { Theme, Segmented, PillButton } from "theme.slint";
-import { ScrollView, LineEdit } from "std-widgets.slint";
+import { ScrollView, LineEdit, ComboBox } from "std-widgets.slint";
 import { InspectorSection, SliderRow, ToggleRow, InspectorRow } from "editor-widgets.slint";
 import { BackdropPanel, BackdropModel, BackdropTile } from "backdrop-panel.slint";
 
@@ -39,10 +39,85 @@ export struct VideoCursorModel {
     note: string,
 }
 
-// One caption line in the Overlays tab: its time and editable text.
+// One caption in the Overlays tab: its time, editable text and kind.
 export struct VideoCaptionRow {
     time: string,
+    // Shown on one line; a line break is kept as " / ".
     text: string,
+    // 0 speech, 1 step note, 2 sound description.
+    kind: int,
+    selected: bool,
+}
+
+// Captions section of the Overlays tab.
+export struct VideoCaptionsModel {
+    // Installed speech recognition ("" when none).
+    engine: string,
+    can-generate: bool,
+    // Why captions can't be generated, or what the model is.
+    note: string,
+    // Offer the speech model download, and its progress while it runs ("" when idle).
+    can-download: bool,
+    download-size: string,
+    download-busy: string,
+    // Progress text while transcribing ("" when idle).
+    busy: string,
+    count: int,
+    speech-count: int,
+    note-count: int,
+    on: bool,
+    size: float,
+    // 0 Standard, 1 BBC, 2 Short.
+    preset: int,
+    notes-top: bool,
+    music-cues: bool,
+    has-music: bool,
+    has-transcript: bool,
+    language: string,
+    // Clicks or shortcuts were recorded (step notes can be suggested).
+    can-suggest: bool,
+    suggest-busy: string,
+    chapters: bool,
+}
+
+// One music track in the Audio tab.
+export struct VideoMusicRow {
+    id: int,
+    title: string,
+    // "Artist · Licence · 2:31"
+    detail: string,
+    // Licence problem for monetized videos ("" when fine).
+    warning: string,
+    selected: bool,
+}
+
+// Audio tab.
+export struct VideoAudioModel {
+    has-voice: bool,
+    music-count: int,
+    // The selected music track.
+    has-selection: bool,
+    volume: float,
+    fade-in: float,
+    fade-out: float,
+    looped: bool,
+    licence: int,
+    licence-note: string,
+    credit: string,
+    // Voice.
+    voice-gain: float,
+    denoise: bool,
+    // Ducking.
+    ducking: bool,
+    ducking-amount: float,
+    speech-note: string,
+    speech-busy: bool,
+    can-detect: bool,
+    // Loudness for YouTube.
+    loudness: bool,
+    // Every credit line (for the video description) and licence warnings.
+    credits: string,
+    warnings: string,
 }
 
 export struct VideoCameraModel {
@@ -59,14 +134,6 @@ export struct VideoCameraModel {
     // Keyboard shortcuts were recorded with this video.
     has-keys: bool,
     keystrokes: bool,
-    // Captions: a speech model is installed, how many lines exist, shown or not, size,
-    // and while generating, the progress text (empty when idle).
-    captions-model: bool,
-    captions-count: int,
-    captions-on: bool,
-    captions-size: float,
-    captions-busy: string,
-    captions-note: string,
 }
 
 // Segmented control that follows `value` from Rust even after a click (a refused choice
@@ -83,6 +150,19 @@ component Hint inherits Text {
     font-size: Theme.font-small;
     color: Theme.text-secondary;
     wrap: word-wrap;
+}
+
+component KindDot inherits Rectangle {
+    in property <int> kind;
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: kind == 1 ? Theme.accent : kind == 2 ? Theme.purple : Theme.gray;
+}
+
+component ButtonRow inherits HorizontalLayout {
+    alignment: start;
+    spacing: 8px;
 }
 
 component Labeled inherits VerticalLayout {
@@ -107,6 +187,10 @@ export component VideoInspector inherits Rectangle {
     in property <VideoZoomModel> zoom;
     in property <VideoCursorModel> cursor;
     in property <VideoCameraModel> camera;
+    in property <VideoCaptionsModel> captions-model;
+    in property <VideoAudioModel> audio;
+    in property <[VideoMusicRow]> music;
+    in property <[string]> licence-items;
 
     callback tab-changed(int);
     callback backdrop-edit(string, float);
@@ -126,6 +210,23 @@ export component VideoInspector inherits Rectangle {
     in property <[VideoCaptionRow]> captions;
     // A caption line's text was changed (index, new text).
     callback caption-text(int, string);
+    callback caption-select(int);
+    callback caption-delete(int);
+    callback captions-edit(string, float);
+    callback download-speech-model();
+    callback cancel-download();
+    callback suggest-notes();
+    callback add-note();
+    callback replace-text(string, string);
+    callback save-subtitles();
+    callback copy-chapters();
+    callback audio-edit(string, float);
+    callback music-add-file();
+    callback music-find();
+    callback music-select(int);
+    callback music-remove();
+    callback copy-credits();
+    callback detect-speech();
 
     width: 280px;
     background: Theme.sidebar-bg;
@@ -143,7 +244,7 @@ export component VideoInspector inherits Rectangle {
         VerticalLayout {
             padding: 12px;
             Choice {
-                items: ["Backdrop", "Zoom", "Cursor", "Overlays"];
+                items: ["Backdrop", "Zoom", "Cursor", "Overlays", "Audio"];
                 value: root.tab;
                 changed(i) => {
                     root.tab = i;
@@ -337,8 +438,231 @@ export component VideoInspector inherits Rectangle {
                 }
 
                 if root.tab == 3: InspectorSection {
-                    title: "Camera";
+                    title: "Captions";
                     separator: false;
+
+                    if root.captions-model.engine != "": HorizontalLayout {
+                        spacing: 6px;
+                        Image {
+                            width: 13px;
+                            height: 13px;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("icons/captions.svg");
+                            colorize: Theme.text-secondary;
+                        }
+                        Hint {
+                            horizontal-stretch: 1;
+                            text: root.captions-model.engine;
+                        }
+                    }
+
+                    if root.captions-model.note != "": Hint {
+                        text: root.captions-model.note;
+                    }
+
+                    if root.captions-model.download-busy != "": HorizontalLayout {
+                        spacing: 8px;
+                        Hint {
+                            horizontal-stretch: 1;
+                            text: root.captions-model.download-busy;
+                        }
+                        PillButton {
+                            text: "Cancel";
+                            clicked => { root.cancel-download(); }
+                        }
+                    }
+
+                    if root.captions-model.can-download && root.captions-model.download-busy == "": ButtonRow {
+                        PillButton {
+                            icon: @image-url("icons/download.svg");
+                            text: "Download Model (" + root.captions-model.download-size + ")";
+                            clicked => { root.download-speech-model(); }
+                        }
+                    }
+
+                    if root.captions-model.busy != "": HorizontalLayout {
+                        spacing: 8px;
+                        Hint {
+                            horizontal-stretch: 1;
+                            text: root.captions-model.busy;
+                        }
+                        PillButton {
+                            text: "Cancel";
+                            clicked => { root.cancel-captions(); }
+                        }
+                    }
+
+                    if root.captions-model.can-generate && root.captions-model.busy == "": ButtonRow {
+                        PillButton {
+                            icon: @image-url("icons/wand-sparkles.svg");
+                            text: root.captions-model.speech-count > 0 ? "Transcribe Again" : "Transcribe Speech";
+                            clicked => { root.generate-captions(); }
+                        }
+                    }
+
+                    if root.captions-model.count > 0: ToggleRow {
+                        label: "Show captions";
+                        checked: root.captions-model.on;
+                        toggled(on) => { root.captions-edit("on", on ? 1 : 0); }
+                    }
+
+                    if root.captions-model.count > 0 && root.captions-model.on: SliderRow {
+                        label: "Size";
+                        minimum: 50;
+                        maximum: 200;
+                        value: root.captions-model.size * 100;
+                        value-text: round(root.captions-model.size * 100) + "%";
+                        changed(v) => { root.captions-edit("size", v / 100); }
+                    }
+
+                    if root.captions-model.speech-count > 0: Labeled {
+                        label: "Line rules";
+                        Choice {
+                            items: ["Standard", "BBC", "Short"];
+                            value: root.captions-model.preset;
+                            changed(i) => { root.captions-edit("preset", i); }
+                        }
+
+                        Hint {
+                            text: root.captions-model.preset == 0 ? "Up to two lines of 42 characters, at a comfortable reading speed (Netflix style)." : root.captions-model.preset == 1 ? "Up to two lines of 37 characters, about 160–180 words a minute (BBC style)." : "One short line at a time, for vertical and social videos.";
+                        }
+                    }
+
+                    if root.captions-model.has-music: ToggleRow {
+                        label: "Describe music when nobody speaks";
+                        checked: root.captions-model.music-cues;
+                        toggled(on) => { root.captions-edit("music-cues", on ? 1 : 0); }
+                    }
+                }
+
+                if root.tab == 3: InspectorSection {
+                    title: "Step Notes";
+
+                    Hint {
+                        text: root.captions-model.note-count == 0 ? "Notes explain what happens where nobody speaks, like “Click “Export””. Click the captions lane under the timeline to add one there." : "Notes show where nobody speaks. Drag them in the captions lane to change when they show.";
+                    }
+
+                    if root.captions-model.suggest-busy != "": Hint {
+                        text: root.captions-model.suggest-busy;
+                    }
+
+                    ButtonRow {
+                        PillButton {
+                            icon: @image-url("icons/sparkles.svg");
+                            text: "Suggest Notes";
+                            enabled: root.captions-model.can-suggest && root.captions-model.suggest-busy == "";
+                            clicked => { root.suggest-notes(); }
+                        }
+                        PillButton {
+                            icon: @image-url("icons/plus.svg");
+                            text: "Add Note";
+                            clicked => { root.add-note(); }
+                        }
+                    }
+
+                    if root.captions-model.note-count > 0: Labeled {
+                        label: "Show notes";
+                        Choice {
+                            items: ["At the top", "With captions"];
+                            value: root.captions-model.notes-top ? 0 : 1;
+                            changed(i) => { root.captions-edit("notes-top", i == 0 ? 1 : 0); }
+                        }
+                    }
+                }
+
+                if root.tab == 3 && root.captions-model.count > 0: InspectorSection {
+                    title: "Subtitles";
+
+                    Hint {
+                        text: "Subtitle files are what YouTube takes as closed captions: viewers can turn them on, and they can be translated.";
+                    }
+
+                    ButtonRow {
+                        PillButton {
+                            icon: @image-url("icons/file-down.svg");
+                            text: "Save SRT & VTT…";
+                            clicked => { root.save-subtitles(); }
+                        }
+                    }
+
+                    if root.captions-model.chapters: ButtonRow {
+                        PillButton {
+                            icon: @image-url("icons/copy.svg");
+                            text: "Copy YouTube Chapters";
+                            clicked => { root.copy-chapters(); }
+                        }
+                    }
+
+                    find := LineEdit {
+                        placeholder-text: "Find (e.g. a misheard name)";
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        replace := LineEdit {
+                            horizontal-stretch: 1;
+                            // The style's default minimum leaves no room for the button.
+                            min-width: 96px;
+                            placeholder-text: "Replace with";
+                            accepted => { root.replace-text(find.text, replace.text); }
+                        }
+                        PillButton {
+                            icon: @image-url("icons/replace.svg");
+                            text: "Replace";
+                            enabled: find.text != "" && replace.text != "";
+                            clicked => { root.replace-text(find.text, replace.text); }
+                        }
+                    }
+
+                    Hint {
+                        text: "Edit a line and press Return to save it. Replacements are remembered for the next transcripts.";
+                    }
+
+                    for row[i] in root.captions: Rectangle {
+                        height: line.preferred-height + 8px;
+                        border-radius: Theme.radius-small;
+                        background: row.selected ? Theme.accent.with-alpha(0.12) : transparent;
+                        line := VerticalLayout {
+                            y: 4px;
+                            spacing: 3px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                KindDot {
+                                    kind: row.kind;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: row.time + (row.kind == 1 ? " · Note" : row.kind == 2 ? " · Sound" : "");
+                                    font-size: Theme.font-small;
+                                    color: Theme.text-tertiary;
+                                    TouchArea {
+                                        clicked => { root.caption-select(i); }
+                                    }
+                                }
+                                Image {
+                                    width: 12px;
+                                    height: 12px;
+                                    source: @image-url("icons/x.svg");
+                                    colorize: Theme.text-tertiary;
+                                    accessible-role: button;
+                                    accessible-label: "Remove";
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.caption-delete(i); }
+                                    }
+                                }
+                            }
+                            LineEdit {
+                                text: row.text;
+                                accepted(t) => { root.caption-text(i, t); }
+                            }
+                        }
+                    }
+                }
+
+                if root.tab == 3: InspectorSection {
+                    title: "Camera";
 
                     if !root.camera.available: Hint {
                         text: "Turn on \"Record camera\" in Settings › Recording to show your webcam in a bubble over the video.";
@@ -394,63 +718,243 @@ export component VideoInspector inherits Rectangle {
                     }
                 }
 
-                if root.tab == 3: InspectorSection {
-                    title: "Captions";
+                // ---------- Audio ----------
+                if root.tab == 4: InspectorSection {
+                    title: "Music";
+                    separator: root.audio.music-count > 0;
 
-                    if root.camera.captions-note != "": Hint {
-                        text: root.camera.captions-note;
+                    if root.audio.music-count == 0: Hint {
+                        text: "Add a song or a music bed. It plays under your voice and gets quieter while you speak.";
                     }
 
-                    if root.camera.captions-busy != "": HorizontalLayout {
-                        spacing: 8px;
-                        Hint {
-                            horizontal-stretch: 1;
-                            text: root.camera.captions-busy;
+                    for row in root.music: Rectangle {
+                        height: info.preferred-height + 12px;
+                        border-radius: Theme.radius-small + 1px;
+                        background: row.selected ? Theme.accent.with-alpha(0.14) : pick.has-hover ? Theme.control-hover : transparent;
+                        border-width: row.selected ? 1px : 0px;
+                        border-color: Theme.accent.with-alpha(0.5);
+                        pick := TouchArea {
+                            clicked => { root.music-select(row.id); }
+                        }
+                        info := HorizontalLayout {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            y: 6px;
+                            spacing: 8px;
+                            Image {
+                                width: 14px;
+                                height: 14px;
+                                y: 2px;
+                                source: @image-url("icons/music.svg");
+                                colorize: Theme.green;
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text {
+                                    text: row.title;
+                                    font-size: Theme.font-body;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: row.detail;
+                                    font-size: Theme.font-small;
+                                    color: Theme.text-secondary;
+                                    overflow: elide;
+                                }
+                                if row.warning != "": Text {
+                                    text: row.warning;
+                                    font-size: Theme.font-small;
+                                    color: Theme.orange;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    ButtonRow {
+                        PillButton {
+                            icon: @image-url("icons/search.svg");
+                            text: "Free Music…";
+                            clicked => { root.music-find(); }
                         }
                         PillButton {
-                            text: "Cancel";
-                            clicked => { root.cancel-captions(); }
+                            icon: @image-url("icons/plus.svg");
+                            text: "Add File…";
+                            clicked => { root.music-add-file(); }
+                        }
+                    }
+                }
+
+                if root.tab == 4 && root.audio.has-selection: InspectorSection {
+                    title: "Selected Music";
+
+                    SliderRow {
+                        label: "Volume";
+                        minimum: -40;
+                        maximum: 6;
+                        step: 0.5;
+                        value: root.audio.volume;
+                        value-text: (round(root.audio.volume * 2) / 2) + " dB";
+                        changed(v) => { root.audio-edit("volume", v); }
+                    }
+
+                    SliderRow {
+                        label: "Fade in";
+                        minimum: 0;
+                        maximum: 10;
+                        step: 0.25;
+                        value: root.audio.fade-in;
+                        value-text: (round(root.audio.fade-in * 4) / 4) + " s";
+                        changed(v) => { root.audio-edit("fade-in", v); }
+                    }
+
+                    SliderRow {
+                        label: "Fade out";
+                        minimum: 0;
+                        maximum: 10;
+                        step: 0.25;
+                        value: root.audio.fade-out;
+                        value-text: (round(root.audio.fade-out * 4) / 4) + " s";
+                        changed(v) => { root.audio-edit("fade-out", v); }
+                    }
+
+                    ToggleRow {
+                        label: "Loop to the end of the video";
+                        checked: root.audio.looped;
+                        toggled(on) => { root.audio-edit("loop", on ? 1 : 0); }
+                    }
+
+                    Labeled {
+                        label: "Licence";
+                        ComboBox {
+                            model: root.licence-items;
+                            current-index: root.audio.licence;
+                            selected => { root.audio-edit("licence", self.current-index); }
+                        }
+
+                        if root.audio.licence-note != "": Hint {
+                            text: root.audio.licence-note;
                         }
                     }
 
-                    if root.camera.captions-model && root.camera.captions-busy == "": HorizontalLayout {
-                        alignment: start;
-                        PillButton {
-                            text: root.camera.captions-count > 0 ? "Generate Again" : "Generate Captions";
-                            clicked => { root.generate-captions(); }
-                        }
-                    }
-
-                    if root.camera.captions-count > 0: ToggleRow {
-                        label: "Show captions";
-                        checked: root.camera.captions-on;
-                        toggled(on) => { root.camera-edit("captions", on ? 1 : 0); }
-                    }
-
-                    if root.camera.captions-count > 0 && root.camera.captions-on: SliderRow {
-                        label: "Size";
-                        minimum: 50;
-                        maximum: 200;
-                        value: root.camera.captions-size * 100;
-                        value-text: round(root.camera.captions-size * 100) + "%";
-                        changed(v) => { root.camera-edit("caption-size", v / 100); }
-                    }
-
-                    if root.camera.captions-count > 0: Hint {
-                        text: "Fix a word by editing its line; Return saves it.";
-                    }
-
-                    for row[i] in root.captions: VerticalLayout {
-                        spacing: 2px;
+                    if root.audio.credit != "": Labeled {
+                        label: "Credit";
                         Text {
-                            text: row.time;
-                            font-size: Theme.font-small;
-                            color: Theme.text-tertiary;
+                            text: root.audio.credit;
+                            font-size: Theme.font-small + 1px;
+                            color: Theme.text;
+                            wrap: word-wrap;
                         }
-                        LineEdit {
-                            text: row.text;
-                            accepted(t) => { root.caption-text(i, t); }
+                    }
+
+                    ButtonRow {
+                        PillButton {
+                            icon: @image-url("icons/trash-2.svg");
+                            text: "Remove Music";
+                            clicked => { root.music-remove(); }
                         }
+                    }
+                }
+
+                if root.tab == 4 && root.audio.has-voice: InspectorSection {
+                    title: "Voice";
+
+                    SliderRow {
+                        label: "Level";
+                        minimum: -12;
+                        maximum: 12;
+                        step: 0.5;
+                        value: root.audio.voice-gain;
+                        value-text: (root.audio.voice-gain > 0 ? "+" : "") + (round(root.audio.voice-gain * 2) / 2) + " dB";
+                        changed(v) => { root.audio-edit("voice-gain", v); }
+                    }
+
+                    ToggleRow {
+                        label: "Reduce background noise";
+                        checked: root.audio.denoise;
+                        toggled(on) => { root.audio-edit("denoise", on ? 1 : 0); }
+                    }
+                }
+
+                if root.tab == 4 && root.audio.has-voice: InspectorSection {
+                    title: "Mix";
+
+                    ToggleRow {
+                        label: "Lower music under speech";
+                        checked: root.audio.ducking;
+                        toggled(on) => { root.audio-edit("ducking", on ? 1 : 0); }
+                    }
+
+                    if root.audio.ducking: SliderRow {
+                        label: "By";
+                        minimum: 3;
+                        maximum: 30;
+                        step: 1;
+                        value: root.audio.ducking-amount;
+                        value-text: round(root.audio.ducking-amount) + " dB";
+                        changed(v) => { root.audio-edit("ducking-amount", v); }
+                    }
+
+                    if root.audio.speech-note != "": Hint {
+                        text: root.audio.speech-note;
+                    }
+
+                    if root.audio.can-detect: ButtonRow {
+                        PillButton {
+                            icon: @image-url("icons/audio-lines.svg");
+                            text: root.audio.speech-busy ? "Listening…" : "Find Speech";
+                            enabled: !root.audio.speech-busy;
+                            clicked => { root.detect-speech(); }
+                        }
+                    }
+                }
+
+                if root.tab == 4: InspectorSection {
+                    title: "Loudness";
+                    separator: root.audio.credits != "" || root.audio.warnings != "";
+
+                    ToggleRow {
+                        label: "Normalize for YouTube (−14 LUFS)";
+                        checked: root.audio.loudness;
+                        toggled(on) => { root.audio-edit("loudness", on ? 1 : 0); }
+                    }
+
+                    Hint {
+                        text: root.audio.loudness ? "The export is measured and evened out to −14 LUFS with peaks below −1.5 dBTP, so YouTube plays it as loud as other videos without turning it down." : "Leaves the level as recorded.";
+                    }
+                }
+
+                if root.tab == 4 && (root.audio.credits != "" || root.audio.warnings != ""): InspectorSection {
+                    title: "Credits";
+                    separator: false;
+
+                    if root.audio.warnings != "": Text {
+                        text: root.audio.warnings;
+                        font-size: Theme.font-small;
+                        color: Theme.orange;
+                        wrap: word-wrap;
+                    }
+
+                    if root.audio.credits != "": Text {
+                        text: root.audio.credits;
+                        font-size: Theme.font-small + 1px;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+
+                    if root.audio.credits != "": ButtonRow {
+                        PillButton {
+                            icon: @image-url("icons/copy.svg");
+                            text: "Copy Credits";
+                            clicked => { root.copy-credits(); }
+                        }
+                    }
+
+                    if root.audio.credits != "": Hint {
+                        text: "Paste them into the video description.";
                     }
                 }
             }
