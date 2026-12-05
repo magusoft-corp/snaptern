@@ -1,5 +1,21 @@
 //! Offline ML features. Models load lazily on first use and are freed when idle.
 //! CONTRACT (owned by the ml agent — keep these signatures stable):
+//!
+//! Speech (16 kHz mono f32 from `read`, which fills the buffer and returns how many samples
+//! it wrote, 0 at the end; one streaming pass holding at most ~30 s of audio; `progress`
+//! gets 0–1 and returning false stops early with what was done so far):
+//! - `SPEECH_SAMPLE_RATE: u32`, `SpeechEngine { Parakeet, Whisper }` with `label()`, and
+//!   `speech_engine() -> Option<SpeechEngine>` (Parakeet, else Whisper, else none installed).
+//! - `ModelFile { name, url, sha256, size }`, `PARAKEET_DIR`, `PARAKEET_FILES`,
+//!   `PARAKEET_CREDIT` (CC BY 4.0 attribution) and `parakeet_install_dir()` (where the app
+//!   downloads the model).
+//! - `Transcript { words, speech, engine, language }`: words in absolute seconds with their
+//!   punctuation, voice-detection regions in seconds, the engine used and an ISO 639-1 guess.
+//! - `detect_speech(read, total_seconds, progress) -> Vec<(f64, f64)>`: voice detection
+//!   only, no model needed.
+//! - `transcribe_speech(read, total_seconds, progress) -> Result<Transcript, MlError>`:
+//!   voice detection, then the speech transcribed with the best installed engine
+//!   (`MlError::ModelMissing` when there is none).
 
 use image::RgbaImage;
 use snaptern_core::Rect;
@@ -48,8 +64,10 @@ mod captions;
 mod detection;
 mod layout;
 mod ocr;
+mod parakeet;
 mod runtime;
 mod sensitive;
+mod speech;
 
 pub use background::{BackgroundPreference, remove_background, remove_background_with};
 pub use captions::{
@@ -60,6 +78,10 @@ pub use layout::lines_to_text;
 pub use ocr::{OcrOptions, recognize_text_with};
 pub use runtime::{model_dirs, release_models, runtime_path};
 pub use sensitive::find_sensitive;
+pub use speech::{
+    ModelFile, PARAKEET_CREDIT, PARAKEET_DIR, PARAKEET_FILES, SPEECH_SAMPLE_RATE, SpeechEngine,
+    Transcript, detect_speech, parakeet_install_dir, speech_engine, transcribe_speech,
+};
 
 /// Whether the detector and a default recognizer are installed.
 pub fn ocr_available() -> bool {

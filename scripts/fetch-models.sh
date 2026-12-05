@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Fetch the offline bundle during packaging or development. Runtime never downloads models.
+# Fetch the offline bundle during packaging or development. Runtime never downloads models,
+# except the optional speech model when the user asks for it (crates/ml PARAKEET_FILES).
+# lite and full: OCR and background removal. speech: Parakeet TDT 0.6B v3 (about 670 MB).
 set -euo pipefail
 bundle=${1:-lite}
-case "$bundle" in lite|full) ;; *) echo "usage: $0 [lite|full] [dest]" >&2; exit 2 ;; esac
+case "$bundle" in lite|full|speech) ;; *) echo "usage: $0 [lite|full|speech] [dest]" >&2; exit 2 ;; esac
 [[ $# -le 2 ]] || exit 2
 dest=${2:-"$(cd "$(dirname "$0")/.." && pwd)/models"}
 mkdir -p "$dest"
@@ -20,6 +22,20 @@ fetch() {
     if [[ $(digest "$temp/$name") != "$sha" ]]; then echo "SHA-256 mismatch for $name" >&2; exit 1; fi
     mv -f "$temp/$name" "$dest/$name"
 }
+
+if [[ $bundle == speech ]]; then
+    hf=https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce
+    dir=parakeet-tdt-0.6b-v3
+    mkdir -p "$temp/$dir" "$dest/$dir" "$temp/licenses" "$dest/licenses"
+    fetch $dir/encoder-model.int8.onnx 6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09 \
+        $hf/encoder-model.int8.onnx
+    fetch $dir/decoder_joint-model.int8.onnx eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70 \
+        $hf/decoder_joint-model.int8.onnx
+    fetch $dir/vocab.txt d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d $hf/vocab.txt
+    fetch licenses/Parakeet.txt d557539df68e771cc1eedcc91d13f70fca930e508d11eedcafa4b15db49e3744 \
+        https://raw.githubusercontent.com/spdx/license-list-data/v3.25.0/text/CC-BY-4.0.txt
+    exit 0
+fi
 
 rec=https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages
 recognizer() {
