@@ -14,14 +14,16 @@ Open the [latest release](https://github.com/magusoft-corp/snaptern/releases/lat
 
 | Package | Use it when |
 |---|---|
-| `.msi` installer | You want Snaptern in the Start menu, installed to `C:\Program Files\Snaptern`. |
+| `.msi` installer | You want Snaptern in the Start menu, installed to `C:\Program Files\Snaptern` for everyone on this PC. |
 | Portable `.zip` | You want to run Snaptern from any folder without installing it. |
+
+The installer also adds Snaptern to **Open with** for images, without changing your default apps.
 
 ## First launch
 
 The packages are not yet signed with a paid certificate, so Windows SmartScreen may warn you.
 Choose **More info › Run anyway**.
-The first launch turns on **Open at login**, which you can change in Settings.
+The welcome window lists the shortcuts and has an **Open at login** switch, on by default, which you can change later in **Settings › General**.
 
 ## Where things are saved
 
@@ -29,6 +31,12 @@ The first launch turns on **Open at login**, which you can change in Settings.
 - Recordings: `Videos\Screen Recordings`.
 
 You can change both folders in [Settings](../../docs/settings/).
+
+## Updates
+
+Snaptern updates itself: when a new version is ready, choose **Restart to Update** or **Install on Quit** (see [Settings](../../docs/settings/)).
+With the MSI, Windows asks for permission to install the update.
+The portable zip replaces its own folder, so keep it in a folder your account can change.
 
 ## Command-line tools
 

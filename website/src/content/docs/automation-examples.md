@@ -41,7 +41,7 @@ Goal: a 16:9 launch graphic of the sign-up page with the call to action spotligh
 
    ```bash
    snaptern-cli annotate signup.png --spec examples/agents/hero-screenshot.json -o hero.png
-   snaptern-cli convert hero.png hero.webp --quality 85
+   snaptern-cli convert hero.png hero.avif --quality 60
    ```
 
 The capture is at 2x (2880×1800), so coordinates are in those pixels; `scale: 0.5` exports a 1x-sized image.
@@ -79,8 +79,9 @@ The first export burns in the overlays, so the GIF made from `demo.mp4` has them
 - One message per image: a spotlight or box, one arrow, one short headline. Numbered steps for flows.
 - Check headline colors with `color_contrast`; aim for WCAG AA (4.5:1) or APCA Lc 60+.
 - Run `redact_sensitive` on real data before anything leaves the machine.
-- Aspect ratios: `16:9` for websites, slides and YouTube; `1:1` or `4:5` for social posts; `1.91:1` style link previews can use a crop plus `16:9`.
+- Aspect ratios: `16:9` for websites, slides and YouTube; `1:1` or `4:5` for social posts; `1.91:1` for link previews.
 - Name outputs (`output`) when the user will look for them; otherwise read the returned `path`.
 - Videos: record longer than needed, then trim; keep GIFs short (under 15 s), 10–15 fps, 480–720 px high.
+- Tutorials: record with `microphone: true`, add `captions` and step `notes` for the silent parts, and put the returned `credits` and `chapters` in the video description.
 
 A ready-made prompt for a launch graphic is in [examples/agents/launch-graphic-prompt.md](https://github.com/magusoft-corp/snaptern/blob/master/examples/agents/launch-graphic-prompt.md).
