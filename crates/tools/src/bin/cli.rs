@@ -10,8 +10,8 @@ use serde_json::Value;
 use snaptern_tools::image_ops::{self, ImageResult};
 use snaptern_tools::mcp::tools;
 use snaptern_tools::spec::{
-    BackdropSpec, BorderSpec, CameraSpec, CursorSpec, ImageSpec, OverlaySpec, VideoStyleSpec,
-    ZoomSpec,
+    BackdropSpec, BorderSpec, CameraSpec, CursorSpec, ImageSpec, MusicSpec, NoteSpec, OverlaySpec,
+    SoundSpec, VideoStyleSpec, ZoomSpec,
 };
 use snaptern_tools::video_ops::{self, VideoResult};
 use std::io::Read;
@@ -243,8 +243,18 @@ enum Cmd {
         /// Drop the audio track.
         #[arg(long)]
         mute: bool,
+        /// Also save the captions as .srt and .vtt next to the output and add them as a
+        /// subtitle track viewers can turn on.
+        #[arg(long)]
+        subtitles: bool,
+        /// Step notes for the parts nobody narrates: file, inline JSON or - (array of
+        /// {"start", "end", "text"}, or {"notes": [...]}).
+        #[arg(long)]
+        notes: Option<String>,
         #[command(flatten)]
         style: VideoStyleArgs,
+        #[command(flatten)]
+        sound: Box<SoundArgs>,
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
@@ -449,9 +459,98 @@ struct VideoStyleArgs {
     /// Leave out the keyboard shortcuts (shown when <video>.keys.json exists).
     #[arg(long)]
     no_keystrokes: bool,
-    /// Burn in captions transcribed from the speech (needs the Whisper model).
+    /// Burn in captions transcribed from the speech on this computer (needs the speech
+    /// model; see docs/AUTOMATION.md).
     #[arg(long)]
     captions: bool,
+    /// Caption line rules: standard (two lines of 42 characters), bbc (two lines of 37) or
+    /// short (one line, for vertical videos).
+    #[arg(long)]
+    caption_rules: Option<String>,
+    /// Where step notes show: top (default) or bottom.
+    #[arg(long)]
+    notes_position: Option<String>,
+}
+
+#[derive(Args)]
+struct SoundArgs {
+    /// Music under the whole video, looped (more tracks and options: --sound).
+    #[arg(long)]
+    music: Option<PathBuf>,
+    /// Music level in dB (default -10).
+    #[arg(long, allow_negative_numbers = true)]
+    music_volume: Option<f32>,
+    /// Music licence: cc0, pdm, by, by-sa, library, youtube, own… (default: the licence
+    /// saved next to the track).
+    #[arg(long)]
+    music_licence: Option<String>,
+    /// Track title for the credit (default: the saved licence's, else the file name).
+    #[arg(long)]
+    music_title: Option<String>,
+    /// Who made the track, for the credit (CC BY asks for it).
+    #[arg(long)]
+    music_artist: Option<String>,
+    /// Keep the music level while someone speaks.
+    #[arg(long)]
+    no_ducking: bool,
+    /// How much quieter the music gets under speech, in dB (default 14).
+    #[arg(long)]
+    ducking_db: Option<f32>,
+    /// Voice level change in dB, -12 to 12.
+    #[arg(long, allow_negative_numbers = true)]
+    voice_gain: Option<f32>,
+    /// Reduce steady background noise in the voice.
+    #[arg(long)]
+    denoise: bool,
+    /// Normalise the loudness to LUFS (YouTube: -14, the value when none is given).
+    #[arg(
+        long,
+        num_args = 0..=1,
+        default_missing_value = "-14",
+        allow_negative_numbers = true
+    )]
+    loudness: Option<f32>,
+    /// Caption the music where nobody speaks.
+    #[arg(long)]
+    music_captions: bool,
+    /// Full sound settings: file, inline JSON or - (see `snaptern-cli schema sound`); the
+    /// flags above are added to it.
+    #[arg(long)]
+    sound: Option<String>,
+}
+
+impl SoundArgs {
+    fn spec(&self) -> anyhow::Result<SoundSpec> {
+        let mut spec: SoundSpec = match &self.sound {
+            Some(arg) => load_json(arg)?,
+            None => SoundSpec::default(),
+        };
+        if let Some(path) = &self.music {
+            spec.music.push(MusicSpec {
+                path: path.clone(),
+                volume_db: self.music_volume,
+                licence: self.music_licence.clone(),
+                title: self.music_title.clone(),
+                artist: self.music_artist.clone(),
+                ..MusicSpec::default()
+            });
+        } else if self.music_volume.is_some()
+            || self.music_licence.is_some()
+            || self.music_title.is_some()
+            || self.music_artist.is_some()
+        {
+            bail!("--music-volume, --music-licence, --music-title and --music-artist need --music");
+        }
+        if self.no_ducking {
+            spec.ducking = Some(false);
+        }
+        spec.ducking_db = self.ducking_db.or(spec.ducking_db);
+        spec.voice_gain_db = self.voice_gain.or(spec.voice_gain_db);
+        spec.denoise |= self.denoise;
+        spec.loudness = self.loudness.or(spec.loudness);
+        spec.music_captions |= self.music_captions;
+        Ok(spec)
+    }
 }
 
 impl VideoStyleArgs {
@@ -497,6 +596,9 @@ impl VideoStyleArgs {
                 }),
             keystrokes: self.no_keystrokes.then_some(false),
             captions: self.captions,
+            caption_rules: self.caption_rules.clone(),
+            notes: Vec::new(),
+            notes_position: self.notes_position.clone(),
         }
     }
 }
@@ -513,7 +615,13 @@ fn main() {
         eprintln!("error: internal error: {message}{location}");
         std::process::exit(1);
     }));
-    let cli = Cli::parse();
+    // Debug builds need about 1 MB of stack to build the parser: all of Windows' main thread.
+    let cli = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(Cli::parse)
+        .expect("start the argument parser")
+        .join()
+        .unwrap_or_else(|_| std::process::exit(1));
     if let Err(e) = run(cli) {
         eprintln!("error: {e:#}");
         std::process::exit(1);
@@ -806,13 +914,20 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             size,
             fps,
             mute,
+            subtitles,
+            notes,
             style,
+            sound,
             output,
         } => {
             let overlays = match overlays {
                 Some(arg) => load_overlays(&arg)?,
                 None => Vec::new(),
             };
+            let mut style = style.spec();
+            if let Some(arg) = notes {
+                style.notes = load_notes(&arg)?;
+            }
             let params = video_ops::EditParams {
                 input,
                 start,
@@ -823,8 +938,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 size,
                 fps,
                 mute,
+                subtitles,
                 output,
-                style: style.spec(),
+                style,
+                sound: sound.spec()?,
             };
             emit_video(json, &video_ops::edit(&params)?)
         }
@@ -1090,6 +1207,16 @@ fn load_overlays(arg: &str) -> anyhow::Result<Vec<OverlaySpec>> {
         .context("overlays do not match the format (see `snaptern-cli schema overlays`)")
 }
 
+fn load_notes(arg: &str) -> anyhow::Result<Vec<NoteSpec>> {
+    let mut value = read_json_arg(arg)?;
+    if let Some(list) = value.get_mut("notes") {
+        value = list.take();
+    }
+    serde_json::from_value(value).context(
+        "notes do not match the format: [{\"start\": 6, \"end\": 9, \"text\": \"Click Export\"}]",
+    )
+}
+
 fn infer_target(target: Option<String>, window: Option<u32>, region: Option<[i32; 4]>) -> String {
     target.unwrap_or_else(|| {
         if window.is_some() {
@@ -1127,13 +1254,25 @@ fn emit_image(json: bool, result: &ImageResult) -> anyhow::Result<()> {
 fn emit_video(json: bool, result: &VideoResult) -> anyhow::Result<()> {
     warn(&result.warnings);
     emit(json, result, |r| {
-        format!(
+        let mut text = format!(
             "{}\t{}x{}\t{:.2} s",
             r.path.display(),
             r.width,
             r.height,
             r.duration
-        )
+        );
+        for path in &r.subtitles {
+            text.push_str(&format!("\n{}", path.display()));
+        }
+        if let Some(credits) = &r.credits {
+            text.push_str(&format!(
+                "\n\nMusic credits for the description:\n{credits}"
+            ));
+        }
+        if let Some(chapters) = &r.chapters {
+            text.push_str(&format!("\n\nChapters:\n{chapters}"));
+        }
+        text
     })
 }
 
@@ -1269,6 +1408,34 @@ mod tests {
     #[test]
     fn cli_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn sound_levels_take_negative_numbers_but_not_the_next_flag() {
+        let edit = |args: &[&str]| {
+            let cli =
+                Cli::try_parse_from([&["snaptern-cli", "video-edit", "in.mp4"], args].concat())
+                    .unwrap();
+            let Cmd::VideoEdit {
+                subtitles, sound, ..
+            } = cli.command
+            else {
+                panic!("not video-edit");
+            };
+            (subtitles, sound.loudness, sound.music_volume)
+        };
+        assert_eq!(
+            edit(&["--loudness", "--subtitles"]),
+            (true, Some(-14.0), None)
+        );
+        assert_eq!(
+            edit(&["--loudness", "-16", "--music-volume", "-20"]),
+            (false, Some(-16.0), Some(-20.0))
+        );
+        assert_eq!(
+            edit(&["--subtitles", "--loudness"]),
+            (true, Some(-14.0), None)
+        );
     }
 
     #[test]

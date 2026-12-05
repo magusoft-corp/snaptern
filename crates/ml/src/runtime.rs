@@ -116,6 +116,8 @@ impl Models {
                             .with_telemetry(false)
                             .build()?,
                     );
+                    // Not fatal: without it each session falls back to its own arena.
+                    let _ = tensor_memory::register(self.environment.as_ref().unwrap());
                 }
                 let mut builder = Session::builder(self.environment.as_ref().unwrap())?
                     .with_intra_threads(num_cpus::get_physical().min(num_cpus::get()).max(1))?
@@ -128,6 +130,9 @@ impl Models {
                             .with_arena_allocator(false)
                             .build()])?
                         .with_memory_pattern(false)?;
+                }
+                if tensor_memory::REGISTERED.load(std::sync::atomic::Ordering::Relaxed) {
+                    builder = builder.with_env_allocators()?;
                 }
                 let session = builder
                     .commit_from_file(path)
@@ -161,6 +166,108 @@ impl Models {
         self.sessions.clear();
         self.dictionaries.clear();
         // ort allows one environment per process. It must survive session eviction.
+    }
+}
+
+/// ONNX Runtime's tensors, allocated through Rust's global allocator.
+///
+/// Its own CPU allocator uses the C heap, and on macOS the C heap keeps every freed large
+/// block cached and counted in the footprint for the life of the process. One OCR pass on a
+/// Retina screenshot allocates hundreds of MB of feature maps, so the app kept that much
+/// after every capture. The global allocator maps large blocks from the OS and returns them
+/// on free.
+mod tensor_memory {
+    use ort::{
+        AsPointer,
+        environment::Environment,
+        memory::{AllocationDevice, AllocatorType, MemoryInfo, MemoryType},
+        sys::{OrtAllocator, OrtMemoryInfo},
+    };
+    use std::{
+        alloc::Layout,
+        ffi::c_void,
+        sync::atomic::{AtomicBool, AtomicPtr, Ordering},
+    };
+
+    /// ONNX Runtime's own CPU allocator aligns to 64 bytes for its SIMD kernels.
+    /// Each block also starts with its size, which `free` needs to rebuild the layout.
+    const ALIGN: usize = 64;
+
+    pub(super) static REGISTERED: AtomicBool = AtomicBool::new(false);
+    static INFO: AtomicPtr<OrtMemoryInfo> = AtomicPtr::new(std::ptr::null_mut());
+
+    fn layout(size: usize) -> Option<Layout> {
+        Layout::from_size_align(size.checked_add(ALIGN)?, ALIGN).ok()
+    }
+
+    unsafe extern "system" fn alloc(_: *mut OrtAllocator, size: usize) -> *mut c_void {
+        let Some(layout) = layout(size) else {
+            return std::ptr::null_mut();
+        };
+        // SAFETY: the layout has a non-zero size.
+        let base = unsafe { std::alloc::alloc(layout) };
+        if base.is_null() {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: the block is at least ALIGN bytes and aligned for usize.
+        unsafe {
+            base.cast::<usize>().write(size);
+            base.add(ALIGN).cast()
+        }
+    }
+
+    unsafe extern "system" fn free(_: *mut OrtAllocator, ptr: *mut c_void) {
+        if ptr.is_null() {
+            return;
+        }
+        // SAFETY: `ptr` came from `alloc`, which put the size ALIGN bytes before it.
+        unsafe {
+            let base = ptr.cast::<u8>().sub(ALIGN);
+            let size = base.cast::<usize>().read();
+            std::alloc::dealloc(base, layout(size).unwrap());
+        }
+    }
+
+    unsafe extern "system" fn memory_info(_: *const OrtAllocator) -> *const OrtMemoryInfo {
+        INFO.load(Ordering::Acquire)
+    }
+
+    unsafe extern "system" fn reserve(this: *const OrtAllocator, size: usize) -> *mut c_void {
+        unsafe { alloc(this.cast_mut(), size) }
+    }
+
+    /// Makes `environment` hand out tensor memory from [`alloc`]; sessions opt in with
+    /// `with_env_allocators`.
+    pub(super) fn register(environment: &Environment) -> Result<(), crate::MlError> {
+        let info = MemoryInfo::new(
+            AllocationDevice::CPU,
+            0,
+            AllocatorType::Device,
+            MemoryType::Default,
+        )?;
+        INFO.store(info.ptr().cast_mut(), Ordering::Release);
+        // Both live as long as the environment, which is never dropped.
+        std::mem::forget(info);
+        let allocator = Box::leak(Box::new(OrtAllocator {
+            Alloc: Some(alloc),
+            Free: Some(free),
+            Info: Some(memory_info),
+            Reserve: Some(reserve),
+            // SAFETY: the remaining optional callbacks may be null.
+            ..unsafe { OrtAllocator::default() }
+        }));
+        // SAFETY: the environment and allocator pointers are valid and the allocator is never freed.
+        let status =
+            unsafe { (ort::api().RegisterAllocator)(environment.ptr().cast_mut(), allocator) };
+        if !status.0.is_null() {
+            // SAFETY: a non-null status is owned by the caller.
+            unsafe { (ort::api().ReleaseStatus)(status.0) };
+            return Err(crate::MlError::Other(
+                "ONNX Runtime rejected the tensor allocator".into(),
+            ));
+        }
+        REGISTERED.store(true, Ordering::Relaxed);
+        Ok(())
     }
 }
 

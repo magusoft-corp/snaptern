@@ -5,8 +5,8 @@ use snaptern_core::cursor::Click;
 use snaptern_core::video::{ExportOptions, VideoFormat, VideoProject};
 use snaptern_core::{Annotation, Rect, Shape, Style, TimeRange};
 use snaptern_media::{
-    ExportMethod, FrameReader, FrameReaderOptions, MediaError, export, export_method,
-    extract_frame, keyframes, probe, thumbnails,
+    ExportMethod, FrameReader, FrameReaderOptions, MediaError, audio_duration, export,
+    export_method, extract_frame, keyframes, probe, thumbnails,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -155,6 +155,41 @@ fn probe_and_keyframes() {
             .all(|(a, b)| (a - b).abs() < 0.05)
     );
     assert!(probe(&dir.path().join("missing.mp4")).is_err());
+}
+
+#[test]
+fn sound_files_have_a_length() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("pad.wav");
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=220:sample_rate=48000:duration=3",
+        wav.to_str().unwrap(),
+    ]);
+    assert!(probe(&wav).is_err(), "probe is for videos");
+    assert!((audio_duration(&wav).unwrap() - 3.0).abs() < 0.05);
+    let video = clip(dir.path(), "a.mp4", "320x240", 2.0);
+    assert!((audio_duration(&video).unwrap() - 2.0).abs() < 0.1);
+    let silent = dir.path().join("silent.mp4");
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=64x64:r=10",
+        "-t",
+        "1",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        silent.to_str().unwrap(),
+    ]);
+    assert!(audio_duration(&silent).is_err(), "no sound");
 }
 
 #[test]

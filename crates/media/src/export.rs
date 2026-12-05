@@ -1,7 +1,9 @@
 //! Export: stream-copied trims, or one ffmpeg filter graph for cuts, markups, resizing and format changes.
 
+use crate::audio_mix::{AudioMix, Loudness, MEASURE_SHARE};
 use crate::encoders::{H264Encoder, h264_encoder, has_encoder, webm_codec_args, webm_encoder};
 use crate::process::{FfmpegProcess, SpawnOptions};
+use crate::subtitle_track::SubtitleTrack;
 use crate::{MediaError, MediaInfo, OverlayFn, ProgressFn, probe};
 use image::RgbaImage;
 use snaptern_core::cursor::{RIPPLE_SECONDS, RIPPLE_STEPS, ripple, ripple_radius};
@@ -28,7 +30,9 @@ pub enum ExportMethod {
 ///
 /// Styled projects (`VideoProject::is_styled`) always re-encode through [`crate::export_composed`].
 /// A trim is stream-copied when there are no cuts, no visible markups inside the kept range,
-/// no resize or frame-rate change, and the source codecs fit the target container.
+/// no resize or frame-rate change, no soundtrack processing (music, voice level, noise
+/// reduction or loudness, unless the export is muted), and the source codecs fit the target
+/// container. Subtitles don't prevent a stream copy.
 /// MP4 trims are frame-accurate even when the start is not on a keyframe: the preceding GOP
 /// is copied and an edit list hides it (honoured by browsers, QuickTime, VLC, ffmpeg).
 /// WebM has no edit lists, so a WebM trim is copied only when it starts on a keyframe.
@@ -57,7 +61,7 @@ fn can_stream_copy(
     info: &MediaInfo,
     keyframes: Option<&[f64]>,
 ) -> bool {
-    if project.is_styled() {
+    if project.is_styled() || (project.soundtrack.is_active() && !options.mute) {
         return false;
     }
     let segments = project.segments();
@@ -445,12 +449,36 @@ pub fn export(
         keep: false,
     };
     let total: f64 = segments.iter().map(|(s, e)| e - s).sum();
+    let subtitles = SubtitleTrack::prepare(project, options)?;
     match export_method(project, options, &info, keyframes.as_deref()) {
         ExportMethod::StreamCopy => {
-            let args = stream_copy_args(&project.source, segments[0], options, &part.path);
-            run(&args, total, progress, 0.0, 1.0)?;
+            // ffmpeg's output seek (WebM) drops subtitle cues before it without moving the
+            // others, so such a trim gets its subtitle track in a second copying pass.
+            let out_seek = options.format == VideoFormat::Webm && segments[0].0 > EPS;
+            let (now, later) = match subtitles.as_ref() {
+                Some(subs) if out_seek => (None, Some(subs)),
+                subs => (subs, None),
+            };
+            let args = stream_copy_args(&project.source, segments[0], options, now, &part.path);
+            let copied = if later.is_some() { 0.9 } else { 1.0 };
+            run(&args, total, progress, 0.0, copied)?;
+            if let Some(subs) = later {
+                let with_subs = PartialOutput {
+                    path: part.path.with_extension("subtitles.part"),
+                    keep: false,
+                };
+                let mut a = vec![s("-i"), part.path.to_string_lossy().into_owned()];
+                a.extend(subs.input_args());
+                a.extend([s("-map"), s("0"), s("-c"), s("copy")]);
+                a.extend(subs.output_args(1, options.format));
+                a.extend([s("-f"), s("webm"), s("-y")]);
+                a.push(with_subs.path.to_string_lossy().into_owned());
+                run(&a, total, progress, copied, 1.0)?;
+                std::fs::rename(&with_subs.path, &part.path)?;
+            }
         }
         ExportMethod::Reencode { .. } => {
+            let mix = AudioMix::plan(project, options, total, info.has_audio)?;
             let dir = tempfile::Builder::new()
                 .prefix("snaptern-export-")
                 .tempdir()?;
@@ -462,16 +490,26 @@ pub fn export(
                 dir.path(),
             )?;
             let clicks = build_click_layers(project, info.height, dir.path())?;
-            let job = Job {
+            let mut job = Job {
                 source: &project.source,
                 info: &info,
                 options,
                 segments: &segments,
                 layers: &layers,
                 clicks: &clicks,
+                mix: mix.as_ref(),
+                loudness: Loudness::Off,
+                subtitles: subtitles.as_ref(),
                 output: &part.path,
                 total,
+                from: 0.0,
             };
+            if let Some(mix) = &mix
+                && mix.measures()
+            {
+                job.loudness = job.measure(mix, progress)?;
+                job.from = MEASURE_SHARE;
+            }
             match options.format {
                 VideoFormat::Gif => job.gif(dir.path(), progress)?,
                 VideoFormat::Mp4 => {
@@ -492,6 +530,9 @@ pub fn export(
     }
     std::fs::rename(&part.path, output)?;
     part.keep = true;
+    if let Some(subtitles) = &subtitles {
+        subtitles.write_sidecars(output)?;
+    }
     progress(1.0);
     Ok(())
 }
@@ -500,6 +541,7 @@ fn stream_copy_args(
     source: &Path,
     (start, end): (f64, f64),
     options: &ExportOptions,
+    subtitles: Option<&SubtitleTrack>,
     out: &Path,
 ) -> Vec<String> {
     let webm = options.format == VideoFormat::Webm;
@@ -509,6 +551,9 @@ fn stream_copy_args(
         a.extend([s("-ss"), t(start)]);
     }
     a.extend([s("-i"), source.to_string_lossy().into_owned()]);
+    if let Some(subs) = subtitles {
+        a.extend(subs.input_args());
+    }
     // WebM (start is a keyframe): output seek drops packets before it exactly. An input seek
     // would back off by the Opus pre-roll and land on the previous keyframe.
     if start > EPS && webm {
@@ -519,6 +564,9 @@ fn stream_copy_args(
         a.extend([s("-map"), s("0:a:0?")]);
     }
     a.extend([s("-c"), s("copy"), s("-map_metadata"), s("0")]);
+    if let Some(subs) = subtitles {
+        a.extend(subs.output_args(1, options.format));
+    }
     match options.format {
         VideoFormat::Webm => {
             a.extend([s("-avoid_negative_ts"), s("make_zero"), s("-f"), s("webm")])
@@ -536,13 +584,59 @@ struct Job<'a> {
     segments: &'a [(f64, f64)],
     layers: &'a [OverlayLayer],
     clicks: &'a [ClickLayer],
+    /// Music, ducking and loudness when the soundtrack is active.
+    mix: Option<&'a AudioMix>,
+    loudness: Loudness,
+    subtitles: Option<&'a SubtitleTrack>,
     output: &'a Path,
     total: f64,
+    /// Progress the encode starts from (after a loudness measuring pass).
+    from: f32,
 }
 
 impl Job<'_> {
-    fn with_audio(&self) -> bool {
+    /// The source's sound goes into the output (on its own or under the mix).
+    fn voice(&self) -> bool {
         self.info.has_audio && !self.options.mute && self.options.format != VideoFormat::Gif
+    }
+
+    /// The kept segments' sound alone, each padded or cut to its length and concatenated to
+    /// `[voice]`: the sound `base_graph` sends to `[abase]`, without decoding any video.
+    fn voice_graph(&self) -> (Vec<String>, String) {
+        let mut inputs = Vec::new();
+        let mut g = String::new();
+        let n = self.segments.len();
+        for (i, &(start, end)) in self.segments.iter().enumerate() {
+            if start > EPS {
+                inputs.extend([s("-ss"), t(start)]);
+            }
+            let len = t(end - start);
+            inputs.extend([
+                s("-t"),
+                len.clone(),
+                s("-i"),
+                self.source.to_string_lossy().into_owned(),
+            ]);
+            g.push_str(&format!(
+                "[{i}:a:0]asetpts=PTS-STARTPTS,apad=whole_dur={len},atrim=end={len}[a{i}];"
+            ));
+        }
+        for i in 0..n {
+            g.push_str(&format!("[a{i}]"));
+        }
+        g.push_str(&format!("concat=n={n}:v=0:a=1[voice]"));
+        (inputs, g)
+    }
+
+    /// Loudness measuring pass over the same sound the export will mix.
+    fn measure(&self, mix: &AudioMix, progress: ProgressFn) -> Result<Loudness, MediaError> {
+        let range = (0.0, MEASURE_SHARE);
+        if self.voice() {
+            let (inputs, graph) = self.voice_graph();
+            mix.measure(inputs, &graph, self.segments.len(), progress, range)
+        } else {
+            mix.measure(Vec::new(), "", 0, progress, range)
+        }
     }
 
     /// One input per kept segment (fast seek, decodes only what is kept), then the overlay images.
@@ -574,7 +668,7 @@ impl Job<'_> {
     /// with audio, `[abase]`.
     fn base_graph(&self) -> String {
         let n = self.segments.len();
-        let audio = self.with_audio();
+        let audio = self.voice();
         let mut g = String::new();
         if n == 1 {
             g.push_str("[0:v:0]setpts=PTS-STARTPTS[vcat];");
@@ -681,11 +775,38 @@ impl Job<'_> {
         let (ow, oh) = output_size(self.info, self.options);
         let mut a = encoder.map(|e| e.global_args()).unwrap_or_default();
         self.inputs(&mut a);
+        let music = self.input_count();
+        let mut subtitles = music;
+        if let Some(mix) = self.mix {
+            a.extend(mix.input_args());
+            subtitles += mix.input_count();
+        }
+        if let Some(subs) = self.subtitles {
+            a.extend(subs.input_args());
+        }
         let upload = encoder.map_or("format=yuv420p", |e| e.upload_filter());
-        let graph = format!("{};[vbase]{upload}[vout]", self.base_graph());
+        let mut graph = format!("{};[vbase]{upload}[vout]", self.base_graph());
+        let sound = match self.mix {
+            Some(mix) => {
+                let voice = self.voice().then_some("abase");
+                graph.push(';');
+                graph.push_str(&mix.graph(voice, music, self.loudness));
+                Some("[aout]")
+            }
+            None => self.voice().then_some("[abase]"),
+        };
         a.extend([s("-filter_complex"), graph, s("-map"), s("[vout]")]);
-        if self.with_audio() {
-            a.extend([s("-map"), s("[abase]")]);
+        if let Some(label) = sound {
+            a.extend([s("-map"), s(label)]);
+        }
+        if let Some(subs) = self.subtitles {
+            a.extend(subs.output_args(subtitles, self.options.format));
+        }
+        if self.mix.is_some() {
+            a.extend(AudioMix::codec_args(
+                self.options.format,
+                has_encoder("libopus"),
+            ));
         }
         match encoder {
             Some(e) => {
@@ -693,7 +814,7 @@ impl Job<'_> {
                 if !e.is_hardware() {
                     a.extend([s("-pix_fmt"), s("yuv420p")]);
                 }
-                if self.with_audio() {
+                if self.voice() && self.mix.is_none() {
                     a.extend([s("-c:a"), s("aac"), s("-b:a"), s("160k")]);
                 }
                 a.extend([s("-movflags"), s("+faststart"), s("-f"), s("mp4")]);
@@ -701,7 +822,7 @@ impl Job<'_> {
             None => {
                 a.extend(webm_codec_args());
                 a.extend([s("-pix_fmt"), s("yuv420p")]);
-                if self.with_audio() {
+                if self.voice() && self.mix.is_none() {
                     if has_encoder("libopus") {
                         a.extend([s("-c:a"), s("libopus"), s("-b:a"), s("128k")]);
                     } else {
@@ -719,7 +840,7 @@ impl Job<'_> {
             }
         }
         a.extend([s("-y"), self.output.to_string_lossy().into_owned()]);
-        run(&a, self.total, progress, 0.0, 1.0)
+        run(&a, self.total, progress, self.from, 1.0)
     }
 
     /// Two passes so frames are never buffered in memory: palette, then palette-mapped frames.
@@ -787,6 +908,18 @@ pub(crate) fn run(
     lo: f32,
     hi: f32,
 ) -> Result<(), MediaError> {
+    run_tail(args, total, progress, lo, hi).map(drop)
+}
+
+/// Like [`run`], returning the last lines ffmpeg wrote to stderr (filters such as `loudnorm`
+/// report there).
+pub(crate) fn run_tail(
+    args: &[String],
+    total: f64,
+    progress: ProgressFn,
+    lo: f32,
+    hi: f32,
+) -> Result<String, MediaError> {
     let mut full = vec![s("-progress"), s("pipe:1"), s("-stats_period"), s("0.25")];
     full.extend_from_slice(args);
     let mut p = FfmpegProcess::spawn_with(
@@ -819,7 +952,8 @@ pub(crate) fn run(
             }
         }
     }
-    p.finish()
+    p.finish()?;
+    Ok(p.stderr_tail())
 }
 
 /// Like [`run`] for jobs whose output only appears at the end (palettegen): progress comes from

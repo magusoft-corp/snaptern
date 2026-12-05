@@ -1,5 +1,56 @@
 [
   {
+    "version": "0.8.0",
+    "tag": "v0.8.0",
+    "date": "2026-12-05T22:06:06+01:00",
+    "changes": [
+      {
+        "kind": "New",
+        "text": "Captions from speech, made on this computer in 25 European languages (Overlays › Captions; the speech model downloads once, 670 MB)"
+      },
+      {
+        "kind": "New",
+        "text": "Step notes for the parts nobody narrates, suggested from your clicks and shortcuts, with YouTube chapters made from them"
+      },
+      {
+        "kind": "New",
+        "text": "Free Music finds tracks you may use in monetized videos (Audio › Free Music) and keeps their licence and credit for the video description"
+      },
+      {
+        "kind": "New",
+        "text": "Background music in the Audio tab: drag, trim and loop it, and it steps back while you speak"
+      },
+      {
+        "kind": "New",
+        "text": "Normalize for YouTube evens out the sound of an export to −14 LUFS"
+      },
+      {
+        "kind": "New",
+        "text": "Subtitles in exported videos, plus .srt and .vtt files for YouTube"
+      },
+      {
+        "kind": "New",
+        "text": "edit_video and snaptern-cli video-edit add captions, step notes, music and loudness for scripted tutorials"
+      },
+      {
+        "kind": "New",
+        "text": "Window controls in the app's colors on Windows and Linux, and rounded windows on Linux"
+      },
+      {
+        "kind": "New",
+        "text": "Clearer controls on Home and in the capture and recording bars, such as a red Delete confirmation and distinct mic, sound and camera toggles"
+      },
+      {
+        "kind": "Faster",
+        "text": "Uses 82% less memory after captures (457 MB down to 82 MB)"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Photos from phones open upright instead of turned on their side"
+      }
+    ]
+  },
+  {
     "version": "0.7.5",
     "tag": "v0.7.5",
     "date": "2026-12-02T03:09:06+01:00",

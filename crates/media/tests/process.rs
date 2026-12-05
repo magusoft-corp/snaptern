@@ -39,3 +39,33 @@ fn failure_reports_stderr() {
     let err = p.wait().unwrap_err().to_string();
     assert!(err.contains("No such file"), "{err}");
 }
+
+/// Filter graphs longer than a Windows command line holds still reach ffmpeg (through a file).
+/// The length sits in a link label: FFmpeg links a chain recursively on a thread whose stack
+/// is 512 KB on macOS, which a chain of thousands of filters overflows.
+#[test]
+fn long_filter_graphs_reach_ffmpeg() {
+    if snaptern_media::ffmpeg_path().is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out.f32");
+    let label = "x".repeat(17_000);
+    let graph = format!("anull[{label}];[{label}]volume=0.5");
+    assert!(graph.len() > 32_767);
+    for option in ["-filter_complex", "-af"] {
+        let mut a = args("-y -f lavfi -i aevalsrc=0.5:s=8000:d=0.1");
+        a.extend([option.into(), graph.clone(), "-f".into(), "f32le".into()]);
+        a.push(out.to_string_lossy().into());
+        FfmpegProcess::spawn(&a, false).unwrap().wait().unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        let samples: Vec<f32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+        assert_eq!(samples.len(), 800, "{option}");
+        assert!(samples.iter().all(|&v| (v - 0.25).abs() < 1e-6), "{option}");
+    }
+}

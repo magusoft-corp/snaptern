@@ -37,6 +37,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use view::View;
 
+pub(crate) use demo::probe_edit;
 pub use demo::shots;
 pub use gallery::is_image as is_viewer_image;
 

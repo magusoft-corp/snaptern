@@ -1,6 +1,6 @@
 //! Demo states of the video editor for `--screenshots` (see shots.rs).
 
-use super::{Editor, decoder, model, style};
+use super::{Editor, captions, decoder, model, soundtrack, style};
 use image::RgbaImage;
 use slint::ComponentHandle;
 use slint::LogicalPosition;
@@ -253,9 +253,12 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     style::demo_select_zoom(&editor, None);
     editor.render_preview();
     shot("video-cursor", w.window(), 1200, 760);
-    // Camera tab with a webcam recorded: background replaced, kept centred.
+
+    // Overlays tab before captions exist: the Camera section with a webcam recorded,
+    // background replaced and kept centred.
     w.set_inspector_tab(3);
-    let mut camera = w.get_camera();
+    let plain = w.get_camera();
+    let mut camera = plain.clone();
     camera.available = true;
     camera.enabled = true;
     camera.background = 3;
@@ -263,7 +266,45 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     camera.auto_center = true;
     camera.person_model = true;
     w.set_camera(camera);
-    shot("video-camera", w.window(), 1200, 900);
+    shot("video-camera", w.window(), 1200, 1640);
+    w.set_camera(plain);
+
+    // Captions laid out from the transcript, step notes in the quiet stretches
+    // (video/captions.rs).
+    captions::demo(&editor);
+    w.set_inspector_tab(3);
+    editor.sync_all();
+    editor.render_preview();
+    shot("video-captions", w.window(), 1200, 760);
+    // Tall enough to show the whole inspector (no scrolling in headless shots).
+    shot("video-captions-inspector", w.window(), 1200, 1640);
+    editor.seek(6.6);
+    shot("video-step-note", w.window(), 1200, 760);
+    editor.seek(4.4);
+
+    // Music with its licence, ducking under speech, loudness (video/soundtrack.rs).
+    soundtrack::demo(&editor);
+    w.set_inspector_tab(4);
+    editor.sync_all();
+    editor.render_preview();
+    shot("video-audio", w.window(), 1200, 760);
+    shot("video-audio-inspector", w.window(), 1200, 1640);
+    w.global::<crate::Theme>().invoke_set_appearance(2);
+    shot("video-audio-dark", w.window(), 1200, 760);
+    w.global::<crate::Theme>().invoke_set_appearance(1);
+    editor.app.settings.borrow_mut().video_prefs.online_music = false;
+    editor.sync_sound();
+    w.set_music_sheet_open(true);
+    shot("video-free-music-consent", w.window(), 1200, 760);
+    editor.app.settings.borrow_mut().video_prefs.online_music = true;
+    editor.sync_sound();
+    shot("video-free-music", w.window(), 1200, 760);
+    w.set_music_sheet_open(false);
+
+    editor.open_export();
+    w.set_export_subtitles(true);
+    shot("video-export-subtitles", w.window(), 1200, 760);
+    w.set_export_open(false);
     w.set_inspector_tab(0);
 
     let missing = Editor::new(

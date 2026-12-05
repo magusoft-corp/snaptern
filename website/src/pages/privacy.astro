@@ -6,7 +6,7 @@ import { breadcrumbs } from '../lib/seo';
 
 <Base
   title="Privacy: Snaptern works fully offline"
-  description="Snaptern captures, edits, recognizes text and exports on your device. No account, no telemetry, no uploads; only an optional daily update check."
+  description="Snaptern captures, edits, recognizes text and exports on your device. No account, no telemetry, no uploads; the only automatic request is an optional daily update check."
   jsonLd={[breadcrumbs([{ name: 'Home', path: '/' }, { name: 'Privacy', path: '/privacy/' }], Astro.site)]}
 >
   <article class="container page">
@@ -22,14 +22,14 @@ import { breadcrumbs } from '../lib/seo';
         <li>Screenshots, screen recordings, webcam and microphone audio.</li>
         <li>Annotations, backdrops, projects and video edits.</li>
         <li>
-          Text recognition (PaddleOCR), QR decoding, sensitive-text detection, background removal and captions (Whisper):
+          Text recognition (PaddleOCR), QR decoding, sensitive-text detection, background removal and captions (Parakeet or Whisper):
           the models run locally through ONNX Runtime, with its telemetry turned off.
         </li>
         <li>Video export, done by the bundled FFmpeg on your computer.</li>
         <li>Your settings, saved in your user folder.</li>
       </ul>
 
-      <h2>The one network request</h2>
+      <h2>The one automatic network request</h2>
       <p>
         About 30 seconds after it starts, and then once a day, Snaptern asks GitHub for the latest release
         (<code>api.github.com/repos/magusoft-corp/snaptern/releases/latest</code>). The request carries no data about
@@ -47,6 +47,15 @@ import { breadcrumbs } from '../lib/seo';
           in your local Chrome, Chromium or Edge.
         </li>
         <li>Sharing a file is up to you: Snaptern copies to the clipboard or saves to a folder you choose.</li>
+        <li>
+          Captions: the first time you click <strong>Download Model</strong>, Snaptern downloads the speech model (about
+          670 MB) from Hugging Face (<code>huggingface.co</code>), checks each file against its published SHA-256 and keeps
+          it on your computer. After that, captions are made offline.
+        </li>
+        <li>
+          Free Music: after you agree, a search sends your search words to Openverse (<code>api.openverse.org</code>), and a
+          track you add is downloaded from the site that hosts it, such as Jamendo, Freesound or Wikimedia Commons.
+        </li>
       </ul>
 
       <h2>Permissions</h2>

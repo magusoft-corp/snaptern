@@ -543,3 +543,39 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     win.window.invoke_set_dark(false);
     win.window.set_export_open(false);
 }
+
+/// Draws a rectangle in the newest editor the way a mouse drag does, waits for live text
+/// and closes the editor (`--memory-probe`, see memprobe.rs). Returns how long each
+/// dragged frame took to render the canvas, in milliseconds.
+pub(crate) fn probe_edit(width: u32, height: u32) -> Vec<f64> {
+    let Some(win) = super::EDITORS.with(|e| e.borrow().last().cloned()) else {
+        return Vec::new();
+    };
+    let window = win.window.window();
+    crate::shots::draw(window, width, height);
+    win.sync();
+    win.ed.borrow_mut().set_tool(Tool::Rect);
+    let (w, h) = (width as f32, height as f32);
+    let from = (w * 0.3, h * 0.3);
+    let mods = Mods::default();
+    win.pointer(0, 0, from.0, from.1, mods);
+    let mut frames = Vec::new();
+    for i in 1..=60 {
+        let t = i as f32 / 60.0;
+        let started = std::time::Instant::now();
+        win.pointer(2, 0, from.0 + w * 0.3 * t, from.1 + h * 0.2 * t, mods);
+        win.sync();
+        frames.push(started.elapsed().as_secs_f64() * 1000.0);
+        crate::shots::draw(window, width, height);
+    }
+    win.pointer(1, 0, from.0 + w * 0.3, from.1 + h * 0.2, mods);
+    win.sync();
+    crate::shots::draw(window, width, height);
+    let waiting = std::time::Instant::now();
+    while win.live_running.get() && waiting.elapsed() < std::time::Duration::from_secs(20) {
+        crate::shots::pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    win.close_now();
+    frames
+}

@@ -295,6 +295,19 @@ pub struct Settings {
     pub agents: AgentPrefs,
     /// Nearby sharing (Quick Share, AirDrop).
     pub sharing: crate::sharing::SharingSettings,
+    /// Video editor captions and music.
+    pub video_prefs: VideoPrefs,
+}
+
+/// Remembered choices of the video editor's captions and music.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoPrefs {
+    /// Find & replace pairs applied to every new transcript (names the speech model
+    /// misspells), most recent first.
+    pub glossary: Vec<(String, String)>,
+    /// The free-music search (Openverse) was allowed to go online.
+    pub online_music: bool,
 }
 
 /// Settings › AI Agents bookkeeping (agent ids as in `snaptern-agents`).
@@ -362,6 +375,7 @@ impl Default for Settings {
             video_style: None,
             agents: AgentPrefs::default(),
             sharing: crate::sharing::SharingSettings::default(),
+            video_prefs: VideoPrefs::default(),
         }
     }
 }

@@ -2,8 +2,18 @@ import { Theme, ToolButton, PillButton, Segmented, ColorSwatch, VSeparator, Shee
 import { VideoMarkup, VideoCut, VideoTick, Timeline } from "video-timeline.slint";
 import { EdTip, TipCard } from "editor-widgets.slint";
 // Styling (video/style.rs): inspector, zoom lane, fixed zoom focus.
-import { VideoInspector, VideoZoomModel, VideoCursorModel, VideoCameraModel, VideoCaptionRow, ZoomFocus } from "video-inspector.slint";
-import { ZoomLane, VideoZoomRow } from "video-zoom-lane.slint";
+import { VideoInspector, VideoZoomModel, VideoCursorModel, VideoCameraModel, VideoCaptionRow, VideoCaptionsModel, VideoAudioModel, VideoMusicRow, ZoomFocus } from "video-inspector.slint";
+import { ZoomLane, VideoZoomRow, VideoSpan } from "video-zoom-lane.slint";
+import { ScrollView, LineEdit } from "std-widgets.slint";
+
+// One search result in the Free Music sheet.
+export struct VideoMusicResult {
+    title: string,
+    // "Artist · CC BY 4.0 · 2:31 · Jamendo"
+    detail: string,
+    // "Downloading… 40%", "Added", or "" when idle.
+    busy: string,
+}
 import { BackdropModel, BackdropTile } from "backdrop-panel.slint";
 
 export struct VideoHandle {
@@ -124,6 +134,11 @@ export component VideoWindow inherits Window {
     in property <string> export-detail;
     in-out property <int> export-gif-quality;
     in-out property <bool> export-mute;
+    // The export has sound: the recording's or music.
+    in property <bool> export-has-sound;
+    // Captions exist, so subtitle files can be written next to the video.
+    in property <bool> export-has-captions;
+    in-out property <bool> export-subtitles;
     in property <bool> has-audio: true;
     in property <string> export-summary;
     in property <string> export-note;
@@ -181,6 +196,54 @@ export component VideoWindow inherits Window {
     callback cancel-captions();
     in property <[VideoCaptionRow]> captions;
     callback caption-text(int, string);
+    // ----- Captions (video/captions.rs) -----
+    in property <VideoCaptionsModel> captions-model;
+    // Caption lane: rows (ids are index + 1; step notes have `alt`), quiet stretches.
+    in property <bool> captions-lane;
+    in property <[VideoZoomRow]> caption-rows;
+    in property <[VideoSpan]> silent-gaps;
+    in property <string> caption-lane-hint;
+    callback caption-select(int);
+    callback caption-delete(int);
+    callback captions-edit(key: string, value: float);
+    callback download-speech-model();
+    callback cancel-download();
+    callback suggest-notes();
+    callback add-note();
+    callback replace-text(string, string);
+    callback save-subtitles();
+    callback copy-chapters();
+    callback caption-add(time: float);
+    callback caption-lane-selected(id: int);
+    callback caption-time(id: int, start: float, end: float, mode: int, final: bool);
+    // ----- Audio (video/soundtrack.rs) -----
+    in property <VideoAudioModel> audio;
+    in property <[VideoMusicRow]> music;
+    in property <[string]> licence-items;
+    in property <bool> music-lane;
+    in property <[VideoZoomRow]> music-rows;
+    in property <[VideoSpan]> speech-spans;
+    callback audio-edit(key: string, value: float);
+    callback music-add-file();
+    callback music-find();
+    callback music-select(id: int);
+    callback music-remove();
+    callback copy-credits();
+    callback detect-speech();
+    callback music-lane-add(time: float);
+    callback music-time(id: int, start: float, end: float, mode: int, final: bool);
+    // Free Music sheet (Openverse).
+    in-out property <bool> music-sheet-open;
+    in property <bool> music-online;
+    in property <bool> music-searching;
+    in property <string> music-status;
+    in property <[VideoMusicResult]> music-results;
+    callback music-allow-online();
+    // The sheet was closed: stops a download that is running.
+    callback music-sheet-closed();
+    callback music-search(query: string);
+    callback music-use(index: int);
+    callback music-listen(index: int);
     callback zoom-add(time: float);
     callback zoom-selected(id: int);
     callback zoom-open(id: int);
@@ -689,6 +752,27 @@ export component VideoWindow inherits Window {
                     cancel-captions => { root.cancel-captions(); }
                     captions: root.captions;
                     caption-text(i, t) => { root.caption-text(i, t); }
+                    captions-model: root.captions-model;
+                    audio: root.audio;
+                    music: root.music;
+                    licence-items: root.licence-items;
+                    caption-select(i) => { root.caption-select(i); }
+                    caption-delete(i) => { root.caption-delete(i); }
+                    captions-edit(key, value) => { root.captions-edit(key, value); }
+                    download-speech-model => { root.download-speech-model(); }
+                    cancel-download => { root.cancel-download(); }
+                    suggest-notes => { root.suggest-notes(); }
+                    add-note => { root.add-note(); }
+                    replace-text(a, b) => { root.replace-text(a, b); }
+                    save-subtitles => { root.save-subtitles(); }
+                    copy-chapters => { root.copy-chapters(); }
+                    audio-edit(key, value) => { root.audio-edit(key, value); }
+                    music-add-file => { root.music-add-file(); }
+                    music-find => { root.music-find(); }
+                    music-select(id) => { root.music-select(id); }
+                    music-remove => { root.music-remove(); }
+                    copy-credits => { root.copy-credits(); }
+                    detect-speech => { root.detect-speech(); }
                 }
                 }
 
@@ -969,6 +1053,50 @@ export component VideoWindow inherits Window {
                     toggled(id) => { root.speed-toggled(id); }
                     tip-hover(key, on, x, y, w, h) => { root.tip-hover(key, on, x, y, w, h); }
                 }
+
+                // Captions and step notes (video/captions.rs); quiet stretches are shaded.
+                if root.captions-lane: ZoomLane {
+                    tint: Theme.gray;
+                    alt-tint: Theme.accent;
+                    icon: @image-url("icons/captions.svg");
+                    kind: "Captions";
+                    tip-key: "caption-section";
+                    hint: root.caption-lane-hint;
+                    show-wand: false;
+                    shades: root.silent-gaps;
+                    shade-tint: Theme.accent;
+                    enabled: root.ready;
+                    duration: root.duration;
+                    position: root.position;
+                    zooms: root.caption-rows;
+                    add(time) => { root.caption-add(time); }
+                    selected(id) => { root.caption-lane-selected(id); }
+                    open(id) => { root.caption-lane-selected(id); }
+                    time-changed(id, start, end, mode, final) => { root.caption-time(id, start, end, mode, final); }
+                    tip-hover(key, on, x, y, w, h) => { root.tip-hover(key, on, x, y, w, h); }
+                }
+
+                // Music (video/soundtrack.rs); a darker band where speech lowers the music.
+                if root.music-lane: ZoomLane {
+                    tint: Theme.green;
+                    icon: @image-url("icons/music.svg");
+                    kind: "Music";
+                    tip-key: "music-section";
+                    hint: "Click here to add music from that moment";
+                    show-wand: false;
+                    shades: root.speech-spans;
+                    shade-tint: #000000;
+                    shades-above: true;
+                    enabled: root.ready;
+                    duration: root.duration;
+                    position: root.position;
+                    zooms: root.music-rows;
+                    add(time) => { root.music-lane-add(time); }
+                    selected(id) => { root.music-select(id); }
+                    open(id) => { root.music-select(id); }
+                    time-changed(id, start, end, mode, final) => { root.music-time(id, start, end, mode, final); }
+                    tip-hover(key, on, x, y, w, h) => { root.tip-hover(key, on, x, y, w, h); }
+                }
             }
         }
 
@@ -1051,7 +1179,7 @@ export component VideoWindow inherits Window {
                         }
                     }
 
-                    if root.export-format != 2 && root.has-audio: SheetRow {
+                    if root.export-format != 2 && root.export-has-sound: SheetRow {
                         label: "Mute audio";
                         Toggle {
                             label: "Mute audio";
@@ -1060,7 +1188,25 @@ export component VideoWindow inherits Window {
                         }
                     }
 
-                    if root.export-format != 2 && !root.has-audio: SheetRow {
+                    if root.export-format != 2 && root.export-has-captions: SheetRow {
+                        label: "Subtitles";
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Toggle {
+                                label: "Also save .srt and .vtt files";
+                                checked <=> root.export-subtitles;
+                                toggled => { root.export-options-changed(); }
+                            }
+                            Text {
+                                text: "Also save .srt and .vtt files";
+                                font-size: Theme.font-body;
+                                color: Theme.text-secondary;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    if root.export-format != 2 && !root.export-has-sound: SheetRow {
                         label: "Audio";
                         Text {
                             text: "No audio track";
@@ -1280,7 +1426,7 @@ export component VideoWindow inherits Window {
                     { keys: "X", what: "Cut the marked range" },
                     { keys: "Esc", what: "Deselect; press again to clear the marks" },
                     { keys: "V  A  R  T  H  B  N", what: "Select, Arrow, Rectangle, Text, Highlight, Blur, Step tools" },
-                    { keys: "Delete", what: "Delete the selected markup, zoom or speed section" },
+                    { keys: "Delete", what: "Delete the selected markup, zoom, speed section, caption or music" },
                     { keys: "Return", what: "Open the selected zoom's settings" },
                     { keys: root.mac ? "⌘Z  ⇧⌘Z" : "Ctrl+Z  Ctrl+Shift+Z", what: "Undo, redo" },
                     { keys: root.mac ? "⌘E" : "Ctrl+E", what: "Export" },
@@ -1318,6 +1464,182 @@ export component VideoWindow inherits Window {
                         primary: true;
                         clicked => {
                             root.shortcuts-open = false;
+                            keys.focus();
+                        }
+                    }
+                }
+            }
+        }
+
+        // Free Music: search Openverse for music that may be used in monetized videos.
+        Sheet {
+            open: root.music-sheet-open;
+            sheet-width: 560px;
+            top: Theme.toolbar-height;
+            dismissed => {
+                root.music-sheet-open = false;
+                root.music-sheet-closed();
+                keys.focus();
+            }
+            VerticalLayout {
+                padding: 20px;
+                padding-top: 18px;
+                spacing: 8px;
+
+                Text {
+                    text: "Free Music";
+                    font-size: Theme.font-headline;
+                    font-weight: 600;
+                    color: Theme.text;
+                }
+
+                Text {
+                    text: "Only music you may use in monetized videos: CC0 and public domain, or CC BY when you credit the artist (Snaptern writes the credit for you).";
+                    font-size: Theme.font-small + 1px;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+
+                if !root.music-online: Rectangle {
+                    border-radius: Theme.radius;
+                    background: Theme.dark ? #ffffff0f : #0000000a;
+                    height: consent.preferred-height + 20px;
+                    consent := Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        text: "Searching sends your search words to Openverse (openverse.org), and the music you add is downloaded from the site that hosts it, such as Jamendo, Freesound or Wikimedia Commons. Nothing else leaves your computer, and Snaptern works offline without it.";
+                        font-size: Theme.font-small + 1px;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.music-online: HorizontalLayout {
+                    spacing: 8px;
+                    query := LineEdit {
+                        horizontal-stretch: 1;
+                        placeholder-text: "Mood or style, e.g. calm piano, upbeat electronic";
+                        enabled: !root.music-searching;
+                        accepted => { root.music-search(self.text); }
+                    }
+                    PillButton {
+                        icon: @image-url("icons/search.svg");
+                        text: "Search";
+                        primary: true;
+                        enabled: !root.music-searching && query.text != "";
+                        clicked => { root.music-search(query.text); }
+                    }
+                }
+
+                if root.music-status != "": Text {
+                    text: root.music-status;
+                    font-size: Theme.font-small + 1px;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+
+                if root.music-online && root.music-results.length > 0: ScrollView {
+                    height: min(330px, root.music-results.length * 52px);
+                    horizontal-scrollbar-policy: always-off;
+                    VerticalLayout {
+                        alignment: start;
+                        for result[i] in root.music-results: Rectangle {
+                            height: 52px;
+                            Rectangle {
+                                y: parent.height - 1px;
+                                height: 1px;
+                                background: Theme.separator;
+                            }
+                            HorizontalLayout {
+                                padding-right: 12px;
+                                spacing: 10px;
+                                Image {
+                                    width: 16px;
+                                    height: 16px;
+                                    y: (parent.height - self.height) / 2;
+                                    source: @image-url("icons/music.svg");
+                                    colorize: Theme.green;
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: result.title;
+                                        font-size: Theme.font-body;
+                                        font-weight: 600;
+                                        color: Theme.text;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: result.detail;
+                                        font-size: Theme.font-small;
+                                        color: Theme.text-secondary;
+                                        overflow: elide;
+                                    }
+                                }
+                                if result.busy != "": Text {
+                                    text: result.busy;
+                                    font-size: Theme.font-small + 1px;
+                                    color: Theme.text-secondary;
+                                    vertical-alignment: center;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        icon: @image-url("icons/external-link.svg");
+                                        text: "Listen";
+                                        clicked => { root.music-listen(i); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    PillButton {
+                                        icon: @image-url("icons/plus.svg");
+                                        text: "Add";
+                                        enabled: result.busy == "";
+                                        clicked => { root.music-use(i); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 4px;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Made using Openverse, but not endorsed by it.";
+                        font-size: Theme.font-small;
+                        color: Theme.text-tertiary;
+                        vertical-alignment: center;
+                    }
+                    if !root.music-online: PillButton {
+                        text: "Cancel";
+                        clicked => {
+                            root.music-sheet-open = false;
+                            root.music-sheet-closed();
+                            keys.focus();
+                        }
+                    }
+                    if !root.music-online: PillButton {
+                        icon: @image-url("icons/globe.svg");
+                        text: "Search Online";
+                        primary: true;
+                        clicked => { root.music-allow-online(); }
+                    }
+                    if root.music-online: PillButton {
+                        text: "Done";
+                        primary: true;
+                        clicked => {
+                            root.music-sheet-open = false;
+                            root.music-sheet-closed();
                             keys.focus();
                         }
                     }

@@ -20,7 +20,30 @@ thread_local! {
     static WINDOWS: RefCell<Vec<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(Vec::new()) };
 }
 
-struct ShotsPlatform;
+struct ShotsPlatform {
+    /// Slint keeps an event-loop proxy for the whole process, so a platform with one can be
+    /// installed on one thread only. Tests install a platform per thread and go without.
+    queue: bool,
+}
+
+type Queued = Box<dyn FnOnce() + Send>;
+
+/// Work that background threads hand to the event loop with `invoke_from_event_loop`.
+/// Headless runs have no event loop: [`pump`] runs it.
+static QUEUE: std::sync::Mutex<Vec<Queued>> = std::sync::Mutex::new(Vec::new());
+
+struct QueueProxy;
+
+impl slint::platform::EventLoopProxy for QueueProxy {
+    fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
+        Ok(())
+    }
+
+    fn invoke_from_event_loop(&self, event: Queued) -> Result<(), slint::EventLoopError> {
+        QUEUE.lock().unwrap_or_else(|e| e.into_inner()).push(event);
+        Ok(())
+    }
+}
 
 impl Platform for ShotsPlatform {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
@@ -28,6 +51,54 @@ impl Platform for ShotsPlatform {
         WINDOWS.with(|ws| ws.borrow_mut().push(w.clone()));
         Ok(w)
     }
+
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+        self.queue
+            .then(|| Box::new(QueueProxy) as Box<dyn slint::platform::EventLoopProxy>)
+    }
+}
+
+/// One headless event-loop turn: timers, then the work background threads queued.
+pub fn pump() {
+    slint::platform::update_timers_and_animations();
+    let queued = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
+    for f in queued {
+        f();
+    }
+    slint::platform::update_timers_and_animations();
+}
+
+/// Draws `window` at `width`x`height` logical pixels without waiting for animations, the
+/// way a real frame is drawn. Returns false when the window isn't headless.
+pub fn draw(window: &slint::Window, width: u32, height: u32) -> bool {
+    let Some(msw) = WINDOWS.with(|ws| {
+        ws.borrow()
+            .iter()
+            .find(|w| std::ptr::eq(w.window(), window))
+            .cloned()
+    }) else {
+        return false;
+    };
+    if window.scale_factor() != SCALE {
+        window.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: SCALE,
+        });
+    }
+    msw.set_size(LogicalSize::new(width as f32, height as f32));
+    let _ = window.show();
+    let pw = (width as f32 * SCALE) as usize;
+    let ph = (height as f32 * SCALE) as usize;
+    let mut buffer = vec![Rgb8Pixel::default(); pw * ph];
+    msw.request_redraw();
+    msw.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, pw);
+    });
+    true
+}
+
+/// Forgets windows that were dropped, as a real platform does when a window closes.
+pub fn forget_closed_windows() {
+    WINDOWS.with(|ws| ws.borrow_mut().retain(|w| Rc::strong_count(w) > 1));
 }
 
 /// Device pixel ratio used for screenshots (crisp on Retina-class displays).
@@ -64,7 +135,18 @@ pub fn render_window(window: &slint::Window, width: u32, height: u32) -> Option<
 }
 
 pub fn install_platform() -> anyhow::Result<()> {
-    slint::platform::set_platform(Box::new(ShotsPlatform)).map_err(|e| anyhow::anyhow!("{e:?}"))
+    set_platform(false)
+}
+
+/// Like [`install_platform`], and work that background threads hand to the event loop waits
+/// for [`pump`]. Only one thread per process can install it.
+pub fn install_pumped_platform() -> anyhow::Result<()> {
+    set_platform(true)
+}
+
+fn set_platform(queue: bool) -> anyhow::Result<()> {
+    slint::platform::set_platform(Box::new(ShotsPlatform { queue }))
+        .map_err(|e| anyhow::anyhow!("{e:?}"))
 }
 
 pub fn render_all(dir: &Path) -> anyhow::Result<()> {

@@ -24,7 +24,7 @@ Everything runs offline on your device; the only network request is an optional 
 - **Background removal** (U²-Netp, BiRefNet-lite).
 - **Pin** screenshots as floating always-on-top windows.
 - **Record** the screen, a window or an area with microphone and system audio, pause and resume.
-- **Edit video**: lossless trims, cuts, timed markups, and export to MP4, WebM or GIF.
+- **Edit video**: lossless trims, cuts, timed markups, zooms and a styled cursor; offline captions in 25 European languages with step notes for the silent parts, SRT/VTT subtitles and YouTube chapters; free music you may use in monetized videos, with credits, ducking under speech and YouTube loudness; export to MP4, WebM or GIF.
 - **Modern formats**: open and save JPEG XL, HEIC/HEIF and AVIF next to PNG, JPEG and WebP; AVIF and HEIC screenshots are often 80–95% smaller than PNG.
 - **Nearby sharing**: send to and receive from Android phones, Chromebooks and Windows PCs with Quick Share over your Wi-Fi (nearby phones are woken over Bluetooth on Linux); any phone, iPhone or Mac by QR code; AirDrop on macOS.
 - **AI agents**: one click in Settings › AI Agents lets Claude Code, Claude Desktop, Codex, Gemini CLI, Grok CLI, Cursor, VS Code and more use Snaptern through its MCP server.
@@ -90,3 +90,5 @@ See [AGENTS.md](AGENTS.md) for the architecture, crate boundaries, test commands
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
 Bundled third-party components (Inter font, Lucide icons, FFmpeg, ONNX Runtime, PaddleOCR and U²-Net models) keep their own licenses, listed in `THIRD_PARTY_LICENSES` inside each package.
+Captions use NVIDIA's Parakeet TDT 0.6B v3 speech model (CC BY 4.0), downloaded on first use from Hugging Face (ONNX export by istupakov).
+The free music search is made using Openverse, but not endorsed by it.

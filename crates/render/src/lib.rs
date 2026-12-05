@@ -16,6 +16,9 @@
 //! * [`Compositor`] composes styled video frames from [`ComposeSpec`] + [`FrameState`];
 //!   [`apply_markups`] burns markups into a source frame; [`cursor_sprite`] draws the
 //!   vector cursors (WP3).
+//! * [`draw_captions`] draws one- or two-line captions at the bottom and step notes as a
+//!   banner at the top of a composed frame; [`draw_keystroke_at`] places the shortcut label
+//!   above them.
 //! * [`draw_camera`] / [`draw_camera_look`] draw the webcam bubble (blurred or removed
 //!   background from a person matte; `snaptern_core::framing` finds the view);
 //!   [`put_behind`] blurs or replaces the background of a still image from its matte.
@@ -66,7 +69,10 @@ pub use camera::{
 };
 pub use compose::{ComposeSpec, Compositor, FrameState, apply_markups};
 pub use cursor::{CursorSprite, cursor_sprite};
-pub use keystroke::{display_label, draw_caption, draw_keystroke};
+pub use keystroke::{
+    display_label, draw_caption, draw_captions, draw_keystroke, draw_keystroke_at,
+    draw_text_overlays,
+};
 
 use editor::EditorCache;
 use effects::Stage;

@@ -716,6 +716,8 @@ fn cache_name(path: &Path) -> String {
     feed(path.to_string_lossy().as_bytes());
     feed(&modified.to_le_bytes());
     feed(&len.to_le_bytes());
+    // Bumped when thumbnails change (v2: EXIF orientation applied).
+    feed(b"v2");
     format!("{hash:016x}.png")
 }
 

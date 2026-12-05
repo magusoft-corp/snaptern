@@ -224,3 +224,60 @@ fn write_failure_leaves_nothing() {
     assert!(write_image(&screenshot(false), ImageFormat::Png, 100, &path).is_err());
     assert!(!dir.path().join("missing").exists());
 }
+
+/// A JPEG of `w`×`h` pixels (left half red, right half blue) tagged with EXIF `orientation`,
+/// the way phone cameras store portrait photos.
+fn jpeg_with_orientation(w: u32, h: u32, orientation: u8) -> Vec<u8> {
+    let img = RgbaImage::from_fn(w, h, |x, _| {
+        if x < w / 2 {
+            Rgba([255, 0, 0, 255])
+        } else {
+            Rgba([0, 0, 255, 255])
+        }
+    });
+    let mut jpeg = Vec::new();
+    image::DynamicImage::ImageRgba8(img)
+        .to_rgb8()
+        .write_to(
+            &mut std::io::Cursor::new(&mut jpeg),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+    #[rustfmt::skip]
+    let tiff = [
+        b'I', b'I', 0x2a, 0, 8, 0, 0, 0, // little-endian header, IFD at 8
+        1, 0, // one entry
+        0x12, 0x01, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0, // Orientation, SHORT
+        0, 0, 0, 0, // no next IFD
+    ];
+    let mut app1 = b"Exif\0\0".to_vec();
+    app1.extend_from_slice(&tiff);
+    let len = (app1.len() + 2) as u16;
+    let mut out = jpeg[..2].to_vec(); // SOI
+    out.extend_from_slice(&[0xff, 0xe1]);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(&app1);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
+#[test]
+fn jpeg_exif_orientation_is_applied() {
+    let bytes = jpeg_with_orientation(40, 20, 6); // "rotate 90° clockwise to display"
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("portrait.jpg");
+    std::fs::write(&path, &bytes).unwrap();
+    for img in [open_image(&path).unwrap(), decode_image(&bytes).unwrap()] {
+        assert_eq!(img.dimensions(), (20, 40));
+        let top = img.get_pixel(10, 5);
+        let bottom = img.get_pixel(10, 34);
+        assert!(top[0] > 200 && top[2] < 60, "top should be red: {top:?}");
+        assert!(
+            bottom[2] > 200 && bottom[0] < 60,
+            "bottom should be blue: {bottom:?}"
+        );
+    }
+    // Untagged JPEGs keep their pixels as stored.
+    let plain = jpeg_with_orientation(40, 20, 1);
+    assert_eq!(decode_image(&plain).unwrap().dimensions(), (40, 20));
+}

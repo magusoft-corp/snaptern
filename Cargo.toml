@@ -3,11 +3,11 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.7.5"
+version = "0.8.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/magusoft-corp/snaptern"
-rust-version = "1.92"
+rust-version = "1.95"
 
 [workspace.dependencies]
 snaptern-core = { path = "crates/core" }
@@ -23,6 +23,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 thiserror = "2"
 anyhow = "1"
 log = "0.4"
+earshot = "2"
 
 [profile.release]
 lto = "thin"

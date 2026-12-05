@@ -2,7 +2,8 @@
 
 use crate::image_ops::ImageResult;
 use crate::spec::{
-    AnnotationSpec, CursorSpec, OverlaySpec, PointSpec, RectSpec, StyleSpec, Target, VideoStyleSpec,
+    AnnotationSpec, CursorSpec, OverlaySpec, PointSpec, RectSpec, SoundSpec, StyleSpec, Target,
+    VideoStyleSpec,
 };
 use anyhow::{Context, anyhow, bail};
 use image::{Pixel, Rgba, RgbaImage};
@@ -11,9 +12,11 @@ use serde::{Deserialize, Serialize};
 use snaptern_capture::{RecordConfig, RecordTarget, Recorder};
 use snaptern_core::cursor::{CursorTrack, RecordCursor, cursor_track_path};
 use snaptern_core::motion::{self, CameraTrack, CursorPath};
+use snaptern_core::soundtrack::{LicenceKind, MusicClip, TrackLicence};
+use snaptern_core::subtitles::SubtitlePreset;
 use snaptern_core::video::{
-    ClickEffect, CursorMode, CursorSmoothing, ExportOptions, SpeedSegment, VideoFormat,
-    VideoProject, ZoomSegment, ZoomTarget, project_sidecar_path,
+    Caption, ClickEffect, CursorMode, CursorSmoothing, ExportOptions, NotePlacement, SpeedSegment,
+    VideoFormat, VideoProject, ZoomSegment, ZoomTarget, project_sidecar_path,
 };
 use snaptern_core::{
     Annotation, Color, LineStyle, Point, Rect, Shape, Style, TextAlign, TimeRange,
@@ -62,6 +65,15 @@ pub struct VideoResult {
     pub width: u32,
     pub height: u32,
     pub duration: f64,
+    /// Music credits to paste into the video description, as the licences ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<String>,
+    /// YouTube chapters made from the step notes (description text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapters: Option<String>,
+    /// Subtitle files written next to the video (`subtitles: true`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subtitles: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
@@ -115,6 +127,9 @@ pub fn record(params: &RecordParams) -> anyhow::Result<VideoResult> {
         width: info.width,
         height: info.height,
         duration: info.duration,
+        credits: None,
+        chapters: None,
+        subtitles: Vec::new(),
         warnings,
     })
 }
@@ -230,11 +245,19 @@ pub struct EditParams {
     /// Drop the audio track.
     #[serde(default)]
     pub mute: bool,
+    /// Also write the captions as `.srt` and `.vtt` next to the output and add them as a
+    /// subtitle track viewers can turn on (MP4, WebM).
+    #[serde(default)]
+    pub subtitles: bool,
     #[serde(default)]
     pub output: Option<PathBuf>,
-    /// Crop, backdrop, zooms, auto zoom, styled cursor, motion blur and speed.
+    /// Crop, backdrop, zooms, auto zoom, styled cursor, motion blur, speed, captions and
+    /// step notes.
     #[serde(flatten)]
     pub style: VideoStyleSpec,
+    /// Music, ducking, voice level and loudness.
+    #[serde(flatten)]
+    pub sound: SoundSpec,
 }
 
 /// Trims, cuts, burns in timed overlays and exports MP4/WebM/GIF in one pass (stream copy
@@ -252,6 +275,7 @@ pub fn edit(params: &EditParams) -> anyhow::Result<VideoResult> {
         },
         gif_high_quality: true,
         mute: params.mute,
+        subtitles: params.subtitles,
     };
 
     let mut project =
@@ -278,6 +302,10 @@ pub fn edit(params: &EditParams) -> anyhow::Result<VideoResult> {
     let mut warnings = Vec::new();
     let track = load_cursor_track(&params.input, &mut warnings);
     apply_style(&mut project, &params.style, track.as_ref(), &mut warnings)?;
+    apply_sound(&mut project, &params.sound, info.has_audio, &mut warnings)?;
+    if params.subtitles && snaptern_core::subtitles::output_cues(&project).is_empty() {
+        warnings.push("subtitles: there are no captions or notes in the kept part".into());
+    }
     let overlays = Overlays::build(&params.overlays, &params.input, &info, &mut warnings)?;
     let output = crate::output_path(params.output.as_deref(), "video", format.extension())?;
     if project.is_styled() {
@@ -307,7 +335,7 @@ pub fn edit(params: &EditParams) -> anyhow::Result<VideoResult> {
                 "the person couldn't be found in {failed} webcam frames (see the log)"
             ));
         }
-        return video_result(output, warnings);
+        return video_result(output, &project, warnings);
     }
     project.markups = overlays.markups;
     let images = overlays.images;
@@ -348,12 +376,32 @@ pub fn edit(params: &EditParams) -> anyhow::Result<VideoResult> {
     snaptern_media::export(&project, &options, &overlay, &output, &mut |_| true)
         .map_err(|e| anyhow!("export failed: {e}"))?;
     drop(scratch);
-    video_result(output, warnings)
+    video_result(output, &project, warnings)
 }
 
-fn video_result(output: PathBuf, warnings: Vec<String>) -> anyhow::Result<VideoResult> {
+fn video_result(
+    output: PathBuf,
+    project: &VideoProject,
+    mut warnings: Vec<String>,
+) -> anyhow::Result<VideoResult> {
     let out = probe(&output)?;
+    let credits = project.soundtrack.credits();
+    warnings.extend(
+        project
+            .soundtrack
+            .warnings()
+            .into_iter()
+            .map(|w| format!("music: {w}")),
+    );
+    let subtitles = ["srt", "vtt"]
+        .map(|ext| output.with_extension(ext))
+        .into_iter()
+        .filter(|p| p.is_file())
+        .collect();
     Ok(VideoResult {
+        credits: (!credits.is_empty()).then_some(credits),
+        chapters: snaptern_core::subtitles::chapters(project, "Intro"),
+        subtitles,
         path: output,
         width: out.width,
         height: out.height,
@@ -533,13 +581,57 @@ pub fn apply_style(
         snaptern_core::keys::KeyTrack::load(&snaptern_core::keys::keys_path(&project.source))
             .map(|t| t.strokes)
             .unwrap_or_default();
+    if let Some(rules) = style.caption_rules.as_deref() {
+        project.caption_style.preset = parse_choice(
+            "caption_rules",
+            rules,
+            &[
+                ("standard", SubtitlePreset::Standard),
+                ("bbc", SubtitlePreset::Bbc),
+                ("short", SubtitlePreset::Short),
+            ],
+        )?;
+    }
+    if let Some(position) = style.notes_position.as_deref() {
+        project.caption_style.notes = parse_choice(
+            "notes_position",
+            position,
+            &[
+                ("top", NotePlacement::Top),
+                ("bottom", NotePlacement::Bottom),
+            ],
+        )?;
+    }
     if style.captions {
-        project.captions = transcribe_captions(&project.source)?;
+        let transcript = transcribe(&project.source, project.duration)?;
+        project.transcript = transcript.words;
+        project.speech = Some(transcript.speech);
+        project.language = transcript.language;
+        snaptern_core::subtitles::relayout_speech(project);
         project.caption_style.enabled = true;
-        if project.captions.is_empty() {
+        if project.transcript.is_empty() {
             warnings.push("no speech was found for captions".into());
         }
     }
+    for (i, n) in style.notes.iter().enumerate() {
+        if !(n.start.is_finite() && n.end.is_finite()) || n.start >= n.end {
+            bail!(
+                "note {i}: start ({}) must be before end ({})",
+                n.start,
+                n.end
+            );
+        }
+        if n.text.trim().is_empty() {
+            bail!("note {i} has no text");
+        }
+        project.captions.push(Caption::note(
+            n.start.max(0.0),
+            n.end.min(project.duration),
+            n.text.trim(),
+        ));
+        project.caption_style.enabled = true;
+    }
+    snaptern_core::subtitles::sort_captions(&mut project.captions);
     project.keystrokes.enabled = style.keystrokes.unwrap_or(!project.keys.is_empty());
     if project.keystrokes.enabled && project.keys.is_empty() {
         warnings.push("no keyboard shortcuts were recorded with this video".into());
@@ -557,20 +649,20 @@ pub fn apply_style(
     Ok(())
 }
 
-/// Captions of the speech in `source` (16 kHz mono through ffmpeg, then Whisper).
-fn transcribe_captions(source: &Path) -> anyhow::Result<Vec<snaptern_core::video::Caption>> {
-    if !snaptern_ml::captions_available() {
+/// Words and speech of `source`: voice detection, then the best installed speech model
+/// (16 kHz mono through ffmpeg, streamed).
+fn transcribe(source: &Path, duration: f64) -> anyhow::Result<snaptern_ml::Transcript> {
+    if snaptern_ml::speech_engine().is_none() {
         bail!(
-            "captions need a Whisper model: put encoder_model.onnx, decoder_model.onnx and \
-             vocab.json in a whisper folder of the models directory"
+            "captions need a speech model: download it once in the video editor (Overlays › \
+             Captions), or put the Parakeet files in {} (see docs/AUTOMATION.md)",
+            snaptern_ml::parakeet_install_dir().display()
         );
     }
-    let rate = snaptern_ml::CAPTION_SAMPLE_RATE;
-    let duration = snaptern_media::probe(source)?.duration;
-    let mut reader = snaptern_media::AudioReader::open(source, 0.0, None, rate, 1)?;
+    let mut reader =
+        snaptern_media::AudioReader::open(source, 0.0, None, snaptern_ml::SPEECH_SAMPLE_RATE, 1)?;
     let mut failed = None;
-    // Streams 30 s at a time, so long videos never sit in memory as a whole.
-    let segments = snaptern_ml::transcribe_stream(
+    let transcript = snaptern_ml::transcribe_speech(
         |buf| match reader.read(buf) {
             Ok(n) => n,
             Err(e) => {
@@ -585,10 +677,136 @@ fn transcribe_captions(source: &Path) -> anyhow::Result<Vec<snaptern_core::video
         return Err(e.into());
     }
     snaptern_ml::release_models();
-    Ok(segments
-        .iter()
-        .flat_map(|s| snaptern_core::video::split_caption(s.start, s.end, &s.text, 42))
-        .collect())
+    Ok(transcript)
+}
+
+/// Where someone speaks in `source` (voice detection, no model needed).
+fn detect_speech(source: &Path, duration: f64) -> anyhow::Result<Vec<(f64, f64)>> {
+    let mut reader =
+        snaptern_media::AudioReader::open(source, 0.0, None, snaptern_ml::SPEECH_SAMPLE_RATE, 1)?;
+    let mut failed = None;
+    let speech = snaptern_ml::detect_speech(
+        |buf| match reader.read(buf) {
+            Ok(n) => n,
+            Err(e) => {
+                failed = Some(e);
+                0
+            }
+        },
+        duration,
+        |_| true,
+    );
+    match failed {
+        Some(e) => Err(e.into()),
+        None => Ok(speech),
+    }
+}
+
+/// Puts the music, voice and loudness settings of `sound` on `project`.
+pub fn apply_sound(
+    project: &mut VideoProject,
+    sound: &SoundSpec,
+    has_audio: bool,
+    warnings: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    let s = &mut project.soundtrack;
+    if let Some(db) = sound.voice_gain_db {
+        if !(-12.0..=12.0).contains(&db) {
+            bail!("voice_gain_db {db} is outside −12 to 12");
+        }
+        s.voice_gain_db = db;
+    }
+    s.denoise = sound.denoise;
+    if let Some(on) = sound.ducking {
+        s.ducking = on;
+    }
+    if let Some(db) = sound.ducking_db {
+        if !(3.0..=30.0).contains(&db) {
+            bail!("ducking_db {db} is outside 3–30");
+        }
+        s.ducking_db = db;
+    }
+    if let Some(lufs) = sound.loudness {
+        if !(-30.0..=-5.0).contains(&lufs) {
+            bail!("loudness {lufs} LUFS is outside −30 to −5 (YouTube: −14)");
+        }
+        s.loudness = Some(lufs);
+    }
+    for (i, m) in sound.music.iter().enumerate() {
+        if !m.path.is_file() {
+            bail!("music {i}: {} does not exist", m.path.display());
+        }
+        let seconds = snaptern_media::audio_duration(&m.path).with_context(|| {
+            format!(
+                "music {i}: {} has no sound that can be read",
+                m.path.display()
+            )
+        })?;
+        if seconds <= 0.5 {
+            bail!("music {i}: {} is too short", m.path.display());
+        }
+        let mut clip = MusicClip::new(s.next_id(), m.path.clone(), seconds);
+        clip.start = m.start.unwrap_or(0.0).max(0.0);
+        clip.offset = m.offset.unwrap_or(0.0).clamp(0.0, seconds);
+        clip.length = m.length.filter(|l| *l > 0.0);
+        if let Some(db) = m.volume_db {
+            clip.gain_db = db.clamp(-40.0, 6.0);
+        }
+        if let Some(f) = m.fade_in {
+            clip.fade_in = f.clamp(0.0, 10.0);
+        }
+        if let Some(f) = m.fade_out {
+            clip.fade_out = f.clamp(0.0, 10.0);
+        }
+        if let Some(looped) = m.looped {
+            clip.looped = looped;
+        }
+        let mut licence = TrackLicence::load_beside(&m.path).unwrap_or_default();
+        if let Some(code) = m.licence.as_deref() {
+            licence.kind = parse_licence(code)
+                .ok_or_else(|| anyhow!("music {i}: unknown licence {code:?}"))?;
+        }
+        for (field, value) in [
+            (&mut licence.title, &m.title),
+            (&mut licence.artist, &m.artist),
+            (&mut licence.source_url, &m.source_url),
+        ] {
+            if let Some(v) = value {
+                *field = v.trim().to_string();
+            }
+        }
+        clip.licence = licence;
+        s.music.push(clip);
+    }
+    // Ducking follows the speech: found here when captions didn't already.
+    if project.soundtrack.is_active()
+        && project.speech.is_none()
+        && has_audio
+        && (project.soundtrack.ducking || sound.music_captions)
+    {
+        match detect_speech(&project.source, project.duration) {
+            Ok(speech) => project.speech = Some(speech),
+            Err(e) => warnings.push(format!("speech detection failed, ducking by level: {e}")),
+        }
+    }
+    if sound.music_captions {
+        project.caption_style.music_cues = true;
+        project.caption_style.enabled = true;
+        snaptern_core::subtitles::refresh_music_cues(project);
+    }
+    Ok(())
+}
+
+fn parse_licence(code: &str) -> Option<LicenceKind> {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "library" => Some(LicenceKind::Library),
+        "youtube" | "youtube-audio-library" => Some(LicenceKind::YouTubeAudioLibrary),
+        "own" => Some(LicenceKind::Own),
+        "unknown" => Some(LicenceKind::Unknown),
+        "cc-by" => Some(LicenceKind::CcBy),
+        other => Some(LicenceKind::from_cc_code(other.trim_start_matches("cc-")))
+            .filter(|k| *k != LicenceKind::Unknown),
+    }
 }
 
 fn apply_camera(
@@ -762,10 +980,8 @@ struct StyledFrames {
     motion: snaptern_core::video::MotionStyle,
     dt: f64,
     camera_overlay: snaptern_core::video::CameraOverlay,
-    keystrokes: snaptern_core::video::KeystrokeStyle,
-    keys: Vec<snaptern_core::keys::KeyStroke>,
-    captions: Vec<snaptern_core::video::Caption>,
-    caption_style: snaptern_core::video::CaptionStyle,
+    /// Captions, notes and shortcuts (the rest of the project is not used).
+    text: VideoProject,
     camera_feed: Option<snaptern_media::CameraFeed>,
     person: snaptern_ml::PersonStage,
     camera_scene: Option<RgbaImage>,
@@ -807,14 +1023,19 @@ impl StyledFrames {
             motion: project.motion,
             dt: 1.0 / fps,
             camera_overlay: project.camera,
-            keystrokes: project.keystrokes,
-            keys: project.keys.clone(),
-            captions: if project.caption_style.enabled {
-                project.captions.clone()
-            } else {
-                Vec::new()
+            text: {
+                let mut text = VideoProject::new(
+                    project.source.clone(),
+                    project.duration,
+                    project.width,
+                    project.height,
+                );
+                text.captions = project.captions.clone();
+                text.caption_style = project.caption_style;
+                text.keys = project.keys.clone();
+                text.keystrokes = project.keystrokes;
+                text
             },
-            caption_style: project.caption_style,
             camera_feed: project.camera.enabled.then(|| {
                 snaptern_media::CameraFeed::new(
                     &snaptern_core::video::camera_path(&project.source),
@@ -891,30 +1112,7 @@ impl StyledFrames {
                 &look,
             );
         }
-        let caption = self
-            .captions
-            .iter()
-            .find(|c| c.start <= src_t && src_t < c.end);
-        if let Some(c) = caption {
-            snaptern_render::draw_caption(
-                out,
-                self.output.0,
-                self.output.1,
-                &c.text,
-                &self.caption_style,
-            );
-        }
-        if let Some((key, age)) = self.keystrokes.visible_at(&self.keys, src_t) {
-            snaptern_render::draw_keystroke(
-                out,
-                self.output.0,
-                self.output.1,
-                &key.keys,
-                age,
-                &self.keystrokes,
-                caption.is_some(),
-            );
-        }
+        snaptern_render::draw_text_overlays(out, self.output.0, self.output.1, &self.text, src_t);
     }
 }
 
@@ -1444,9 +1642,8 @@ impl Overlays {
                     if w < 1.0 || ih < 1.0 {
                         bail!("overlay {i}: image rect needs a positive size");
                     }
-                    let img = image::open(path)
-                        .with_context(|| format!("overlay {i}: could not open image {path}"))?
-                        .to_rgba8();
+                    let img = snaptern_media::image_codec::open_image(path.as_ref())
+                        .with_context(|| format!("overlay {i}: could not open image {path}"))?;
                     let img = image::imageops::resize(
                         &img,
                         w.round() as u32,

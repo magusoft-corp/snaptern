@@ -405,8 +405,12 @@ pub static TOOLS: &[Tool] = &[
             scale, x, y}; omit x/y to follow the cursor), `auto_zoom` (zooms on clicks from the \
             recording's cursor track), `cursor` (styled cursor size, smoothing, click effect), \
             `motion_blur`, `zoom_scope` (`video` keeps the backdrop still, `frame` zooms the \
-            whole card) and `speed` ([start, end, rate]). Returns the output and a preview \
-            frame.",
+            whole card) and `speed` ([start, end, rate]). Tutorials: `captions` (offline \
+            speech recognition, laid out by `caption_rules`), step `notes` for the parts nobody \
+            narrates, `subtitles` (.srt/.vtt files and a soft subtitle track), `music` (each \
+            {path, start, volume_db, licence…}; lowered under speech unless `ducking` is \
+            false), `loudness` (YouTube: -14 LUFS), `denoise`. Returns the output, a preview \
+            frame, the music `credits` and YouTube `chapters` for the description.",
         read_only: false,
         open_world: false,
         schema: schema::<video_ops::EditParams>,
@@ -531,5 +535,7 @@ pub fn extra_schemas() -> Vec<(&'static str, Value)> {
         ("backdrop", schema::<spec::BackdropSpec>()),
         ("annotation", schema::<spec::AnnotationSpec>()),
         ("overlays", schema::<Vec<spec::OverlaySpec>>()),
+        ("notes", schema::<Vec<spec::NoteSpec>>()),
+        ("sound", schema::<spec::SoundSpec>()),
     ]
 }
