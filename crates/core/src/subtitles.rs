@@ -350,6 +350,140 @@ fn time_cues(
     out
 }
 
+/// Re-wraps edited caption text into at most `rules.max_lines` lines with the same
+/// line-break rules as [`segment`] (a text too long for them is wrapped greedily).
+pub fn wrap_text(text: &str, rules: &SubtitleRules) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.is_empty() {
+        return String::new();
+    }
+    if let Some((lines, _)) = layout(&words, rules) {
+        return lines.join("\n");
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for w in words {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + w.chars().count() <= rules.max_chars => {
+                line.push(' ');
+                line.push_str(w);
+            }
+            _ => lines.push(w.to_string()),
+        }
+    }
+    lines.join("\n")
+}
+
+/// Words of `text` spread over `start..end` in proportion to their length (for text typed
+/// by hand, which has no recognised timing).
+pub fn retime_words(start: f64, end: f64, text: &str) -> Vec<Word> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let total: usize = words
+        .iter()
+        .map(|w| w.chars().count() + 1)
+        .sum::<usize>()
+        .max(1);
+    let span = (end - start).max(0.0);
+    let mut t = start;
+    words
+        .into_iter()
+        .map(|w| {
+            let len = span * (w.chars().count() + 1) as f64 / total as f64;
+            let word = Word::new(t, t + len * 0.9, w);
+            t += len;
+            word
+        })
+        .collect()
+}
+
+/// The rules for the project's speech: its preset in its language.
+pub fn project_rules(project: &VideoProject) -> SubtitleRules {
+    project
+        .caption_style
+        .preset
+        .rules(project.language.as_deref())
+}
+
+/// Lays the transcript out again with the project's rules: speech captions are replaced,
+/// notes and sound captions kept. Does nothing without a transcript.
+pub fn relayout_speech(project: &mut VideoProject) -> bool {
+    if project.transcript.is_empty() {
+        return false;
+    }
+    let speech = segment(&project.transcript, &project_rules(project));
+    project.captions.retain(|c| c.kind != CaptionKind::Speech);
+    project.captions.extend(speech);
+    sort_captions(&mut project.captions);
+    true
+}
+
+/// Replaces the music captions with fresh ones (when `caption_style.music_cues` is on and
+/// music plays) in the speech language.
+pub fn refresh_music_cues(project: &mut VideoProject) {
+    project.captions.retain(|c| c.kind != CaptionKind::Sound);
+    if project.caption_style.music_cues {
+        let label = music_label(project.language.as_deref());
+        let cues = music_cues(project, label);
+        project.captions.extend(cues);
+    }
+    sort_captions(&mut project.captions);
+}
+
+pub fn sort_captions(captions: &mut [Caption]) {
+    captions.sort_by(|a, b| a.start.total_cmp(&b.start));
+}
+
+/// A speech caption's text was edited: its words in the transcript are replaced by the new
+/// text (timed across the caption), so laying out again keeps the edit.
+pub fn edit_transcript(project: &mut VideoProject, start: f64, end: f64, text: &str) {
+    if project.transcript.is_empty() {
+        return;
+    }
+    let inside = |w: &Word| {
+        let mid = (w.start + w.end) / 2.0;
+        mid >= start && mid < end
+    };
+    let at = project
+        .transcript
+        .iter()
+        .position(inside)
+        .unwrap_or_else(|| project.transcript.partition_point(|w| w.start < start));
+    project.transcript.retain(|w| !inside(w));
+    let words = retime_words(start, end, text);
+    let at = at.min(project.transcript.len());
+    project.transcript.splice(at..at, words);
+}
+
+/// Find & replace over the transcript and every caption (whole words, any case). With a
+/// transcript the speech is laid out again from it, so a phrase split across two
+/// subtitles is found too. Returns how many replacements were made.
+pub fn replace_everywhere(project: &mut VideoProject, from: &str, to: &str) -> usize {
+    let in_words = apply_glossary(
+        &mut project.transcript,
+        &[(from.to_string(), to.to_string())],
+    );
+    let from_transcript = !project.transcript.is_empty();
+    if in_words > 0 {
+        relayout_speech(project);
+    }
+    let rules = project_rules(project);
+    let mut count = in_words;
+    for c in &mut project.captions {
+        if from_transcript && c.kind == CaptionKind::Speech {
+            continue;
+        }
+        let (text, n) = replace_words(&c.text.replace('\n', " "), from, to);
+        if n > 0 {
+            c.text = if c.kind == CaptionKind::Speech {
+                wrap_text(&text, &rules)
+            } else {
+                text
+            };
+            count += n;
+        }
+    }
+    count
+}
+
 /// A subtitle on the exported timeline (output seconds).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cue {
@@ -1167,6 +1301,74 @@ mod tests {
             replace_words("nothing here", "web hook", "x"),
             ("nothing here".into(), 0)
         );
+    }
+
+    #[test]
+    fn edits_survive_a_new_layout() {
+        let mut p = VideoProject::new("a.mp4".into(), 30.0, 1920, 1080);
+        p.transcript = speak(1.0, "We open the reports page and press export.", 3.0);
+        assert!(relayout_speech(&mut p));
+        p.captions.push(Caption::note(10.0, 12.0, "Click “Export”"));
+        assert_eq!(p.captions.len(), 2);
+        let c = p.captions[0].clone();
+        edit_transcript(
+            &mut p,
+            c.start,
+            c.end,
+            "We open the Reports page and press Export.",
+        );
+        p.caption_style.preset = SubtitlePreset::Short;
+        assert!(relayout_speech(&mut p));
+        let speech: Vec<String> = p
+            .captions
+            .iter()
+            .filter(|c| c.kind == CaptionKind::Speech)
+            .map(|c| c.text.clone())
+            .collect();
+        assert!(speech.len() >= 2, "{speech:?}");
+        assert!(speech.join(" ").contains("Reports"));
+        assert!(p.captions.iter().any(|c| c.kind == CaptionKind::Note));
+        assert_eq!(
+            replace_everywhere(&mut p, "reports page", "Reports screen"),
+            1,
+            "{:?}",
+            p.captions
+        );
+        assert!(p.transcript.iter().any(|w| w.text == "Reports screen"));
+        assert_eq!(wrap_text(" short   text ", &rules()), "short text");
+        assert_eq!(
+            wrap_text(
+                "one two three four five six seven eight nine ten eleven",
+                &rules()
+            ),
+            "one two three four five six\nseven eight nine ten eleven"
+        );
+        assert_eq!(
+            wrap_text(
+                "We open the reports page of the desktop app and go to the export settings",
+                &rules()
+            )
+            .lines()
+            .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn music_cues_follow_the_toggle() {
+        let mut p = VideoProject::new("a.mp4".into(), 60.0, 1920, 1080);
+        p.speech = Some(vec![(0.0, 10.0)]);
+        p.soundtrack
+            .music
+            .push(MusicClip::new(1, "m.mp3".into(), 120.0));
+        p.language = Some("sk".into());
+        p.caption_style.music_cues = true;
+        refresh_music_cues(&mut p);
+        assert_eq!(p.captions.len(), 1);
+        assert_eq!(p.captions[0].text, "[hrá hudba]");
+        p.caption_style.music_cues = false;
+        refresh_music_cues(&mut p);
+        assert!(p.captions.is_empty());
     }
 
     #[test]
