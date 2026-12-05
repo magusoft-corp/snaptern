@@ -319,7 +319,7 @@ The output size is the cropped video plus its backdrop, scaled to `size`.
 | Field | Meaning |
 |---|---|
 | `music` | `[{ "path": "bed.mp3", "start": 0, "volume_db": -10, "licence": "by", "title": "…", "artist": "…" }]`; a track loops to the end unless it has a `length` or `"loop": false` |
-| `ducking` | Lower the music while someone speaks (default `true`); `ducking_db` sets by how much (default 12) |
+| `ducking` | Lower the music while someone speaks (default `true`); `ducking_db` sets by how much (default 14) |
 | `voice_gain_db` | Raise or lower the voice, −12 to 12 dB |
 | `denoise` | Reduce steady background noise in the voice |
 | `loudness` | Normalise to this many LUFS; YouTube plays at −14 |

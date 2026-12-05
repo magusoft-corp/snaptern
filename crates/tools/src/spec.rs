@@ -388,7 +388,7 @@ pub struct SoundSpec {
     /// Lower the music while someone speaks (default true).
     #[serde(default)]
     pub ducking: Option<bool>,
-    /// How much quieter the music gets under speech, 3–30 dB (default 12).
+    /// How much quieter the music gets under speech, 3–30 dB (default 14).
     #[serde(default)]
     pub ducking_db: Option<f32>,
     /// Voice level change, −12 to 12 dB.

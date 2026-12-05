@@ -3996,7 +3996,7 @@
           "type": "boolean"
         },
         "ducking_db": {
-          "description": "How much quieter the music gets under speech, 3–30 dB (default 12).",
+          "description": "How much quieter the music gets under speech, 3–30 dB (default 14).",
           "type": "number"
         },
         "end": {

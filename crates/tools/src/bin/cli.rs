@@ -478,7 +478,7 @@ struct SoundArgs {
     /// Keep the music level while someone speaks.
     #[arg(long)]
     no_ducking: bool,
-    /// How much quieter the music gets under speech, in dB (default 12).
+    /// How much quieter the music gets under speech, in dB (default 14).
     #[arg(long)]
     ducking_db: Option<f32>,
     /// Voice level change in dB, -12 to 12.
