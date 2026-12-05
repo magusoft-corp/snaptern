@@ -28,11 +28,20 @@ if [[ $target == aarch64-pc-windows-msvc ]]; then
     webm_video=libsvtav1
 fi
 encoders=$("$ffmpeg" -hide_banner -encoders)
-for name in libx264 "$webm_video" libopus aac gif; do
+for name in libx264 "$webm_video" libopus aac gif mov_text webvtt; do
     require_entry "$encoders" "$name"
 done
+decoders=$("$ffmpeg" -hide_banner -decoders)
+for name in aac opus vorbis mp3 flac pcm_s16le subrip; do
+    require_entry "$decoders" "$name"
+done
+demuxers=$("$ffmpeg" -hide_banner -demuxers)
+for name in mp3 ogg flac wav srt; do
+    require_entry "$demuxers" "$name"
+done
 filters=$("$ffmpeg" -hide_banner -filters)
-for name in palettegen paletteuse atempo; do
+for name in palettegen paletteuse atempo aformat volume afade adelay amix asetnsamples asplit \
+    sidechaincompress afftdn alimiter loudnorm anullsrc; do
     require_entry "$filters" "$name"
 done
 devices=$("$ffmpeg" -hide_banner -devices)
