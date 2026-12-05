@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Renders docs/USER_GUIDE.md to a one-page A4 docs/USER_GUIDE.pdf with headless Chrome.
+"""Renders docs/USER_GUIDE.md to a compact A4 docs/USER_GUIDE.pdf with headless Chrome.
 
 Usage: scripts/guide-pdf.py   (needs google-chrome or chromium on PATH)
 """
@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CSS = """@page{size:A4;margin:11mm 13mm}body{font-family:'Liberation Sans',Arial,sans-serif;font-size:8.9pt;line-height:1.3;color:#1d1d1f}
-h1{font-size:15pt;margin:0 0 3pt}h2{font-size:10.5pt;margin:7pt 0 2pt;color:#0a5fd0}p{margin:2pt 0}
+h1{font-size:15pt;margin:0 0 3pt}h2{font-size:10.5pt;margin:7pt 0 2pt;color:#0a5fd0}h3{font-size:9.5pt;margin:5pt 0 1pt}p{margin:2pt 0}
 table{border-collapse:collapse;width:100%;margin:3pt 0}th,td{border:0.5pt solid #ccc;padding:1.5pt 4pt;text-align:left;vertical-align:top}th{background:#f2f2f5}
 code{font-family:'DejaVu Sans Mono',monospace;font-size:8pt;background:#f2f2f5;padding:0 2pt}ul{margin:2pt 0;padding-left:14pt}"""
 
