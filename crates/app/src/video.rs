@@ -2,9 +2,12 @@
 //! Owner: home-settings-video agent.
 
 mod audio;
+mod captions;
 mod decoder;
 mod demo;
 mod model;
+mod online;
+mod soundtrack;
 mod speed;
 mod style;
 mod tips;
@@ -186,6 +189,14 @@ struct Editor {
     zoom_rows: Rc<VecModel<VideoZoomRow>>,
     speed_rows: Rc<VecModel<VideoZoomRow>>,
     selected_speed: Cell<Option<usize>>,
+    /// Captions, step notes and subtitle files (video/captions.rs).
+    captions: RefCell<captions::CaptionUi>,
+    caption_rows: Rc<VecModel<VideoZoomRow>>,
+    /// Music, voice and loudness (video/soundtrack.rs).
+    sound: RefCell<soundtrack::SoundUi>,
+    music_rows: Rc<VecModel<VideoZoomRow>>,
+    /// What the preview plays besides the recording's sound, shared with the feeder thread.
+    mix: audio::SharedMix,
     /// The click effect the toolbar's Show Clicks button turns back on.
     last_click_effect: Cell<ClickEffect>,
     decoder: Option<Decoder>,
@@ -317,6 +328,10 @@ impl Editor {
         window.set_zooms(ModelRc::from(zoom_rows.clone()));
         let speed_rows = Rc::new(VecModel::<VideoZoomRow>::default());
         window.set_speeds(ModelRc::from(speed_rows.clone()));
+        let caption_rows = Rc::new(VecModel::<VideoZoomRow>::default());
+        window.set_caption_rows(ModelRc::from(caption_rows.clone()));
+        let music_rows = Rc::new(VecModel::<VideoZoomRow>::default());
+        window.set_music_rows(ModelRc::from(music_rows.clone()));
         window.set_cuts(ModelRc::from(cuts.clone()));
         window.set_file_name(
             path.file_name()
@@ -359,6 +374,11 @@ impl Editor {
             zoom_rows,
             speed_rows,
             selected_speed: Cell::new(None),
+            captions: RefCell::new(captions::CaptionUi::default()),
+            caption_rows,
+            sound: RefCell::new(soundtrack::SoundUi::default()),
+            music_rows,
+            mix: audio::SharedMix::default(),
             last_click_effect: Cell::new(ClickEffect::Ripple),
             decoder,
             audio: RefCell::new(None),
@@ -579,11 +599,23 @@ impl Editor {
 
     /// Starts the sound for a forward play of `segments`; returns when the first frame is due.
     fn start_audio(&self, segments: &[(f64, f64, f64)], speed: f64) -> Instant {
-        let (wanted, source) = {
+        let (wanted, voice, music) = {
             let st = self.state.borrow();
+            let has_music = !st.project.soundtrack.music.is_empty();
+            let voice = st.info.has_audio.then(|| st.project.source.clone());
+            // Music clips are placed on the output timeline.
+            let music = segments
+                .first()
+                .filter(|_| has_music)
+                .map(|&(start, _, _)| audio::MusicFeed {
+                    mix: Arc::clone(&self.mix),
+                    out_start: snaptern_core::motion::source_to_output(&st.project, start)
+                        .unwrap_or(0.0),
+                });
             (
-                st.info.has_audio && !st.muted && self.decoder.is_some(),
-                st.project.source.clone(),
+                (voice.is_some() || music.is_some()) && !st.muted && self.decoder.is_some(),
+                voice,
+                music,
             )
         };
         if !wanted {
@@ -601,12 +633,13 @@ impl Editor {
         let generation = out.ring.start(start_at);
         out.ring.set_muted(false);
         out.resume();
-        audio::feed(
+        audio::feed_mixed(
             Arc::clone(&out.ring),
             generation,
-            source,
+            voice,
             segments.to_vec(),
             speed,
+            music,
         );
         start_at
     }
@@ -769,6 +802,8 @@ impl Editor {
         self.sync_history();
         self.sync_style();
         self.sync_speeds();
+        self.sync_captions();
+        self.sync_sound();
     }
 
     fn sync_position(&self) {
@@ -1589,7 +1624,19 @@ impl Editor {
             }
             return true;
         }
-        if let Some(handled) = self.speed_key(text).or_else(|| self.style_key(text)) {
+        if self.window.get_music_sheet_open() {
+            if text == SharedString::from(Key::Escape).as_str() {
+                self.window.set_music_sheet_open(false);
+                self.music_sheet_closed();
+            }
+            return true;
+        }
+        if let Some(handled) = self
+            .caption_key(text)
+            .or_else(|| self.music_key(text))
+            .or_else(|| self.speed_key(text))
+            .or_else(|| self.style_key(text))
+        {
             return handled;
         }
         let is = |key: Key| text == SharedString::from(key).as_str();
@@ -1750,7 +1797,8 @@ impl Editor {
             height,
             fps,
             gif_high_quality: w.get_export_gif_quality() == 0,
-            mute: w.get_export_mute() || !st.info.has_audio,
+            mute: w.get_export_mute() || !(st.info.has_audio || st.project.soundtrack.is_active()),
+            subtitles: w.get_export_subtitles() && !st.project.captions.is_empty(),
         }
     }
 
@@ -2220,6 +2268,8 @@ fn connect(editor: &Rc<Editor>) {
     on!(on_save_prompt_answered, |e, choice| e
         .save_prompt_answered(choice));
     style::connect(editor);
+    captions::connect(editor);
+    soundtrack::connect(editor);
 
     let weak = Rc::downgrade(editor);
     w.on_key(move |text, command, shift| {

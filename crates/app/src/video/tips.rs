@@ -139,6 +139,16 @@ pub fn content(key: &str) -> Option<TipContent> {
             "",
             "Double-click or press Return for its settings, right-click to turn it off. Drag to move, drag the ends to resize, Delete removes it.",
         ),
+        "caption-section" => (
+            "Caption",
+            "",
+            "Speech captions are grey, step notes blue. Click to edit it in the Overlays tab, drag to move, drag the ends to resize, Delete removes it.",
+        ),
+        "music-section" => (
+            "Music",
+            "",
+            "Plays under the whole video unless you trim it. Click for its volume, fades and licence, drag to move, drag the ends to trim, Delete removes it.",
+        ),
         "auto-zoom" => (
             "Add Zooms from Clicks",
             "",
@@ -192,6 +202,8 @@ mod tests {
             "auto-zoom",
             "speed-section",
             "zoom-section",
+            "caption-section",
+            "music-section",
             "restore",
         ] {
             assert!(content(key).is_some(), "{key}");
