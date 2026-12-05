@@ -6,7 +6,7 @@
 //! you hear while editing is what the file gets.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Integrated loudness that YouTube (and most streaming sites) play videos back at.
 pub const YOUTUBE_LUFS: f32 = -14.0;
@@ -441,6 +441,24 @@ pub struct TrackLicence {
 }
 
 impl TrackLicence {
+    /// `<track>.licence.json`: where the licence of a downloaded track is kept.
+    pub fn file_beside(track: &Path) -> PathBuf {
+        let mut name = track.as_os_str().to_owned();
+        name.push(".licence.json");
+        PathBuf::from(name)
+    }
+
+    /// The licence saved next to `track`, if any.
+    pub fn load_beside(track: &Path) -> Option<TrackLicence> {
+        let data = std::fs::read(Self::file_beside(track)).ok()?;
+        serde_json::from_slice(&data).ok()
+    }
+
+    pub fn save_beside(&self, track: &Path) -> std::io::Result<()> {
+        let json = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        std::fs::write(Self::file_beside(track), json)
+    }
+
     /// Licence name with its version: "CC BY 4.0".
     pub fn name(&self) -> String {
         if self.kind.cc_path().is_some() && !self.version.trim().is_empty() {
@@ -523,6 +541,25 @@ impl TrackLicence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn licences_are_kept_next_to_tracks() {
+        let dir = tempfile::tempdir().unwrap();
+        let track = dir.path().join("Morning.mp3");
+        assert_eq!(
+            TrackLicence::file_beside(&track),
+            dir.path().join("Morning.mp3.licence.json")
+        );
+        assert_eq!(TrackLicence::load_beside(&track), None);
+        let licence = TrackLicence {
+            kind: LicenceKind::CcBy,
+            version: "4.0".into(),
+            title: "Morning".into(),
+            ..TrackLicence::default()
+        };
+        licence.save_beside(&track).unwrap();
+        assert_eq!(TrackLicence::load_beside(&track), Some(licence));
+    }
 
     fn clip(start: f64, length: Option<f64>) -> MusicClip {
         let mut c = MusicClip::new(1, "song.mp3".into(), 30.0);
