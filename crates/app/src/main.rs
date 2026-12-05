@@ -58,10 +58,24 @@ mod shots;
 // `--startup-probe`: time to first frame and idle memory (CI performance budgets).
 mod probe;
 
+// `--memory-probe`: memory over repeated headless capture-and-edit cycles.
+mod memprobe;
+
+// Hands freed screenshot-sized buffers back to the OS (see alloc.rs).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod alloc;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[global_allocator]
+static ALLOCATOR: alloc::Allocator = alloc::Allocator;
+
 fn main() -> anyhow::Result<()> {
     let started = std::time::Instant::now();
     if std::env::args().nth(1).as_deref() == Some("--startup-probe") {
         return probe::run(started);
+    }
+    if std::env::args().nth(1).as_deref() == Some("--memory-probe") {
+        let cycles = std::env::args().nth(2).and_then(|n| n.parse().ok());
+        return memprobe::run(cycles.unwrap_or(10));
     }
     logging::init();
     // AVIF, HEIC and JPEG XL for every `image::open` (clipboard, backdrops, thumbnails…).

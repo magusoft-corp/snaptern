@@ -1773,6 +1773,20 @@ fn demo_session(app: &Rc<App>, mode: Mode, windows: Vec<WindowInfo>) -> Option<R
     Session::new(app, mode, vec![capture], windows, false).ok()
 }
 
+/// One area capture for `--memory-probe` (memprobe.rs): freezes `capture`, selects most of
+/// it and confirms, as the user does with the mouse.
+pub(crate) fn probe_capture(app: &Rc<App>, capture: DisplayCapture) {
+    let (w, h) = (capture.info.width as f32, capture.info.height as f32);
+    let Ok(s) = Session::new(app, Mode::Area, vec![capture], Vec::new(), false) else {
+        return;
+    };
+    SESSION.with(|slot| *slot.borrow_mut() = Some(s.clone()));
+    crate::shots::draw(s.screens[0].ui.window(), w as u32, h as u32);
+    drag(&s, (w * 0.1, h * 0.1), (w * 0.9, h * 0.9), true);
+    crate::shots::draw(s.screens[0].ui.window(), w as u32, h as u32);
+    s.action(0, "capture");
+}
+
 fn drag(s: &Rc<Session>, from: (f32, f32), to: (f32, f32), release: bool) {
     s.pointer(0, 2, 0, Point::new(from.0, from.1), false);
     s.pointer(0, 0, 0, Point::new(from.0, from.1), false);
