@@ -66,6 +66,7 @@ pub use compose::{ComposeSpec, Compositor, FrameState, apply_markups};
 pub use cursor::{CursorSprite, cursor_sprite};
 pub use keystroke::{
     display_label, draw_caption, draw_captions, draw_keystroke, draw_keystroke_at,
+    draw_text_overlays,
 };
 
 use editor::EditorCache;

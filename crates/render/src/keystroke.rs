@@ -1,7 +1,9 @@
 //! Labels drawn over a composed video frame: the keyboard shortcut at the bottom centre,
 //! captions at the bottom and step notes at the top.
 
-use snaptern_core::video::{CaptionStyle, KeystrokeStyle, NotePlacement};
+use snaptern_core::video::{
+    CaptionKind, CaptionStyle, KeystrokeStyle, NotePlacement, VideoProject,
+};
 use snaptern_core::{Annotation, Color, Point, Shape, Style, TextAlign};
 
 /// Behind shortcuts, speech and sound captions.
@@ -130,6 +132,35 @@ pub fn draw_captions(
         }
     }
     reach
+}
+
+/// Draws everything `project` shows as text at source time `t`: captions and step notes
+/// (when captions are on) and the keyboard shortcut label, which sits above the captions
+/// at the bottom.
+pub fn draw_text_overlays(out: &mut [u8], width: u32, height: u32, project: &VideoProject, t: f64) {
+    let v = project.captions_at(t);
+    // A note alone at the bottom keeps its note colour.
+    let (bottom, note) = match v.bottom {
+        Some(c) if c.kind == CaptionKind::Note => (None, Some(c)),
+        bottom => (bottom, v.top),
+    };
+    let reach = draw_captions(
+        out,
+        width,
+        height,
+        bottom.map(|c| c.text.as_str()),
+        note.map(|c| c.text.as_str()),
+        &project.caption_style,
+    );
+    if let Some((key, age)) = project.keystrokes.visible_at(&project.keys, t) {
+        let short = width.min(height) as f32;
+        let at = if reach > 0.0 {
+            reach + short * 0.02
+        } else {
+            short * 0.06
+        };
+        draw_keystroke_at(out, width, height, &key.keys, age, &project.keystrokes, at);
+    }
 }
 
 /// At most two lines, each trimmed.
@@ -341,6 +372,42 @@ mod tests {
             "the note sits above the speech: {reach_one} {stacked}"
         );
         assert!(rows(&both).iter().all(|&y| y > h / 2));
+    }
+
+    #[test]
+    fn shortcuts_sit_above_captions_and_lone_notes_stay_blue() {
+        use snaptern_core::video::{Caption, CaptionKind};
+        let (w, h) = (640u32, 360u32);
+        let blank = vec![255u8; (w * h * 4) as usize];
+        let top_row = |o: &[u8]| {
+            (0..h)
+                .find(|&y| (0..w).any(|x| o[((y * w + x) * 4) as usize] < 200))
+                .unwrap()
+        };
+        let mut p = VideoProject::new("a.mp4".into(), 10.0, w, h);
+        p.keys = vec![snaptern_core::keys::KeyStroke {
+            t: 1.0,
+            keys: "Ctrl+S".into(),
+        }];
+        p.keystrokes.enabled = true;
+        let mut alone = blank.clone();
+        draw_text_overlays(&mut alone, w, h, &p, 1.5);
+        p.caption_style.enabled = true;
+        p.captions = vec![Caption::speech(0.0, 5.0, "First line\nsecond line")];
+        let mut raised = blank.clone();
+        draw_text_overlays(&mut raised, w, h, &p, 1.5);
+        assert!(top_row(&raised) + 30 < top_row(&alone), "label moved up");
+
+        p.keys.clear();
+        p.caption_style.notes = NotePlacement::Bottom;
+        p.captions = vec![Caption::new(0.0, 5.0, "Click Export", CaptionKind::Note)];
+        let mut note = blank.clone();
+        draw_text_overlays(&mut note, w, h, &p, 1.5);
+        assert!(top_row(&note) > h / 2, "note at the bottom");
+        assert!(
+            note.chunks(4).any(|px| px[2] > 200 && px[0] < 80),
+            "in the note colour"
+        );
     }
 
     #[test]
