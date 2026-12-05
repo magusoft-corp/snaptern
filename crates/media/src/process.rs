@@ -13,6 +13,11 @@ pub use crate::ffprobe_path;
 
 const STDERR_LINES: usize = 64;
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Options whose value ffmpeg (7.0 and later) can also read from a file as `-/option path`.
+const FILE_OPTIONS: [&str; 4] = ["-filter_complex", "-lavfi", "-vf", "-af"];
+/// Longer filter graphs (music ducking over a long talk, many markups) go to ffmpeg through a
+/// file: a Windows command line holds at most 32 767 characters.
+const MAX_INLINE_VALUE: usize = 8 * 1024;
 
 /// How the child's standard streams are wired.
 #[derive(Debug, Clone, Default)]
@@ -36,6 +41,8 @@ pub struct FfmpegProcess {
     status: Option<ExitStatus>,
     /// Set when we asked it to stop, so the resulting exit code counts as success.
     stopping: bool,
+    /// Files holding option values too long for the command line; deleted with the process.
+    _value_files: Vec<tempfile::TempPath>,
 }
 
 impl FfmpegProcess {
@@ -60,7 +67,8 @@ impl FfmpegProcess {
         if !pipe_stdin {
             cmd.arg("-nostdin");
         }
-        cmd.args(args);
+        let (args, value_files) = move_long_values_to_files(args)?;
+        cmd.args(&args);
         cmd.stdin(if pipe_stdin {
             Stdio::piped()
         } else {
@@ -95,6 +103,7 @@ impl FfmpegProcess {
             stderr_thread,
             status: None,
             stopping: false,
+            _value_files: value_files,
         })
     }
 
@@ -223,6 +232,37 @@ impl Drop for FfmpegProcess {
             let _ = self.child.wait();
         }
     }
+}
+
+/// Replaces `-filter_complex <graph>` (and the other [`FILE_OPTIONS`]) by
+/// `-/filter_complex <file>` when the graph is longer than [`MAX_INLINE_VALUE`].
+fn move_long_values_to_files(
+    args: &[String],
+) -> Result<(Vec<String>, Vec<tempfile::TempPath>), MediaError> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut files = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if FILE_OPTIONS.contains(&args[i].as_str())
+            && let Some(value) = args.get(i + 1)
+            && value.len() > MAX_INLINE_VALUE
+        {
+            let mut file = tempfile::Builder::new()
+                .prefix("snaptern-ffmpeg-")
+                .suffix(".txt")
+                .tempfile()?;
+            file.write_all(value.as_bytes())?;
+            let path = file.into_temp_path();
+            out.push(format!("-/{}", &args[i][1..]));
+            out.push(path.to_string_lossy().into_owned());
+            files.push(path);
+            i += 2;
+        } else {
+            out.push(args[i].clone());
+            i += 1;
+        }
+    }
+    Ok((out, files))
 }
 
 fn collect_stderr(mut pipe: impl Read, buf: &Mutex<VecDeque<String>>, frames: Option<Sender<f64>>) {

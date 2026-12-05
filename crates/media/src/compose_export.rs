@@ -14,9 +14,11 @@
 //! output interval `[out_start, out_end)` and owns the grid frames inside it, so video and audio
 //! (cut to the same intervals, `atempo` for speed) never drift by more than one frame.
 
+use crate::audio_mix::{AudioMix, Loudness, MEASURE_SHARE};
 use crate::encoders::{H264Encoder, h264_encoder, has_encoder, webm_codec_args};
 use crate::export::{GIF_DEFAULT_FPS, PartialOutput, partial_path, run, run_frames};
 use crate::process::{FfmpegProcess, SpawnOptions};
+use crate::subtitle_track::SubtitleTrack;
 use crate::{ComposeFn, FrameReader, FrameReaderOptions, MediaError, ProgressFn, probe};
 use image::RgbaImage;
 use snaptern_core::video::{ExportOptions, VideoFormat, VideoProject};
@@ -170,7 +172,12 @@ struct Job<'a> {
     fps: f64,
     pieces: &'a [Piece],
     total_frames: u64,
-    audio: bool,
+    /// The source's sound goes into the output (on its own or under the mix).
+    voice: bool,
+    /// Music, ducking and loudness when the soundtrack is active.
+    mix: Option<&'a AudioMix>,
+    loudness: Loudness,
+    subtitles: Option<&'a SubtitleTrack>,
 }
 
 impl Job<'_> {
@@ -196,19 +203,22 @@ impl Job<'_> {
             s("-i"),
             s("pipe:0"),
         ]);
-        let audio = self.audio && !matches!(target, Target::Lossless);
-        if audio {
-            for p in self.pieces {
-                if p.src_start > EPS {
-                    a.extend([s("-ss"), t(p.src_start)]);
-                }
-                a.extend([
-                    s("-t"),
-                    t(p.src_end - p.src_start),
-                    s("-i"),
-                    self.project.source.to_string_lossy().into_owned(),
-                ]);
-            }
+        let lossless = matches!(target, Target::Lossless);
+        let voice = self.voice && !lossless;
+        let mix = self.mix.filter(|_| !lossless);
+        let mut next_input = 1;
+        if voice {
+            a.extend(self.voice_inputs());
+            next_input += self.pieces.len();
+        }
+        let music = next_input;
+        if let Some(mix) = mix {
+            a.extend(mix.input_args());
+            next_input += mix.input_count();
+        }
+        let subtitles = self.subtitles.filter(|_| !lossless);
+        if let Some(subs) = subtitles {
+            a.extend(subs.input_args());
         }
         let mut vchain = Vec::new();
         let (ew, eh) = match target {
@@ -224,20 +234,44 @@ impl Job<'_> {
             Target::Lossless => "format=rgb24",
         }));
         let mut graph = format!("[0:v]{}[vout]", vchain.join(","));
-        if audio {
-            graph.push_str(&self.audio_graph());
+        match mix {
+            Some(mix) => {
+                if voice {
+                    graph.push(';');
+                    graph.push_str(&self.audio_graph(1, "voice"));
+                }
+                graph.push(';');
+                graph.push_str(&mix.graph(voice.then_some("voice"), music, self.loudness));
+            }
+            None if voice => {
+                graph.push(';');
+                graph.push_str(&self.audio_graph(1, "aout"));
+            }
+            None => {}
         }
+        let audio = voice || mix.is_some();
         a.extend([s("-filter_complex"), graph, s("-map"), s("[vout]")]);
         if audio {
             a.extend([s("-map"), s("[aout]")]);
         }
+        let format = match target {
+            Target::Webm => VideoFormat::Webm,
+            _ => VideoFormat::Mp4,
+        };
+        if let Some(subs) = subtitles {
+            a.extend(subs.output_args(next_input, format));
+        }
+        if mix.is_some() {
+            a.extend(AudioMix::codec_args(format, has_encoder("libopus")));
+        }
+        let plain_audio = voice && mix.is_none();
         match target {
             Target::Mp4(e) => {
                 a.extend(e.codec_args(ew, eh, self.fps));
                 if !e.is_hardware() {
                     a.extend([s("-pix_fmt"), s("yuv420p")]);
                 }
-                if audio {
+                if plain_audio {
                     a.extend([s("-c:a"), s("aac"), s("-b:a"), s("160k")]);
                 }
                 a.extend([s("-movflags"), s("+faststart"), s("-f"), s("mp4")]);
@@ -245,7 +279,7 @@ impl Job<'_> {
             Target::Webm => {
                 a.extend(webm_codec_args());
                 a.extend([s("-pix_fmt"), s("yuv420p")]);
-                if audio {
+                if plain_audio {
                     if has_encoder("libopus") {
                         a.extend([s("-c:a"), s("libopus")]);
                     } else {
@@ -268,9 +302,26 @@ impl Job<'_> {
         a
     }
 
-    /// One audio input per piece: rebased, sped up, padded/trimmed to the piece's exact output
-    /// length, concatenated and cut to the video length.
-    fn audio_graph(&self) -> String {
+    /// One input per piece reading the source's sound (see [`Job::audio_graph`]).
+    fn voice_inputs(&self) -> Vec<String> {
+        let mut a = Vec::new();
+        for p in self.pieces {
+            if p.src_start > EPS {
+                a.extend([s("-ss"), t(p.src_start)]);
+            }
+            a.extend([
+                s("-t"),
+                t(p.src_end - p.src_start),
+                s("-i"),
+                self.project.source.to_string_lossy().into_owned(),
+            ]);
+        }
+        a
+    }
+
+    /// The pieces' sound from inputs `first..`: rebased, sped up, padded/trimmed to each
+    /// piece's exact output length, concatenated and cut to the video length, as `[label]`.
+    fn audio_graph(&self, first: usize, label: &str) -> String {
         let mut g = String::new();
         for (i, p) in self.pieces.iter().enumerate() {
             let len = p.out_end - p.out_start;
@@ -278,18 +329,34 @@ impl Job<'_> {
             chain.extend(atempo_chain(p.rate));
             chain.push(format!("apad=whole_dur={}", t(len)));
             chain.push(format!("atrim=end={}", t(len)));
-            g.push_str(&format!(";[{}:a:0]{}[a{i}]", i + 1, chain.join(",")));
+            g.push_str(&format!("[{}:a:0]{}[a{i}];", first + i, chain.join(",")));
         }
-        let n = self.pieces.len();
-        g.push(';');
-        for i in 0..n {
+        for i in 0..self.pieces.len() {
             g.push_str(&format!("[a{i}]"));
         }
         g.push_str(&format!(
-            "concat=n={n}:v=0:a=1,apad=whole_dur={d},atrim=end={d}[aout]",
+            "concat=n={}:v=0:a=1,apad=whole_dur={d},atrim=end={d}[{label}]",
+            self.pieces.len(),
             d = t(self.duration())
         ));
         g
+    }
+
+    /// Loudness measuring pass over the same sound the export will mix.
+    fn measure(&self, mix: &AudioMix, progress: ProgressFn) -> Result<Loudness, MediaError> {
+        let range = (0.0, MEASURE_SHARE);
+        if self.voice {
+            let graph = self.audio_graph(0, "voice");
+            mix.measure(
+                self.voice_inputs(),
+                &graph,
+                self.pieces.len(),
+                progress,
+                range,
+            )
+        } else {
+            mix.measure(Vec::new(), "", 0, progress, range)
+        }
     }
 
     /// Decodes, composes and encodes every output frame; progress maps onto `lo..hi`.
@@ -501,14 +568,27 @@ pub(crate) fn export_composed(
     if !progress(0.0) {
         return Err(MediaError::Cancelled);
     }
-    let job = Job {
+    let duration = total_frames as f64 / fps;
+    let mix = AudioMix::plan(project, options, duration, info.has_audio)?;
+    let subtitles = SubtitleTrack::prepare(project, options)?;
+    let mut job = Job {
         project,
         canvas,
         fps,
         pieces: &pieces,
         total_frames,
-        audio: info.has_audio && !options.mute && options.format != VideoFormat::Gif,
+        voice: info.has_audio && !options.mute && options.format != VideoFormat::Gif,
+        mix: mix.as_ref(),
+        loudness: Loudness::Off,
+        subtitles: subtitles.as_ref(),
     };
+    let mut range = (0.0, 1.0);
+    if let Some(mix) = &mix
+        && mix.measures()
+    {
+        job.loudness = job.measure(mix, progress)?;
+        range.0 = MEASURE_SHARE;
+    }
     let mut part = PartialOutput {
         path: partial_path(output),
         keep: false,
@@ -516,18 +596,18 @@ pub(crate) fn export_composed(
     match options.format {
         VideoFormat::Mp4 => {
             let enc = h264_encoder();
-            match job.encode(Target::Mp4(enc), compose, &part.path, progress, (0.0, 1.0)) {
+            match job.encode(Target::Mp4(enc), compose, &part.path, progress, range) {
                 Err(MediaError::Ffmpeg(_) | MediaError::Io(_)) if enc.is_hardware() => job.encode(
                     Target::Mp4(H264Encoder::SOFTWARE),
                     compose,
                     &part.path,
                     progress,
-                    (0.0, 1.0),
+                    range,
                 )?,
                 r => r?,
             }
         }
-        VideoFormat::Webm => job.encode(Target::Webm, compose, &part.path, progress, (0.0, 1.0))?,
+        VideoFormat::Webm => job.encode(Target::Webm, compose, &part.path, progress, range)?,
         VideoFormat::Gif => {
             let dir = tempfile::Builder::new()
                 .prefix("snaptern-export-")
@@ -549,6 +629,9 @@ pub(crate) fn export_composed(
     }
     std::fs::rename(&part.path, output)?;
     part.keep = true;
+    if let Some(subtitles) = &subtitles {
+        subtitles.write_sidecars(output)?;
+    }
     progress(1.0);
     Ok(())
 }

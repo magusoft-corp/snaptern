@@ -5,17 +5,23 @@
 //! otherwise (see [`export_method`]).
 //!
 //! Required in the bundled ffmpeg build:
-//! - decoders: h264, hevc, vp8, vp9, av1 (libdav1d), aac, opus, vorbis, mp3, png, gif, rawvideo
+//! - decoders: h264, hevc, vp8, vp9, av1 (libdav1d), aac, opus, vorbis, mp3, flac, pcm_s16le
+//!   (and the other WAV PCM formats), png, gif, rawvideo, subrip (subtitle track input)
 //! - encoders: libx264, libx264rgb (lossless GIF intermediate; ffv1 as fallback), libvpx-vp9,
-//!   aac, libopus, gif, png, pam (+ h264_videotoolbox / nvenc / qsv / amf / vaapi where the
-//!   platform has them)
+//!   aac, libopus, gif, png, pam, mov_text and webvtt (soft subtitles) (+ h264_videotoolbox /
+//!   nvenc / qsv / amf / vaapi where the platform has them)
 //! - demuxers: mov/mp4, matroska/webm, image2, png_pipe, gif, rawvideo (composed export input),
-//!   lavfi (hardware-encoder probe)
-//! - muxers: mp4, webm, matroska (GIF intermediate), gif, image2, image2pipe, f32le, null,
-//!   framecrc
+//!   lavfi (hardware-encoder probe), mp3, ogg, flac, wav (music; M4A goes through mov), srt
+//!   (subtitle track input)
+//! - muxers: mp4, webm, matroska (GIF intermediate), gif, image2, image2pipe, f32le, null
+//!   (also the loudness measuring pass), framecrc
 //! - filters: setpts, asetpts, concat, overlay, scale, crop, fps, format, null, palettegen,
-//!   paletteuse, showinfo, aresample, atempo, apad, atrim, color (lavfi source), hwupload (vaapi)
+//!   paletteuse, showinfo, aresample, atempo, apad, atrim, color (lavfi source), hwupload
+//!   (vaapi); for the soundtrack mix aformat, volume, afade, adelay, amix, asetnsamples,
+//!   asplit, sidechaincompress, afftdn, alimiter, loudnorm, anullsrc
 //! - protocols: file, pipe
+//! - FFmpeg ≥ 7: filter graphs longer than 8 KiB are read from a file (`-/filter_complex`),
+//!   which keeps the command under the Windows command-line limit
 //!
 //! CONTRACT (owned by the media agent — keep these signatures stable):
 //!
@@ -35,6 +41,7 @@ use snaptern_core::video::{ExportOptions, VideoProject};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+mod audio_mix;
 mod compose_export;
 pub mod encoders;
 mod export;
@@ -45,6 +52,7 @@ pub mod image_codec;
 mod jxl_native;
 mod probe;
 pub mod process;
+mod subtitle_track;
 
 pub use encoders::{H264Encoder, h264_encoder, webm_encoder};
 pub use export::{
@@ -175,6 +183,15 @@ pub type OverlayFn<'a> = &'a (dyn Fn(f64) -> RgbaImage + Sync);
 pub type ProgressFn<'a> = &'a mut dyn FnMut(f32) -> bool;
 
 /// Exports the project. Plain trims are stream-copied; markups are burned in.
+///
+/// An active `project.soundtrack` (unless `options.mute`) re-encodes the sound: music clips
+/// mixed under the recording, ducked while someone speaks (or, without speech ranges, by the
+/// voice itself), voice gain and noise reduction, a peak limiter at -1 dBFS, and, with a
+/// loudness target, a measuring pass (the first 10% of `progress`) before the final encode.
+/// The video then has sound when the recording or a music clip has any. With
+/// `options.subtitles` and captions left on the output timeline, MP4 and WebM get a soft
+/// subtitle track and `<stem>.srt` / `<stem>.vtt` are written next to `output` (GIF: only the
+/// files) once the export succeeds.
 pub fn export(
     project: &VideoProject,
     options: &ExportOptions,
@@ -194,10 +211,10 @@ pub type ComposeFn<'a> = &'a mut dyn FnMut(f64, f64, RgbaImage, &mut [u8]);
 /// the caller sizes the canvas). Opens one [`FrameReader`] per kept segment (reader fps =
 /// output fps / segment speed), calls `compose` for each output frame and writes the result
 /// to ffmpeg as `-f rawvideo -pix_fmt rgba`. Audio comes from the source with the same
-/// trim/cut graph plus `atempo` for speed segments (unless `options.mute`). GIF goes through
-/// a lossless temporary file for `palettegen`/`paletteuse`. Memory stays bounded (a couple
-/// of frames). Cancelling via `progress` returns [`MediaError::Cancelled`] and removes the
-/// partial output.
+/// trim/cut graph plus `atempo` for speed segments (unless `options.mute`), mixed with the
+/// soundtrack and given subtitles as in [`export`]. GIF goes through a lossless temporary
+/// file for `palettegen`/`paletteuse`. Memory stays bounded (a couple of frames). Cancelling
+/// via `progress` returns [`MediaError::Cancelled`] and removes the partial output.
 pub fn export_composed(
     project: &VideoProject,
     options: &ExportOptions,
