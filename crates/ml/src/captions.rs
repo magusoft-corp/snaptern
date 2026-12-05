@@ -5,6 +5,7 @@
 
 use crate::{MlError, runtime};
 use ort::value::Tensor;
+use snaptern_core::subtitles::Word;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -78,10 +79,7 @@ pub fn transcribe_stream(
     total_seconds: f64,
     mut progress: impl FnMut(f32) -> bool,
 ) -> Result<Vec<CaptionSegment>, MlError> {
-    let (encoder, decoder, vocab) =
-        files().ok_or_else(|| MlError::ModelMissing("whisper/encoder_model.onnx".into()))?;
-    let tokens = Vocabulary::load(&vocab)?;
-    let filters = mel_filters();
+    let whisper = Whisper::load()?;
     let rate = f64::from(SAMPLE_RATE);
     let mut out = Vec::new();
     let mut buf: Vec<f32> = Vec::with_capacity(WINDOW_SAMPLES);
@@ -103,20 +101,8 @@ pub fn transcribe_stream(
         let mut advance = buf.len();
         // Skip near-silent windows (no speech to find, and Whisper tends to invent some).
         if rms(&buf) > 0.002 {
-            let mel = log_mel(&buf, &filters);
-            let ids = runtime::with_models(|models| {
-                let hidden = {
-                    let session = models.session(&encoder)?;
-                    let input = Tensor::from_array(([1usize, N_MELS, FRAMES], mel))?;
-                    let outputs = session.run(ort::inputs!["input_features" => input])?;
-                    let (shape, values) = outputs[0].try_extract_tensor::<f32>()?;
-                    let dims: Vec<usize> = shape.iter().map(|&d| d as usize).collect();
-                    (dims, values.to_vec())
-                };
-                decode(models.session(&decoder)?, &hidden)
-            })?;
             let window_secs = buf.len() as f64 / rate;
-            let found = segments(&ids, &tokens);
+            let found = whisper.window(&buf)?;
             // A full window continues after its last finished sentence (when that's far
             // enough in to make progress); the final, partial one is read to its end.
             if buf.len() == WINDOW_SAMPLES
@@ -149,6 +135,73 @@ pub fn transcribe_stream(
         }
     }
     Ok(out)
+}
+
+/// An installed Whisper model: file paths, vocabulary and mel filters. Its sessions come
+/// from the shared cache, so they load on first use and are released when idle.
+pub(crate) struct Whisper {
+    encoder: PathBuf,
+    decoder: PathBuf,
+    vocab: Vocabulary,
+    filters: Vec<f32>,
+}
+
+impl Whisper {
+    pub(crate) fn load() -> Result<Self, MlError> {
+        let (encoder, decoder, vocab) =
+            files().ok_or_else(|| MlError::ModelMissing("whisper/encoder_model.onnx".into()))?;
+        Ok(Self {
+            encoder,
+            decoder,
+            vocab: Vocabulary::load(&vocab)?,
+            filters: mel_filters(N_FFT, N_MELS),
+        })
+    }
+
+    /// Caption segments in up to 30 s of audio, in seconds from its start (they may run a
+    /// little past its end).
+    pub(crate) fn window(&self, samples: &[f32]) -> Result<Vec<CaptionSegment>, MlError> {
+        let mel = log_mel(samples, &self.filters);
+        let ids = runtime::with_models(|models| {
+            let hidden = {
+                let session = models.session(&self.encoder)?;
+                let input = Tensor::from_array(([1usize, N_MELS, FRAMES], mel))?;
+                let outputs = session.run(ort::inputs!["input_features" => input])?;
+                let (shape, values) = outputs[0].try_extract_tensor::<f32>()?;
+                let dims: Vec<usize> = shape.iter().map(|&d| d as usize).collect();
+                (dims, values.to_vec())
+            };
+            decode(models.session(&self.decoder)?, &hidden)
+        })?;
+        Ok(segments(&ids, &self.vocab))
+    }
+
+    /// Words in up to 30 s of audio, in seconds from its start.
+    pub(crate) fn words(&self, samples: &[f32]) -> Result<Vec<Word>, MlError> {
+        let seconds = samples.len() as f64 / f64::from(SAMPLE_RATE);
+        Ok(spread_words(&self.window(samples)?, seconds))
+    }
+}
+
+/// Splits caption segments into words. Whisper only times whole segments, so each segment's
+/// time is shared among its words in proportion to their letters and digits (punctuation
+/// isn't spoken). Times are clamped to `0..=limit` seconds.
+pub(crate) fn spread_words(segments: &[CaptionSegment], limit: f64) -> Vec<Word> {
+    let mut out = Vec::new();
+    for seg in segments {
+        let (start, end) = (seg.start.clamp(0.0, limit), seg.end.clamp(0.0, limit));
+        let words: Vec<&str> = seg.text.split_whitespace().collect();
+        let weight = |w: &str| w.chars().filter(|c| c.is_alphanumeric()).count().max(1);
+        let total: usize = words.iter().map(|w| weight(w)).sum();
+        let mut done = 0;
+        for w in words {
+            let at = |n: usize| start + (end - start) * n as f64 / total as f64;
+            let from = at(done);
+            done += weight(w);
+            out.push(Word::new(from, at(done), w));
+        }
+    }
+    out
 }
 
 fn rms(s: &[f32]) -> f32 {
@@ -354,8 +407,9 @@ fn byte_decoder() -> HashMap<char, u8> {
         .collect()
 }
 
-/// Slaney-style mel filter bank (as librosa/Whisper), `N_MELS × (N_FFT/2 + 1)`.
-fn mel_filters() -> Vec<f32> {
+/// Slaney-style mel filter bank (as librosa, Whisper and NeMo) for 16 kHz audio,
+/// `n_mels × (n_fft/2 + 1)`.
+pub(crate) fn mel_filters(n_fft: usize, n_mels: usize) -> Vec<f32> {
     let hz_to_mel = |f: f64| {
         if f < 1000.0 {
             f / (200.0 / 3.0)
@@ -370,16 +424,16 @@ fn mel_filters() -> Vec<f32> {
             1000.0 * ((m - 15.0) * (6.4f64.ln() / 27.0)).exp()
         }
     };
-    let bins = N_FFT / 2 + 1;
+    let bins = n_fft / 2 + 1;
     let fft_freqs: Vec<f64> = (0..bins)
-        .map(|k| k as f64 * f64::from(SAMPLE_RATE) / N_FFT as f64)
+        .map(|k| k as f64 * f64::from(SAMPLE_RATE) / n_fft as f64)
         .collect();
     let (lo, hi) = (hz_to_mel(0.0), hz_to_mel(f64::from(SAMPLE_RATE) / 2.0));
-    let points: Vec<f64> = (0..N_MELS + 2)
-        .map(|i| mel_to_hz(lo + (hi - lo) * i as f64 / (N_MELS + 1) as f64))
+    let points: Vec<f64> = (0..n_mels + 2)
+        .map(|i| mel_to_hz(lo + (hi - lo) * i as f64 / (n_mels + 1) as f64))
         .collect();
-    let mut out = vec![0f32; N_MELS * bins];
-    for m in 0..N_MELS {
+    let mut out = vec![0f32; n_mels * bins];
+    for m in 0..n_mels {
         let (f0, f1, f2) = (points[m], points[m + 1], points[m + 2]);
         let norm = 2.0 / (f2 - f0);
         for (k, &f) in fft_freqs.iter().enumerate() {
@@ -493,8 +547,30 @@ mod tests {
     }
 
     #[test]
+    fn segment_time_is_spread_over_words_by_length() {
+        let segment = |start, end, text: &str| CaptionSegment {
+            start,
+            end,
+            text: text.into(),
+        };
+        let segs = [
+            segment(1.0, 2.0, " Hi, everyone."),
+            segment(29.0, 31.0, "Last"),
+        ];
+        let words = spread_words(&segs, 30.0);
+        let text: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(text, ["Hi,", "everyone.", "Last"]);
+        // Two letters and eight: a fifth of the second, then the rest.
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(near(words[0].start, 1.0) && near(words[0].end, 1.2));
+        assert!(near(words[1].start, 1.2) && near(words[1].end, 2.0));
+        // Clamped to the audio.
+        assert!(near(words[2].start, 29.0) && near(words[2].end, 30.0));
+    }
+
+    #[test]
     fn mel_filters_cover_the_spectrum() {
-        let f = mel_filters();
+        let f = mel_filters(N_FFT, N_MELS);
         let bins = N_FFT / 2 + 1;
         assert!((0..N_MELS).all(|m| f[m * bins..][..bins].iter().any(|&w| w > 0.0)));
     }

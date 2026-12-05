@@ -4,7 +4,7 @@ Call the image operations on a worker thread. Availability checks only inspect f
 
 ## Runtime for packaging
 
-Use Microsoft ONNX Runtime **1.23.2**, C API **23**, with Rust `ort = "=2.0.0-rc.15"`, `default-features = false`, `load-dynamic` and `api-23`. The Rust binding requires Rust 1.92 or later. Microsoft discontinued macOS x86_64 binaries in 1.24. The following CPU archive names and SHA-256 digests come from Microsoft's published GitHub ReleaseEvent. [Archived release event, 2025-10-25 04 UTC](https://data.gharchive.org/2025-10-25-4.json.gz) · [Upstream release](https://github.com/microsoft/onnxruntime/releases/tag/v1.23.2)
+Use Microsoft ONNX Runtime **1.23.2**, C API **23**, with Rust `ort = "=2.0.0-rc.15"`, `default-features = false`, `load-dynamic` and `api-23`. The Rust binding requires Rust 1.92 or later, and `earshot` (voice detection) requires 1.95. Microsoft discontinued macOS x86_64 binaries in 1.24. The following CPU archive names and SHA-256 digests come from Microsoft's published GitHub ReleaseEvent. [Archived release event, 2025-10-25 04 UTC](https://data.gharchive.org/2025-10-25-4.json.gz) · [Upstream release](https://github.com/microsoft/onnxruntime/releases/tag/v1.23.2)
 
 | Target | Release archive | SHA-256 |
 |---|---|---|
@@ -38,3 +38,41 @@ Model lookup checks `SNAPTERN_MODELS`, `models/` next to the executable, macOS `
 `recognize_text` defaults to Latin. Pass the app's `Settings::ocr_languages` as `OcrOptions { languages }` to `recognize_text_with`. English alone selects the English model. English plus Latin selects Latin. Installed, enabled CJK and Korean recognizers run on the same detected crops, retaining the highest-confidence reading per crop. The Latin dictionary contains all 19 requested characters **á č ď é ě í ľ ĺ ň ó ô ŕ ř š ť ú ů ý ž**.
 
 `remove_background` selects BiRefNet-lite when installed and U²-Netp otherwise. For fast previews, use `remove_background_with(image, BackgroundPreference::Fast)`. Both return original-size RGBA pixels with the mask multiplied into the existing alpha channel.
+
+## Speech
+
+`transcribe_speech` reads 16 kHz mono samples once and finds speech with `earshot` voice detection over 16 ms frames.
+Each stretch of speech is padded by 0.2 s on both sides and transcribed once it has ended; stretches less than 1.5 s apart share one chunk.
+Speech that goes on for 25 s is cut at its quietest moment after the first 15 s, so memory stays at one chunk plus the detector's state.
+`detect_speech` runs the voice detection alone and needs no model.
+When the progress callback returns `false`, both stop and return what they found so far.
+
+`speech_engine()` picks Parakeet TDT 0.6B v3 when it is installed, otherwise Whisper tiny.en (English only, the `whisper/` folder that `transcribe` uses).
+Parakeet recognizes 25 European languages with punctuation and capitals, and times every word.
+Whisper times sentences, so its words share each sentence's time in proportion to their length.
+
+Run `scripts/fetch-models.sh speech [dest]` to install Parakeet into `parakeet-tdt-0.6b-v3/` inside the models folder.
+The app installs it into `parakeet_install_dir()`, which is `<data_dir>/models/parakeet-tdt-0.6b-v3`.
+A folder counts only when all three files have their full size.
+
+| Local file in `parakeet-tdt-0.6b-v3/` | Bytes | SHA-256 |
+|---|---:|---|
+| `encoder-model.int8.onnx` | 652,183,999 | `6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09` |
+| `decoder_joint-model.int8.onnx` | 18,202,004 | `eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70` |
+| `vocab.txt` | 93,939 | `d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d` |
+
+The files come from the [int8 ONNX export by istupakov](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/tree/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce) of [NVIDIA's model](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Show `PARAKEET_CREDIT` wherever the model is offered or used.
+
+The NeMo log-mel features are computed in Rust, so the export's `nemo128.onnx` and `config.json` are not needed.
+They use the filter bank and float32 rounding of [onnx-asr](https://github.com/istupakov/onnx-asr) (MIT): the int8 encoder is sensitive enough to rounding that other choices move commas.
+On the same ONNX Runtime, the JFK sample gives exactly onnx-asr's words and frames.
+ONNX Runtime releases round int8 kernels differently: with 1.23, one comma and one word's timing change.
+
+Tests that need models and a 16 kHz mono WAV are ignored by default:
+
+```bash
+SNAPTERN_MODELS=<models dir> SNAPTERN_SPEECH_WAV=<jfk.wav> cargo test -p snaptern-ml --test speech -- --ignored
+SNAPTERN_MODELS=<models dir> SNAPTERN_SPEECH_WAV=<jfk.wav> ORT_DYLIB_PATH=<libonnxruntime 1.32> \
+    cargo test -p snaptern-ml --lib matches_the_reference_decoder -- --ignored
+```
