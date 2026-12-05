@@ -23,9 +23,9 @@ const features = [
     icon: 'aperture',
     eyebrow: 'Capture',
     title: 'Any area, window or screen in one shortcut.',
-    text: 'Press Alt+Shift+4 and drag. A magnifier shows the exact pixels and size; arrow keys nudge by one pixel. Capture a window with its shadow, the full screen, a scrolling page, or the last area again, with an optional delay.',
+    text: 'Press Alt+Shift+4, drag, and press Return. A magnifier shows the exact pixels and size; arrow keys nudge by one pixel. Capture a freeform shape, a window with its shadow, the full screen, a scrolling page, or the last area again, with an optional delay.',
     points: [
-      'Quick markup on the frozen screen, then Copy, Save, Pin, Copy text or Record',
+      'Quick markup on the frozen screen, then copy, save, pin, copy its text or record that area',
       'Every capture goes to the clipboard with a notification: click it to edit',
       'Pin screenshots as floating, always-on-top windows',
     ],
@@ -55,12 +55,12 @@ const features = [
     icon: 'video',
     eyebrow: 'Screen recording & video editor',
     title: 'Record, then polish the demo without leaving the app.',
-    text: 'Record the screen, a window or an area with microphone, system audio and your webcam. The recording opens in a video editor with a timeline for trims, cuts and timed markups.',
+    text: 'Record the screen, a window or an area with your microphone and webcam, plus system audio on Linux. The recording opens in a video editor with a timeline for trims, cuts and timed markups.',
     points: [
       'Zooms you place by hand or create from clicks, following the cursor or a fixed point',
-      'A smooth styled cursor with click ripples, speed sections and a webcam bubble',
-      'Keyboard-shortcut overlay and captions from a local Whisper model',
-      'Export MP4, WebM or GIF; plain trims save instantly without re-encoding',
+      'A smooth styled cursor with click ripples, speed sections, a webcam bubble and keyboard shortcuts',
+      'Captions made on your computer, step notes for the silent parts, and free music for YouTube',
+      'Export MP4, WebM or GIF with subtitles; plain trims save instantly without re-encoding',
     ],
     image: videoZoom,
     alt: 'Snaptern video editor with a 2.5x zoom selected, timed markups on the timeline, a zoom lane and a speed lane',
@@ -88,7 +88,7 @@ const features = [
     icon: 'scan-text',
     eyebrow: 'Text recognition & privacy',
     title: 'Copy text from any pixel. Hide what should stay private.',
-    text: 'Text in every screenshot is recognized automatically with PaddleOCR running on your computer: drag over it to copy, or double-click a line to edit it. Snaptern also reads QR codes and finds emails, phone numbers and card numbers to redact or blur in one click.',
+    text: 'Text in every screenshot is recognized automatically with PaddleOCR running on your computer: drag over it to copy, or double-click a line to edit it. Snaptern also reads QR codes and finds emails, phone and card numbers, IBANs, IP addresses and links to redact or blur in one click.',
     points: [
       'English and European languages built in; Chinese, Japanese and Korean with extra models',
       'Copy text straight from the screen with Alt+Shift+2',
@@ -200,7 +200,7 @@ const websiteLd = {
         </p>
         <ul class="checks">
           <li>Point annotations at text instead of coordinates: OCR finds it</li>
-          <li>Styled demo videos with zooms, a smooth cursor and backdrops from one command</li>
+          <li>Styled demos and tutorials with zooms, a smooth cursor, captions and music from one command</li>
           <li>Image and video results include a preview, so the agent can check its work</li>
         </ul>
         <a class="more" href={u('/docs/automation/')}>Read the automation guide <Icon name="chevron-right" size={16} /></a>
@@ -261,7 +261,7 @@ const websiteLd = {
     upcoming.items.length > 0 && (
       <section class="container upcoming" aria-labelledby="upcoming-title">
         <span class="badge">{upcoming.released ? `New in ${upcoming.version}` : `Coming in ${upcoming.version} · in development`}</span>
-        <h2 id="upcoming-title">What's next</h2>
+        <h2 id="upcoming-title">{upcoming.released ? "What's new" : "What's next"}</h2>
         <ul>
           {upcoming.items.map((item) => (
             <li>

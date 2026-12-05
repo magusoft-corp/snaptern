@@ -6,7 +6,7 @@ import { breadcrumbs } from '../lib/seo';
 
 <Base
   title="Privacy: Snaptern works fully offline"
-  description="Snaptern captures, edits, recognizes text and exports on your device. No account, no telemetry, no uploads; the only automatic request is an optional daily update check."
+  description="Snaptern captures, edits, recognizes text and exports on your device. No account, no telemetry, no uploads; on its own it only goes online to check for updates."
   jsonLd={[breadcrumbs([{ name: 'Home', path: '/' }, { name: 'Privacy', path: '/privacy/' }], Astro.site)]}
 >
   <article class="container page">
@@ -29,24 +29,31 @@ import { breadcrumbs } from '../lib/seo';
         <li>Your settings, saved in your user folder.</li>
       </ul>
 
-      <h2>The one automatic network request</h2>
+      <h2>The only automatic network requests: updates</h2>
       <p>
         About 30 seconds after it starts, and then once a day, Snaptern asks GitHub for the latest release
         (<code>api.github.com/repos/magusoft-corp/snaptern/releases/latest</code>). The request carries no data about
         you or your files beyond what any web request reveals to GitHub, such as your IP address. If a newer version is
-        out, Snaptern shows a notice with <strong>Download</strong> and <strong>Skip this version</strong>. Nothing is
-        downloaded or installed automatically.
+        out, Snaptern downloads it from the GitHub release and checks it against the release's SHA-256 checksums. It is
+        installed only when you choose <strong>Restart to Update</strong> or <strong>Install on Quit</strong>.
       </p>
-      <p>Turn it off with <strong>Settings › General › Check for updates automatically</strong>.</p>
+      <p>
+        Turn off the download with <strong>Settings › General › Download automatically</strong>, or the check itself
+        with <strong>Check automatically</strong>.
+      </p>
 
       <h2>Things you start yourself</h2>
       <ul>
         <li>Opening a link from a QR code, the release page or GitHub opens your browser.</li>
         <li>
           <code>snaptern-cli webpage</code> and the MCP tool <code>capture_webpage</code> load the address you give them
-          in your local Chrome, Chromium or Edge.
+          in your local Chrome, Chromium, Edge or Brave.
         </li>
         <li>Sharing a file is up to you: Snaptern copies to the clipboard or saves to a folder you choose.</li>
+        <li>
+          Nearby sharing (Quick Share, a QR code or AirDrop) sends files straight to a device on your Wi-Fi network, never
+          through the internet, and only when you send or accept them. Receiving is off until you turn it on.
+        </li>
         <li>
           Captions: the first time you click <strong>Download Model</strong>, Snaptern downloads the speech model (about
           670 MB) from Hugging Face (<code>huggingface.co</code>), checks each file against its published SHA-256 and keeps
