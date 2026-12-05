@@ -36,6 +36,10 @@ pub struct ExportOptions {
     /// GIF quality preset: true = high (more colors, dithering).
     pub gif_high_quality: bool,
     pub mute: bool,
+    /// Writes the captions as `.srt` and `.vtt` files next to the video (the files YouTube
+    /// takes as closed captions) and adds them as a subtitle track (MP4 and WebM).
+    #[serde(default)]
+    pub subtitles: bool,
 }
 
 impl Default for ExportOptions {
@@ -46,6 +50,7 @@ impl Default for ExportOptions {
             fps: None,
             gif_high_quality: true,
             mute: false,
+            subtitles: false,
         }
     }
 }
@@ -93,6 +98,20 @@ pub struct VideoProject {
     pub captions: Vec<Caption>,
     #[serde(default)]
     pub caption_style: CaptionStyle,
+    /// Recognised words (source seconds) the speech captions were laid out from, so they can
+    /// be laid out again with other rules without transcribing again.
+    #[serde(default)]
+    pub transcript: Vec<crate::subtitles::Word>,
+    /// Where someone speaks (source seconds, sorted), from voice detection; `None` until it
+    /// ran. Drives music ducking, silent-gap notes and music cues.
+    #[serde(default)]
+    pub speech: Option<Vec<(f64, f64)>>,
+    /// Language of the speech (ISO 639-1), when known.
+    #[serde(default)]
+    pub language: Option<String>,
+    /// Background music, voice level, ducking and loudness of the exported sound.
+    #[serde(default)]
+    pub soundtrack: crate::soundtrack::Soundtrack,
     /// The shortcuts recorded with the video (reloaded with it, not saved in the project).
     #[serde(skip)]
     pub keys: Vec<crate::keys::KeyStroke>,
@@ -308,12 +327,61 @@ impl Default for CameraOverlay {
     }
 }
 
-/// A line of subtitles shown from `start` to `end` (source seconds).
+/// What a caption is: spoken words, a note explaining a step, or a sound description.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CaptionKind {
+    /// Words someone says (bottom of the picture).
+    #[default]
+    Speech,
+    /// A note for a step nobody narrates, e.g. "Click “Save”" (top of the picture).
+    Note,
+    /// A sound description such as "[music playing]" (bottom, like speech).
+    Sound,
+}
+
+/// Subtitles shown from `start` to `end` (source seconds); `text` may hold a line break.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Caption {
     pub start: f64,
     pub end: f64,
     pub text: String,
+    #[serde(default)]
+    pub kind: CaptionKind,
+}
+
+impl Caption {
+    pub fn speech(start: f64, end: f64, text: impl Into<String>) -> Self {
+        Self::new(start, end, text, CaptionKind::Speech)
+    }
+
+    pub fn note(start: f64, end: f64, text: impl Into<String>) -> Self {
+        Self::new(start, end, text, CaptionKind::Note)
+    }
+
+    pub fn sound(start: f64, end: f64, text: impl Into<String>) -> Self {
+        Self::new(start, end, text, CaptionKind::Sound)
+    }
+
+    pub fn new(start: f64, end: f64, text: impl Into<String>, kind: CaptionKind) -> Self {
+        Self {
+            start,
+            end,
+            text: text.into(),
+            kind,
+        }
+    }
+}
+
+/// Where step notes are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NotePlacement {
+    /// A banner at the top of the picture, like a step title.
+    #[default]
+    Top,
+    /// Like spoken subtitles, at the bottom (above them when both show).
+    Bottom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -322,6 +390,11 @@ pub struct CaptionStyle {
     pub enabled: bool,
     /// Size multiplier of the text (0.5..=2).
     pub size: f32,
+    /// Line-length, reading-speed and timing rules for laying out speech.
+    pub preset: crate::subtitles::SubtitlePreset,
+    pub notes: NotePlacement,
+    /// Adds "[music playing]" (in the speech language) where music plays without speech.
+    pub music_cues: bool,
 }
 
 impl Default for CaptionStyle {
@@ -329,6 +402,9 @@ impl Default for CaptionStyle {
         Self {
             enabled: true,
             size: 1.0,
+            preset: crate::subtitles::SubtitlePreset::Standard,
+            notes: NotePlacement::Top,
+            music_cues: false,
         }
     }
 }
@@ -357,24 +433,52 @@ pub fn split_caption(start: f64, end: f64, text: &str, max_chars: usize) -> Vec<
         .map(|text| {
             let share = text.chars().count() as f64 / total as f64;
             let next = t + (end - start) * share;
-            let c = Caption {
-                start: t,
-                end: next,
-                text,
-            };
+            let c = Caption::speech(t, next, text);
             t = next;
             c
         })
         .collect()
 }
 
+/// The captions on screen at one moment.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct VisibleCaptions<'a> {
+    /// Speech or a sound description, at the bottom (or a note placed at the bottom).
+    pub bottom: Option<&'a Caption>,
+    /// A step note at the top (or above the bottom caption when both are placed there).
+    pub top: Option<&'a Caption>,
+}
+
 impl VideoProject {
-    /// The caption shown at source time `t`, when captions are on.
+    /// The first caption shown at source time `t`, when captions are on.
     pub fn caption_at(&self, t: f64) -> Option<&Caption> {
+        let v = self.captions_at(t);
+        v.bottom.or(v.top)
+    }
+
+    /// The captions shown at source time `t`, when captions are on: speech and sound at the
+    /// bottom, notes where `caption_style.notes` puts them.
+    pub fn captions_at(&self, t: f64) -> VisibleCaptions<'_> {
+        let mut v = VisibleCaptions::default();
         if !self.caption_style.enabled {
-            return None;
+            return v;
         }
-        self.captions.iter().find(|c| c.start <= t && t < c.end)
+        let shown = |c: &&Caption| c.start <= t && t < c.end && !c.text.trim().is_empty();
+        let note = self
+            .captions
+            .iter()
+            .filter(shown)
+            .find(|c| c.kind == CaptionKind::Note);
+        v.bottom = self
+            .captions
+            .iter()
+            .filter(shown)
+            .find(|c| c.kind != CaptionKind::Note);
+        match self.caption_style.notes {
+            NotePlacement::Bottom if v.bottom.is_none() => v.bottom = note,
+            _ => v.top = note,
+        }
+        v
     }
 }
 
@@ -474,6 +578,10 @@ impl VideoProject {
             keys: Vec::new(),
             captions: Vec::new(),
             caption_style: CaptionStyle::default(),
+            transcript: Vec::new(),
+            speech: None,
+            language: None,
+            soundtrack: crate::soundtrack::Soundtrack::default(),
             clicks: Vec::new(),
         }
     }
@@ -533,9 +641,13 @@ impl VideoProject {
         crate::motion::output_duration(self)
     }
 
-    /// No cuts, no visible markups and no styling: a stream copy reproduces it exactly.
+    /// No cuts, no visible markups, no styling and the recorded sound as it is: a stream copy
+    /// reproduces it exactly.
     pub fn is_plain_trim(&self) -> bool {
-        self.cuts.is_empty() && self.markups.iter().all(|m| m.hidden) && !self.is_styled()
+        self.cuts.is_empty()
+            && self.markups.iter().all(|m| m.hidden)
+            && !self.is_styled()
+            && !self.soundtrack.is_active()
     }
 
     /// Visible part of the source in whole pixels: the crop clamped to the frame (at least

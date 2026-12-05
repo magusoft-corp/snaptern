@@ -11,6 +11,10 @@
 //! * [`cursor::CursorTrack`] (`<stem>.cursor.json`, v1 and v2) and [`cursor::RecordCursor`].
 //! * [`motion`]: [`motion::Spring`], time mapping, [`motion::CameraTrack`],
 //!   [`motion::auto_zooms`], [`motion::CursorPath`].
+//! * [`soundtrack::Soundtrack`]: background music clips with licences and credits, voice
+//!   level, ducking under speech and the loudness target of the exported sound.
+//! * [`subtitles`]: standards-based layout of recognised words ([`subtitles::segment`]),
+//!   captions on the output timeline, SRT / WebVTT, music cues, step notes and chapters.
 //! * Old `.snaptern` documents, video sidecars and cursor tracks always deserialize.
 
 pub mod annotation;
@@ -24,6 +28,8 @@ pub mod motion;
 pub mod project;
 pub mod settings;
 pub mod sharing;
+pub mod soundtrack;
+pub mod subtitles;
 pub mod template;
 pub mod video;
 
