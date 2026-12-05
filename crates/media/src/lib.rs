@@ -19,7 +19,8 @@
 //!
 //! CONTRACT (owned by the media agent — keep these signatures stable):
 //!
-//! * [`probe`], [`extract_frame`], [`thumbnails`], [`FrameReader`], [`AudioReader`].
+//! * [`probe`], [`audio_duration`], [`extract_frame`], [`thumbnails`], [`FrameReader`],
+//!   [`AudioReader`].
 //! * [`export`] for unstyled projects (stream copy or one filter graph with markups).
 //! * [`export_composed`] for styled projects (`VideoProject::is_styled`): every output frame
 //!   is produced by a [`ComposeFn`] (the app passes `snaptern_render::Compositor`).
@@ -149,6 +150,12 @@ fn path_tool(name: &str) -> Option<PathBuf> {
 
 pub fn probe(path: &Path) -> Result<MediaInfo, MediaError> {
     probe::probe(path)
+}
+
+/// Length in seconds of a sound file (music: MP3, M4A, OGG, FLAC, WAV…) or of a video with
+/// sound. [`probe`] needs a video stream; this needs an audio stream.
+pub fn audio_duration(path: &Path) -> Result<f64, MediaError> {
+    probe::audio_duration(path)
 }
 
 /// One frame at `time` seconds, scaled to fit `max_width`.
