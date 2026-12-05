@@ -50,7 +50,7 @@ The overlay becomes a transparent window over the live desktop (dimming and the 
 - Con: the magnifier and colour readout need pixels; they would have to sample the live screen continuously (expensive, and impossible on Wayland without a screencast session) or be dropped.
 - Con: opening the overlay still takes focus, so menus and tooltips close anyway — the main thing people hope "live" will catch. The delay timer already covers that.
 - Con: on Wayland, confirm means a portal screenshot after the overlay is unmapped: an extra round trip (typically a few hundred ms) and whatever feedback the compositor shows for a portal screenshot. On X11 without a compositor, transparent windows don't work at all.
-- Con: breaks a spec decision (`prompt.txt`: "frozen on a screenshot of the current screen so the selection is pixel-exact") and the < 150 ms shortcut-to-editor budget.
+- Con: breaks a key decision in `AGENTS.md` (the region overlay shows the frozen screenshot, so the selection is pixel-exact) and the < 150 ms shortcut-to-editor budget.
 - Platform notes: transparent borderless windows already work (the recording HUD); macOS and Windows can exclude our own window from capture (Windows `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`, 10 2004+; macOS `NSWindow.sharingType = .none`, to verify with the capture API xcap uses) so no hide/repaint wait is needed there.
 
 ### C. Frozen to select, fresh pixels on confirm (hybrid)

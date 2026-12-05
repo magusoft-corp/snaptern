@@ -2,7 +2,6 @@
 
 Snaptern is a GPLv3, fully offline screenshot and screen-recording tool with a built-in image and video editor.
 It runs on macOS, Windows and Linux (x64 and ARM64) and looks like a native macOS app on every platform.
-The product spec (features and stack) is in `prompt.txt`.
 
 ## Workspace layout and boundaries
 
