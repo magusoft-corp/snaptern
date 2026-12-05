@@ -290,7 +290,7 @@ impl AudioMix {
                 chains.push(format!(
                     "[{}:a:0]{}[m{k}]",
                     first_input + k,
-                    clip_chain(clip, &format).join(",")
+                    clip_chain(clip, &format, &d).join(",")
                 ));
             }
             let bus = if self.clips.len() == 1 {
@@ -436,7 +436,10 @@ impl AudioMix {
 
 /// Filters for one music clip: renumbered samples (exact after a loop), cut to the clip,
 /// 48 kHz stereo, volume, linear fades and the delay to its start.
-fn clip_chain(clip: &Clip, format: &str) -> Vec<String> {
+/// One clip, placed at its start and padded with silence to the video's length `d`: a mix
+/// whose inputs end at different times sometimes ends at the first one's end when the
+/// output also has video (seen with FFmpeg 8.0).
+fn clip_chain(clip: &Clip, format: &str, d: &str) -> Vec<String> {
     let mut c = vec![
         s("asetpts=N/SR/TB"),
         format!("atrim=end={}", t(clip.len)),
@@ -460,6 +463,7 @@ fn clip_chain(clip: &Clip, format: &str) -> Vec<String> {
     if delay > 0 {
         c.push(format!("adelay=delays={delay}S:all=1"));
     }
+    c.extend([format!("apad=whole_dur={d}"), format!("atrim=end={d}")]);
     c
 }
 
