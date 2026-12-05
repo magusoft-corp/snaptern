@@ -1,0 +1,20 @@
+1
+00:00:00,200 --> 00:00:01,800
+Open the Reports page
+
+2
+00:00:02,224 --> 00:00:05,181
+And so, my fellow Americans,
+
+3
+00:00:05,264 --> 00:00:10,061
+ask not what your country can do for you.
+
+4
+00:00:10,144 --> 00:00:13,124
+Ask what you can do for your country.
+
+5
+00:00:13,300 --> 00:00:15,600
+Press Ctrl+E to export
+
