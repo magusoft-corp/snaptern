@@ -358,9 +358,10 @@ fn without_speech_ranges_the_voice_ducks_the_music() {
     let dir = tempfile::tempdir().unwrap();
     let src = recording(dir.path(), "talk.mp4", 12.0, Some(&voice(&SPEECH)));
     let mut p = project_for(&src);
-    p.soundtrack
-        .music
-        .push(music(&song(dir.path(), "song.wav", 12.0), 12.0));
+    let mut clip = music(&song(dir.path(), "song.wav", 12.0), 12.0);
+    // The music stops before the video does; the voice goes on to the end.
+    clip.length = Some(10.0);
+    p.soundtrack.music.push(clip);
     p.soundtrack.ducking_db = 12.0;
     let out = dir.path().join("out.mp4");
     export(
@@ -377,6 +378,12 @@ fn without_speech_ranges_the_voice_ducks_the_music() {
     let dip = db(under / between);
     eprintln!("sidechain dip {dip:.2} dB");
     assert!((-12.5..-6.0).contains(&dip), "{dip}");
+    let secs = samples.len() as f64 / f64::from(RATE);
+    assert!((secs - 12.0).abs() < 0.05, "{secs} s of sound");
+    assert!(
+        tone(&samples, MUSIC_HZ, 10.5, 11.5) < 0.005,
+        "after the clip"
+    );
 }
 
 #[test]
@@ -393,7 +400,12 @@ fn music_over_a_silent_recording_gives_the_video_sound() {
     clip.length = Some(3.0);
     clip.fade_in = 0.2;
     clip.fade_out = 0.2;
-    p.soundtrack.music.push(clip);
+    // A second clip that ends later than the first, and both before the video does.
+    let mut later = clip.clone();
+    later.id = 2;
+    later.start = 2.0;
+    later.length = Some(2.5);
+    p.soundtrack.music.extend([clip, later]);
 
     let plain = dir.path().join("plain.mp4");
     export(
@@ -420,6 +432,8 @@ fn music_over_a_silent_recording_gives_the_video_sound() {
         assert!(o.has_audio, "{out:?}");
         assert_eq!(o.audio_codec.as_deref(), Some(codec));
         let samples = left_channel(out);
+        let secs = samples.len() as f64 / f64::from(RATE);
+        assert!((secs - 6.0).abs() < 0.05, "{out:?}: {secs} s of sound");
         assert!(tone(&samples, MUSIC_HZ, 2.0, 3.5) > 0.05, "{out:?}");
         assert!(
             tone(&samples, MUSIC_HZ, 0.0, 0.5) < 0.005,
