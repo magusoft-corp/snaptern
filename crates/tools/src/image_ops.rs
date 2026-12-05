@@ -945,6 +945,10 @@ pub struct RemoveBackgroundParams {
     /// "fast" (U²-Netp) or "quality" (BiRefNet when installed).
     #[serde(default)]
     pub quality: Option<String>,
+    /// What goes behind the subject: remove (default; transparent PNG), blur, or a scene
+    /// (backdrop, sunset, ocean, mint, graphite, white).
+    #[serde(default)]
+    pub behind: Option<String>,
     #[serde(default)]
     pub output: Option<PathBuf>,
 }
@@ -967,8 +971,41 @@ pub fn remove_background(params: &RemoveBackgroundParams) -> anyhow::Result<Imag
         );
     }
     let image = load_image(&params.input)?;
-    let out = snaptern_ml::remove_background_with(&image, preference)?;
-    finish(&out, params.output.as_deref(), "cutout", None, Vec::new())
+    let behind = params
+        .behind
+        .as_deref()
+        .map(|b| b.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let scene = snaptern_core::Scene::ALL
+        .into_iter()
+        .find(|s| s.label().eq_ignore_ascii_case(&behind));
+    let (out, suffix) = match (behind.as_str(), scene) {
+        ("" | "remove", _) => (
+            snaptern_ml::remove_background_with(&image, preference)?,
+            "cutout",
+        ),
+        ("blur", _) => {
+            let matte = snaptern_ml::subject_matte_with(&image, preference)?;
+            let out = snaptern_render::put_behind(&image, &matte, snaptern_render::Behind::Blur);
+            (out, "blurred")
+        }
+        (_, Some(scene)) => {
+            let matte = snaptern_ml::subject_matte_with(&image, preference)?;
+            let bg = scene.background(&snaptern_core::Backdrop::default().background);
+            let (w, h) = image.dimensions();
+            let images = snaptern_render::Images::new();
+            let picture = snaptern_render::render_background(&bg, 0.0, w, h, &images);
+            let behind = snaptern_render::Behind::Picture(&picture);
+            (
+                snaptern_render::put_behind(&image, &matte, behind),
+                "replaced",
+            )
+        }
+        (other, None) => bail!(
+            "unknown background {other:?}: use remove, blur, backdrop, sunset, ocean, mint, graphite or white"
+        ),
+    };
+    finish(&out, params.output.as_deref(), suffix, None, Vec::new())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

@@ -253,6 +253,17 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     style::demo_select_zoom(&editor, None);
     editor.render_preview();
     shot("video-cursor", w.window(), 1200, 760);
+    // Camera tab with a webcam recorded: background replaced, kept centred.
+    w.set_inspector_tab(3);
+    let mut camera = w.get_camera();
+    camera.available = true;
+    camera.enabled = true;
+    camera.background = 3;
+    camera.scene = 1;
+    camera.auto_center = true;
+    camera.person_model = true;
+    w.set_camera(camera);
+    shot("video-camera", w.window(), 1200, 900);
     w.set_inspector_tab(0);
 
     let missing = Editor::new(

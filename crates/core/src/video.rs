@@ -277,6 +277,21 @@ pub enum Corner {
     BottomRight,
 }
 
+/// What the webcam bubble shows behind the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CameraBackground {
+    /// The room as the camera saw it.
+    #[default]
+    Original,
+    /// The room blurred, so the person stands out.
+    Blur,
+    /// No room: the person is cut out and stands over the screen (no bubble).
+    Remove,
+    /// The room swapped for [`CameraOverlay::scene`], inside the bubble.
+    Replace,
+}
+
 /// Webcam recorded next to the screen, drawn as a bubble over the composed frame.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -292,6 +307,19 @@ pub struct CameraOverlay {
     pub mirror: bool,
     /// Seconds the camera starts after the screen recording (usually ~0).
     pub offset: f64,
+    pub background: CameraBackground,
+    /// What replaces the room with [`CameraBackground::Replace`].
+    pub scene: crate::Scene,
+    /// Follow the person: keep them centred and framed in the bubble even when they sit
+    /// off to one side of the camera.
+    pub auto_center: bool,
+}
+
+impl CameraOverlay {
+    /// Whether drawing the bubble needs the person found in each camera frame.
+    pub fn needs_person(&self) -> bool {
+        self.enabled && (self.auto_center || self.background != CameraBackground::Original)
+    }
 }
 
 impl Default for CameraOverlay {
@@ -304,6 +332,9 @@ impl Default for CameraOverlay {
             margin: 0.04,
             mirror: true,
             offset: 0.0,
+            background: CameraBackground::Original,
+            scene: crate::Scene::Backdrop,
+            auto_center: false,
         }
     }
 }

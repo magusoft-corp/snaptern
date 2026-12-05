@@ -17,7 +17,7 @@ if [[ -e $payload ]]; then
     echo "Payload path already exists: $payload" >&2
     exit 1
 fi
-for model in det.onnx english.onnx english.txt latin.onnx latin.txt u2netp.onnx; do
+for model in det.onnx english.onnx english.txt latin.onnx latin.txt u2netp.onnx rvm.onnx; do
     test -s "$runtime/models/$model"
 done
 test -s "$notices"

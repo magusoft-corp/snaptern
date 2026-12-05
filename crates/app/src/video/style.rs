@@ -414,7 +414,7 @@ fn captions_note(status: &CaptionStatus) -> String {
 }
 
 pub fn camera_model(project: &VideoProject, captions: &CaptionStatus) -> VideoCameraModel {
-    use snaptern_core::video::{CameraShape, Corner};
+    use snaptern_core::video::{CameraBackground, CameraShape, Corner};
     let c = &project.camera;
     VideoCameraModel {
         available: snaptern_core::video::camera_path(&project.source).is_file(),
@@ -432,6 +432,18 @@ pub fn camera_model(project: &VideoProject, captions: &CaptionStatus) -> VideoCa
             Corner::BottomRight => 3,
         },
         mirror: c.mirror,
+        background: match c.background {
+            CameraBackground::Original => 0,
+            CameraBackground::Blur => 1,
+            CameraBackground::Remove => 2,
+            CameraBackground::Replace => 3,
+        },
+        scene: snaptern_core::Scene::ALL
+            .iter()
+            .position(|s| *s == c.scene)
+            .unwrap_or(0) as i32,
+        auto_center: c.auto_center,
+        person_model: snaptern_ml::person_matting_available(),
         has_keys: !project.keys.is_empty(),
         keystrokes: project.keystrokes.enabled,
         captions_model: captions.model && captions.has_audio,
@@ -449,7 +461,7 @@ pub fn apply_camera_edit(
     key: &str,
     value: f32,
 ) -> bool {
-    use snaptern_core::video::{CameraShape, Corner};
+    use snaptern_core::video::{CameraBackground, CameraShape, Corner};
     let before = *camera;
     match key {
         "enabled" => camera.enabled = value > 0.5,
@@ -470,6 +482,19 @@ pub fn apply_camera_edit(
             }
         }
         "mirror" => camera.mirror = value > 0.5,
+        "background" => {
+            camera.background = match value as i32 {
+                1 => CameraBackground::Blur,
+                2 => CameraBackground::Remove,
+                3 => CameraBackground::Replace,
+                _ => CameraBackground::Original,
+            }
+        }
+        "scene" => {
+            let all = snaptern_core::Scene::ALL;
+            camera.scene = all[(value.max(0.0) as usize).min(all.len() - 1)];
+        }
+        "auto-center" => camera.auto_center = value > 0.5,
         _ => {}
     }
     *camera != before
@@ -803,6 +828,8 @@ pub struct Styler {
     images: HashMap<ImageId, Arc<RgbaImage>>,
     /// The webcam video of the current project, read as the preview moves.
     camera: Option<(PathBuf, snaptern_media::CameraFeed)>,
+    /// The person in the webcam (background removal, auto-centring).
+    person: snaptern_ml::PersonStage,
 }
 
 /// Largest side of webcam frames decoded for the bubble.
@@ -810,16 +837,20 @@ const CAMERA_MAX_SIDE: u32 = 720;
 
 impl Styler {
     /// The webcam frame at source time `t`, when the project shows the camera.
-    fn camera_frame(&mut self, project: &VideoProject, t: f64) -> Option<&RgbaImage> {
+    fn camera_frame<'a>(
+        camera: &'a mut Option<(PathBuf, snaptern_media::CameraFeed)>,
+        project: &VideoProject,
+        t: f64,
+    ) -> Option<&'a RgbaImage> {
         if !project.camera.enabled {
             return None;
         }
         let path = snaptern_core::video::camera_path(&project.source);
-        if self.camera.as_ref().is_none_or(|(p, _)| *p != path) {
+        if camera.as_ref().is_none_or(|(p, _)| *p != path) {
             let feed = snaptern_media::CameraFeed::new(&path, 30.0, CAMERA_MAX_SIDE);
-            self.camera = Some((path, feed));
+            *camera = Some((path, feed));
         }
-        let (_, feed) = self.camera.as_mut()?;
+        let (_, feed) = camera.as_mut()?;
         feed.frame_at(t - project.camera.offset)
     }
 }
@@ -927,9 +958,21 @@ impl Styler {
             )
         };
         let overlay = project.camera;
-        if let Some(frame) = self.camera_frame(project, position) {
+        if let Some(frame) = Self::camera_frame(&mut self.camera, project, position) {
             let (w, h) = image.dimensions();
-            snaptern_render::draw_camera(&mut image, w, h, frame, &overlay);
+            let look = self.person.look(frame, position - overlay.offset, &overlay);
+            let images = {
+                let mut images = Images::new();
+                if let Background::Image { image } = project.backdrop.background
+                    && let Some(img) = self.images.get(&image)
+                {
+                    images.insert(image, img.clone());
+                }
+                images
+            };
+            let scene =
+                snaptern_render::camera_scene(&overlay, &project.backdrop.background, &images);
+            draw_camera(&mut image, (w, h), frame, &overlay, &look, scene.as_ref());
         }
         let (w, h) = image.dimensions();
         let caption = project.caption_at(position);
@@ -956,6 +999,23 @@ impl Styler {
     }
 }
 
+/// Draws the webcam bubble with what was found of the person in it.
+fn draw_camera(
+    out: &mut [u8],
+    (w, h): (u32, u32),
+    frame: &RgbaImage,
+    overlay: &snaptern_core::video::CameraOverlay,
+    look: &snaptern_ml::PersonLook,
+    scene: Option<&RgbaImage>,
+) {
+    let look = snaptern_render::CameraLook {
+        matte: look.matte.as_ref(),
+        view: look.view,
+        scene,
+    };
+    snaptern_render::draw_camera_look(out, w, h, frame, overlay, &look);
+}
+
 /// Exports a styled project through the compositor on the calling (background) thread.
 pub fn export_styled(
     project: &VideoProject,
@@ -978,6 +1038,8 @@ pub fn export_styled(
         images: load_images(&project.images, &project.backdrop.background),
         cursor,
     };
+    let camera_scene =
+        snaptern_render::camera_scene(&project.camera, &project.backdrop.background, &spec.images);
     let mut compositor = Compositor::new(spec);
     let mut camera_feed = project.camera.enabled.then(|| {
         snaptern_media::CameraFeed::new(
@@ -986,6 +1048,7 @@ pub fn export_styled(
             CAMERA_MAX_SIDE,
         )
     });
+    let mut person = snaptern_ml::PersonStage::new();
     let mut prev: Option<(Camera, Option<CursorState>)> = None;
     let mut compose = |source_t: f64, output_t: f64, mut frame: RgbaImage, out: &mut [u8]| {
         snaptern_render::apply_markups(&mut frame, &project.markups, source_t);
@@ -1000,10 +1063,19 @@ pub fn export_styled(
             fast: false,
         };
         compositor.frame_into(&frame, &state, out);
+        let camera_t = source_t - project.camera.offset;
         if let Some(feed) = camera_feed.as_mut()
-            && let Some(cam) = feed.frame_at(source_t - project.camera.offset)
+            && let Some(cam) = feed.frame_at(camera_t)
         {
-            snaptern_render::draw_camera(out, canvas.0, canvas.1, cam, &project.camera);
+            let look = person.look(cam, camera_t, &project.camera);
+            draw_camera(
+                out,
+                canvas,
+                cam,
+                &project.camera,
+                &look,
+                camera_scene.as_ref(),
+            );
         }
         let caption = project.caption_at(source_t);
         if let Some(c) = caption {

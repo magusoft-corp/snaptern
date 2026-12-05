@@ -1,7 +1,7 @@
 // Right inspector of the video editor: Backdrop (the shared panel), Zoom and Cursor.
 // Rust side: crates/app/src/video/style.rs.
 import { Theme, Segmented, PillButton } from "theme.slint";
-import { ScrollView, LineEdit } from "std-widgets.slint";
+import { ScrollView, LineEdit, ComboBox } from "std-widgets.slint";
 import { InspectorSection, SliderRow, ToggleRow, InspectorRow } from "editor-widgets.slint";
 import { BackdropPanel, BackdropModel, BackdropTile } from "backdrop-panel.slint";
 
@@ -56,6 +56,15 @@ export struct VideoCameraModel {
     // 0 top left, 1 top right, 2 bottom left, 3 bottom right.
     corner: int,
     mirror: bool,
+    // 0 Original, 1 Blur, 2 Remove (person cut out over the video), 3 Replace (with scene).
+    background: int,
+    // Picture behind the person with Replace: 0 Backdrop, 1 Sunset, 2 Ocean, 3 Mint,
+    // 4 Graphite, 5 White.
+    scene: int,
+    // Keep the person centred in the bubble.
+    auto-center: bool,
+    // A person-segmentation model is installed (Background and Auto-center need it).
+    person-model: bool,
     // Keyboard shortcuts were recorded with this video.
     has-keys: bool,
     keystrokes: bool,
@@ -381,6 +390,35 @@ export component VideoInspector inherits Rectangle {
                         label: "Mirror";
                         checked: root.camera.mirror;
                         toggled(on) => { root.camera-edit("mirror", on ? 1 : 0); }
+                    }
+
+                    if root.camera.available && root.camera.enabled && root.camera.person-model: Labeled {
+                        label: "Background";
+                        Choice {
+                            items: ["Original", "Blur", "Remove", "Replace"];
+                            value: root.camera.background;
+                            changed(i) => { root.camera-edit("background", i); }
+                        }
+                    }
+
+                    if root.camera.available && root.camera.enabled && root.camera.person-model && root.camera.background == 3: Labeled {
+                        label: "Scene";
+                        ComboBox {
+                            min-width: 96px;
+                            model: ["Video backdrop", "Sunset", "Ocean", "Mint", "Graphite", "White"];
+                            current-index: root.camera.scene;
+                            selected => { root.camera-edit("scene", self.current-index); }
+                        }
+                    }
+
+                    if root.camera.available && root.camera.enabled && root.camera.person-model: ToggleRow {
+                        label: "Keep me centered";
+                        checked: root.camera.auto-center;
+                        toggled(on) => { root.camera-edit("auto-center", on ? 1 : 0); }
+                    }
+
+                    if root.camera.available && root.camera.enabled && !root.camera.person-model: Hint {
+                        text: "Background removal and auto-centering need the person model (rvm.onnx) in the models folder.";
                     }
                 }
 

@@ -376,6 +376,18 @@ pub struct CameraSpec {
     /// Mirror the camera (default true).
     #[serde(default)]
     pub mirror: Option<bool>,
+    /// What shows behind the person: original (default), blur, remove (the person is cut
+    /// out and stands over the video) or replace (with `scene`). Needs the person model; see
+    /// docs/AUTOMATION.md.
+    #[serde(default)]
+    pub background: Option<String>,
+    /// The picture behind the person with background replace: backdrop (default, the video's
+    /// backdrop), sunset, ocean, mint, graphite or white.
+    #[serde(default)]
+    pub scene: Option<String>,
+    /// Keep the person centred in the bubble, also when they sit to one side of the camera.
+    #[serde(default)]
+    pub auto_center: Option<bool>,
 }
 
 /// Everything applied to one image.

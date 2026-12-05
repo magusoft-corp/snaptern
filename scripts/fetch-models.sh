@@ -32,6 +32,8 @@ recognizer english 4e16deb22c4da6468bdca539b2cd3c8687825538b67109177c47d359ab994
 recognizer latin 614ffc2d6d3902d360fad7f1b0dd455ee45e877069d14c4e51a99dc4ef144409 3c0a8a79b612653c25f765271714f71281e4e955962c153e272b7b8c1d2b13ff
 fetch u2netp.onnx 309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8 \
     https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx
+fetch rvm.onnx 88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828 \
+    https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx
 if [[ $bundle == full ]]; then
     recognizer chinese 26fa4f47060f58e25962b9af6beaee05c8182b90e026c4ecc6db165d9dfdc38a d1979e9f794c464c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b
     recognizer korean 322f140154c820fcb83c3d24cfe42c9ec70dd1a1834163306a7338136e4f1eaa a88071c68c01707489baa79ebe0405b7beb5cca229f4fc94cc3ef992328802d7
@@ -46,6 +48,8 @@ fetch licenses/U-2-Net.txt c71d239df91726fc519c6eb72d318ec65820627232b2f796219e8
     https://raw.githubusercontent.com/xuebinqin/U-2-Net/89d9a2e60d4e114de742feb17ea62445f1c9f4e5/LICENSE
 fetch licenses/rembg.txt 90a3215072968fd304669c5389f04f1274a587abdd0507d99dead0f5511f8999 \
     https://raw.githubusercontent.com/danielgatis/rembg/7fb6683169d588f653281d53c3c258838194c950/LICENSE.txt
+fetch licenses/RobustVideoMatting.txt 8b1ba204bb69a0ade2bfcf65ef294a920f6bb361b317dba43c7ef29d96332b9b \
+    https://raw.githubusercontent.com/PeterL1n/RobustVideoMatting/53d74c6826735f01f4406b5ca9075eee27bec094/LICENSE
 if [[ $bundle == full ]]; then
     fetch licenses/BiRefNet.txt 92a7089e0915fc32bc40067560b398f1e6a7a5958abd7d04eda393629a5acefb \
         https://raw.githubusercontent.com/ZhengPeng7/BiRefNet/2713d1293ce8a923d5878f1f30177b78770bf24c/LICENSE

@@ -29,6 +29,7 @@ Run `scripts/fetch-models.sh lite` or `scripts/fetch-models.sh full /path/to/mod
 | Lite | `english.onnx`, `english.txt` | 7,830,888 | 1,416 | Apache-2.0, [English model](https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages/english/rec.onnx) · [dict](https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages/english/dict.txt) |
 | Lite | `latin.onnx`, `latin.txt` | 7,862,832 | 1,634 | Apache-2.0, [Latin model](https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages/latin/rec.onnx) · [dict](https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages/latin/dict.txt) |
 | Lite | `u2netp.onnx` | 4,574,861 | | Apache-2.0 [U²-Net](https://github.com/xuebinqin/U-2-Net/blob/master/LICENSE), [ONNX distribution by rembg](https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx) |
+| Lite | `rvm.onnx` | 14,975,696 | | GPL-3.0, [Robust Video Matting MobileNetV3 FP32](https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx) |
 | Full | `chinese.onnx`, `chinese.txt` | 84,468,836 | 74,012 | Apache-2.0, [Chinese/Japanese model](https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages/chinese/rec.onnx) · [dict](https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages/chinese/dict.txt) |
 | Full | `korean.onnx`, `korean.txt` | 13,401,252 | 47,451 | Apache-2.0, [Korean model](https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages/korean/rec.onnx) · [dict](https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages/korean/dict.txt) |
 | Full | `birefnet-lite.onnx` | 114,538,221 | | MIT, [BiRefNet-lite FP16](https://huggingface.co/onnx-community/BiRefNet_lite-ONNX/resolve/de15b22ba131738a16dff04aab8bdf8dc32e3ac1/onnx/model_fp16.onnx) |
@@ -38,3 +39,12 @@ Model lookup checks `SNAPTERN_MODELS`, `models/` next to the executable, macOS `
 `recognize_text` defaults to Latin. Pass the app's `Settings::ocr_languages` as `OcrOptions { languages }` to `recognize_text_with`. English alone selects the English model. English plus Latin selects Latin. Installed, enabled CJK and Korean recognizers run on the same detected crops, retaining the highest-confidence reading per crop. The Latin dictionary contains all 19 requested characters **á č ď é ě í ľ ĺ ň ó ô ŕ ř š ť ú ů ý ž**.
 
 `remove_background` selects BiRefNet-lite when installed and U²-Netp otherwise. For fast previews, use `remove_background_with(image, BackgroundPreference::Fast)`. Both return original-size RGBA pixels with the mask multiplied into the existing alpha channel.
+
+## Webcam person matte
+
+`PersonStage::look` finds the person in each webcam frame for the camera bubble of screen recordings: a matte for a blurred or removed background, and the auto-centred view (`snaptern_core::framing`).
+It runs Robust Video Matting (`rvm.onnx`) on the frame scaled to 512 pixels on the long side with `downsample_ratio` 0.375.
+RVM carries recurrent state between frames, so the matte stays stable at hair and edges; a backwards or large time jump (a seek) resets it.
+RVM was chosen over MediaPipe Selfie, PP-HumanSeg, SINet, MODNet, U²-Netp and BiRefNet-lite: it is the only one with temporal memory, so it does not flicker, and it stays within a frame budget on a laptop CPU.
+U²-Netp (about 180 ms per frame) and BiRefNet-lite (seconds) are for still images only.
+A missing model or a failed frame shows the plain bubble.

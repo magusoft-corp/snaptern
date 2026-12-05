@@ -90,6 +90,56 @@ impl Background {
     }
 }
 
+/// A picture to put behind a cut-out subject: the person in the webcam bubble, or the
+/// subject of a screenshot whose background is replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scene {
+    /// The backdrop of the video or screenshot, so the subject matches its frame.
+    #[default]
+    Backdrop,
+    Sunset,
+    Ocean,
+    Mint,
+    Graphite,
+    White,
+}
+
+impl Scene {
+    pub const ALL: [Scene; 6] = [
+        Scene::Backdrop,
+        Scene::Sunset,
+        Scene::Ocean,
+        Scene::Mint,
+        Scene::Graphite,
+        Scene::White,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Scene::Backdrop => "Backdrop",
+            Scene::Sunset => "Sunset",
+            Scene::Ocean => "Ocean",
+            Scene::Mint => "Mint",
+            Scene::Graphite => "Graphite",
+            Scene::White => "White",
+        }
+    }
+
+    /// The background this scene paints; `backdrop` is the one of the video or screenshot.
+    pub fn background(self, backdrop: &Background) -> Background {
+        let preset = |i: usize| Background::presets().swap_remove(i);
+        match self {
+            Scene::Backdrop => backdrop.clone(),
+            Scene::Sunset => preset(0),
+            Scene::Ocean => preset(2),
+            Scene::Mint => preset(3),
+            Scene::Graphite => preset(7),
+            Scene::White => preset(8),
+        }
+    }
+}
+
 /// Decorative frame around the screenshot: background, padding, rounded corners, shadow.
 ///
 /// Every field has a default so documents written before a field existed load unchanged.

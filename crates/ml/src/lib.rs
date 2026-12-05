@@ -1,5 +1,8 @@
 //! Offline ML features. Models load lazily on first use and are freed when idle.
 //! CONTRACT (owned by the ml agent — keep these signatures stable):
+//!
+//! * [`PersonStage::look`] gives the webcam bubble its person matte and auto-centred view
+//!   per frame; [`PersonMatter`] is the stateful video matte underneath it.
 
 use image::RgbaImage;
 use snaptern_core::Rect;
@@ -48,16 +51,21 @@ mod captions;
 mod detection;
 mod layout;
 mod ocr;
+mod person;
 mod runtime;
 mod sensitive;
 
-pub use background::{BackgroundPreference, remove_background, remove_background_with};
+pub use background::{
+    BackgroundPreference, remove_background, remove_background_with, subject_matte,
+    subject_matte_with,
+};
 pub use captions::{
     CaptionSegment, SAMPLE_RATE as CAPTION_SAMPLE_RATE, captions_available, transcribe,
     transcribe_stream,
 };
 pub use layout::lines_to_text;
 pub use ocr::{OcrOptions, recognize_text_with};
+pub use person::{PersonLook, PersonMatter, PersonStage, person_matting_available};
 pub use runtime::{model_dirs, release_models, runtime_path};
 pub use sensitive::find_sensitive;
 

@@ -163,3 +163,21 @@ fn latin_dictionary_covers_slovak_and_czech() {
         );
     }
 }
+
+#[test]
+fn person_matte_streams_video() {
+    if !installed(&["rvm.onnx"]) {
+        return;
+    }
+    let mut matter = snaptern_ml::PersonMatter::new();
+    let frame = subject();
+    let mut times = Vec::new();
+    for i in 0..12 {
+        let start = Instant::now();
+        let matte = matter.matte(&frame, f64::from(i) / 30.0).unwrap();
+        times.push(start.elapsed());
+        assert_eq!(matte.dimensions(), (512, 288));
+    }
+    eprintln!("rvm 1080p frames: {times:.1?}");
+    release_models();
+}

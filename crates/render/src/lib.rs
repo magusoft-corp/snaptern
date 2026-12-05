@@ -16,6 +16,9 @@
 //! * [`Compositor`] composes styled video frames from [`ComposeSpec`] + [`FrameState`];
 //!   [`apply_markups`] burns markups into a source frame; [`cursor_sprite`] draws the
 //!   vector cursors (WP3).
+//! * [`draw_camera`] / [`draw_camera_look`] draw the webcam bubble (blurred or removed
+//!   background from a person matte; `snaptern_core::framing` finds the view);
+//!   [`put_behind`] blurs or replaces the background of a still image from its matte.
 //!
 //! Returned images contain straight-alpha sRGB pixels.
 //!
@@ -58,7 +61,9 @@ pub use background::{
     Images, backdrop_layer, background_thumbnail, content_mask, edge_color, frame_content,
     render_background, wallpaper_names,
 };
-pub use camera::{camera_rect, draw_camera};
+pub use camera::{
+    Behind, CameraLook, camera_rect, camera_scene, draw_camera, draw_camera_look, put_behind,
+};
 pub use compose::{ComposeSpec, Compositor, FrameState, apply_markups};
 pub use cursor::{CursorSprite, cursor_sprite};
 pub use keystroke::{display_label, draw_caption, draw_keystroke};
