@@ -352,10 +352,95 @@ pub struct VideoStyleSpec {
     /// file exists).
     #[serde(default)]
     pub keystrokes: Option<bool>,
-    /// Burn in captions transcribed from the speech with the local Whisper model
-    /// (`<models>/whisper/`; see docs/AUTOMATION.md).
+    /// Burn in captions transcribed from the speech on this computer: Parakeet (25 European
+    /// languages) when installed, else Whisper (English). See docs/AUTOMATION.md.
     #[serde(default)]
     pub captions: bool,
+    /// Caption line rules: `standard` (default: up to two lines of 42 characters at a
+    /// comfortable reading speed), `bbc` (two lines of 37) or `short` (one line, for
+    /// vertical videos).
+    #[serde(default)]
+    pub caption_rules: Option<String>,
+    /// Step notes for the parts nobody narrates, e.g. `{"start": 6, "end": 9, "text":
+    /// "Click Export"}` (seconds of the source video).
+    #[serde(default)]
+    pub notes: Vec<NoteSpec>,
+    /// Where step notes show: `top` (default) or `bottom`, above the captions.
+    #[serde(default)]
+    pub notes_position: Option<String>,
+}
+
+/// A step note: text shown from `start` to `end` (seconds of the source video).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NoteSpec {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+}
+
+/// Background music and the sound of an exported video.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SoundSpec {
+    /// Music under the video. Each track loops to the end of the video unless it has a
+    /// `length` or `"loop": false`.
+    #[serde(default)]
+    pub music: Vec<MusicSpec>,
+    /// Lower the music while someone speaks (default true).
+    #[serde(default)]
+    pub ducking: Option<bool>,
+    /// How much quieter the music gets under speech, 3–30 dB (default 12).
+    #[serde(default)]
+    pub ducking_db: Option<f32>,
+    /// Voice level change, −12 to 12 dB.
+    #[serde(default)]
+    pub voice_gain_db: Option<f32>,
+    /// Reduce steady background noise (fans, hum) in the voice.
+    #[serde(default)]
+    pub denoise: bool,
+    /// Normalise the loudness to this many LUFS (YouTube plays at −14).
+    #[serde(default)]
+    pub loudness: Option<f32>,
+    /// Caption the music where nobody speaks ("♪ Music ♪"), for viewers who can't hear it.
+    #[serde(default)]
+    pub music_captions: bool,
+}
+
+/// One music track under the video.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MusicSpec {
+    pub path: PathBuf,
+    /// Second of the exported video where the track starts (default 0).
+    #[serde(default)]
+    pub start: Option<f64>,
+    /// Seconds into the track to start from (default 0).
+    #[serde(default)]
+    pub offset: Option<f64>,
+    /// Play at most this many seconds (default: to the end of the video).
+    #[serde(default)]
+    pub length: Option<f64>,
+    /// Level in dB (default −10, under the voice).
+    #[serde(default)]
+    pub volume_db: Option<f32>,
+    /// Fade-in seconds (default 1).
+    #[serde(default)]
+    pub fade_in: Option<f64>,
+    /// Fade-out seconds (default 2.5).
+    #[serde(default)]
+    pub fade_out: Option<f64>,
+    /// Repeat the track to fill its time (default true).
+    #[serde(default, rename = "loop")]
+    pub looped: Option<bool>,
+    /// cc0, pdm, by, by-sa, by-nc, by-nd, by-nc-sa, by-nc-nd, library, youtube or own.
+    /// Default: the licence Snaptern saved next to the track (`<track>.licence.json`).
+    #[serde(default)]
+    pub licence: Option<String>,
+    /// Track title, artist and page, for the credit returned in `credits`.
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
 }
 
 /// Webcam picture-in-picture.
