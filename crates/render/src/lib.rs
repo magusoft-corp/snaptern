@@ -272,6 +272,18 @@ pub fn render_overlay(
     height: u32,
     t: Option<f64>,
 ) -> RgbaImage {
+    render_overlay_with(&mut Painter::default(), annotations, width, height, t)
+}
+
+/// [`render_overlay`] with a painter kept by the caller, so glyphs and buffers are reused
+/// between calls (text rasterising dominates a fresh painter's cost).
+pub(crate) fn render_overlay_with(
+    painter: &mut Painter,
+    annotations: &[Annotation],
+    width: u32,
+    height: u32,
+    t: Option<f64>,
+) -> RgbaImage {
     let canvas = Rect::new(0.0, 0.0, width as f32, height as f32);
     let scene = Scene {
         doc: None,
@@ -280,11 +292,10 @@ pub fn render_overlay(
         time: t,
         skip: None,
     };
-    let mut painter = Painter::default();
     render_tiles(width, height, |tile| {
         let mut target = RgbaImage::new(tile.width(), tile.height());
         scene.draw(
-            &mut painter,
+            painter,
             &mut target,
             Mapping::IDENTITY.shifted(tile.x, tile.y),
             annotations.len(),

@@ -21,17 +21,25 @@ xcap = { version = "0.9.10", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 xcb = { version = "1.7", features = ["randr", "shm", "xfixes", "xinput"] }
 libc = "0.2"
+libpulse-binding = "2.30"
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "pipewire", "screencast", "screenshot"] }
 pipewire = "0.10"
 pollster = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMSync", "CMTime", "objc2-core-audio-types"] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["std", "SCShareableContent", "SCStream", "block2", "dispatch2", "objc2-core-graphics", "objc2-core-media"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGWindow", "CGEvent", "CGEventSource", "CGEventTypes", "CGGeometry"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFArray", "CFDictionary", "CFNumber", "CFString"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSCursor", "NSImage"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+cpal = "0.18"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [dev-dependencies]

@@ -62,7 +62,10 @@ pub use encoders::{H264Encoder, h264_encoder, webm_encoder};
 pub use export::{
     ExportMethod, GIF_DEFAULT_FPS, GIF_DEFAULT_MAX_WIDTH, click_ripple, export_method,
 };
-pub use frames::{AudioReader, CameraFeed, FrameReader, FrameReaderOptions, extract_keyframe};
+pub use frames::{
+    AudioReader, CameraFeed, FrameReader, FrameReaderOptions, ReaderStopper, extract_keyframe,
+    preview_hwaccel,
+};
 pub use probe::keyframes;
 
 #[derive(Debug, thiserror::Error)]

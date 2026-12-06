@@ -1,9 +1,27 @@
 //! Records a few seconds of the first display. Run under Xvfb or the headless GNOME
 //! harness only. `CURSOR=editable|baked|hidden` picks the cursor mode; the cursor track
-//! is summarized after stopping.
+//! is summarized after stopping. Set `MIC=1` or `SYSTEM_AUDIO=1` to capture audio.
 use std::time::{Duration, Instant};
 
+struct Logger;
+
+impl log::Log for Logger {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        eprintln!("{}", record.args());
+    }
+
+    fn flush(&self) {}
+}
+
 fn main() {
+    if std::env::var_os("PRINT_COMMAND").is_some() {
+        log::set_logger(&Logger).unwrap();
+        log::set_max_level(log::LevelFilter::Debug);
+    }
     let secs: f64 = std::env::args()
         .nth(1)
         .and_then(|s| s.parse().ok())
@@ -24,8 +42,8 @@ fn main() {
             snaptern_capture::RecordTarget::Display(d.id)
         },
         fps: 30,
-        microphone: false,
-        system_audio: false,
+        microphone: std::env::var_os("MIC").is_some(),
+        system_audio: std::env::var_os("SYSTEM_AUDIO").is_some(),
         show_cursor: true,
         cursor: match std::env::var("CURSOR").as_deref() {
             Ok("editable") => Some(snaptern_capture::RecordCursor::Editable),

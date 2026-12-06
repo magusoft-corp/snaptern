@@ -1,4 +1,4 @@
-//! Capture-device discovery by parsing `ffmpeg -list_devices` output (macOS / Windows).
+//! Capture-device discovery by parsing `ffmpeg -list_devices` output (macOS).
 
 /// avfoundation devices: (video, audio), each as (index, name).
 #[derive(Debug, Default, PartialEq)]
@@ -47,37 +47,6 @@ pub(crate) fn parse_avfoundation(stderr: &str) -> AvDevices {
     out
 }
 
-/// DirectShow audio capture device names, in listing order.
-pub(crate) fn parse_dshow_audio(stderr: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut legacy_audio_section = false;
-    for line in stderr.lines() {
-        let body = line.split_once("] ").map_or(line, |(_, b)| b).trim();
-        if body.contains("DirectShow audio devices") {
-            legacy_audio_section = true;
-            continue;
-        }
-        if body.contains("DirectShow video devices") {
-            legacy_audio_section = false;
-            continue;
-        }
-        if body.starts_with("Alternative name") {
-            continue;
-        }
-        let Some(rest) = body.strip_prefix('"') else {
-            continue;
-        };
-        let Some((name, tail)) = rest.split_once('"') else {
-            continue;
-        };
-        let tail = tail.trim();
-        if tail == "(audio)" || (tail.is_empty() && legacy_audio_section) {
-            out.push(name.to_string());
-        }
-    }
-    out
-}
-
 /// Runs a device listing and returns ffmpeg's stderr.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn list_devices(format: &str) -> String {
@@ -121,30 +90,5 @@ mod tests {
         assert_eq!(d.screen(1), Some(2));
         assert_eq!(d.screen(2), None);
         assert_eq!(d.audio, vec![(0, "MacBook Pro Microphone".to_string())]);
-    }
-
-    #[test]
-    fn dshow_listing_new_and_legacy() {
-        let new = r#"
-[dshow @ 0000020] "Integrated Camera" (video)
-[dshow @ 0000020]   Alternative name "@device_pnp_\\?\usb"
-[dshow @ 0000020] "Microphone Array (Realtek(R) Audio)" (audio)
-[dshow @ 0000020]   Alternative name "@device_cm_{33D9A762}\wave_{1}"
-"#;
-        assert_eq!(
-            parse_dshow_audio(new),
-            vec!["Microphone Array (Realtek(R) Audio)".to_string()]
-        );
-        let legacy = r#"
-[dshow @ 01] DirectShow video devices (some may be both video and audio devices)
-[dshow @ 01]  "USB Camera"
-[dshow @ 01] DirectShow audio devices
-[dshow @ 01]  "Microphone (USB Audio)"
-[dshow @ 01]     Alternative name "@device_cm_x"
-"#;
-        assert_eq!(
-            parse_dshow_audio(legacy),
-            vec!["Microphone (USB Audio)".to_string()]
-        );
     }
 }

@@ -314,6 +314,7 @@ fn frame_reader_streams_at_fixed_rate() {
         fps: 10.0,
         max_width: 160,
         max_height: 0,
+        preview: false,
     };
     let mut reader = FrameReader::open(&src, &opts).unwrap();
     let frames: Vec<_> = reader.by_ref().collect();

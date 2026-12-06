@@ -21,6 +21,19 @@ struct Active {
     keys: Option<snaptern_capture::KeyRecorder>,
     hud: RecordingHud,
     timer: slint::Timer,
+    warnings_shown: usize,
+}
+
+impl Active {
+    fn show_new_warnings(&mut self) {
+        self.recorder.refresh_audio_warnings();
+        let warnings = self.recorder.warnings();
+        let new = &warnings[self.warnings_shown..];
+        if !new.is_empty() {
+            crate::toast::show_error(&format!("Recording: {}", new.join(". ")));
+            self.warnings_shown = warnings.len();
+        }
+    }
 }
 
 thread_local! {
@@ -212,8 +225,8 @@ fn begin(
         None
     };
     // E.g. a Wayland compositor without cursor metadata (the cursor goes into the video).
-    if let Some(w) = recorder.warnings().first() {
-        crate::toast::show(&format!("Recording: {w}"));
+    if !recorder.warnings().is_empty() {
+        crate::toast::show(&format!("Recording: {}", recorder.warnings().join(". ")));
     }
     app.settings.borrow_mut().counter = settings.counter + 1;
     app.save_settings();
@@ -221,8 +234,11 @@ fn begin(
     let Ok(hud) = with_flags(Flags::HUD, RecordingHud::new) else {
         return;
     };
-    let audio_failed = recorder.warnings().iter().any(|w| w.contains("audio"));
-    hud.set_mic(settings.record_microphone && !audio_failed);
+    let mic_warning = recorder
+        .warnings()
+        .iter()
+        .any(|w| w.starts_with("microphone audio"));
+    hud.set_mic(settings.record_microphone && !mic_warning);
     let spot = hud_spot(&target);
     {
         let app = app.clone();
@@ -249,16 +265,18 @@ fn begin(
         Duration::from_millis(500),
         move || {
             ACTIVE.with(|a| {
-                if let Some(a) = a.borrow().as_ref() {
+                if let Some(a) = a.borrow_mut().as_mut() {
                     blink.set(!blink.get());
                     a.hud.set_blink(blink.get());
                     a.hud.set_paused(a.recorder.is_paused());
                     a.hud
                         .set_elapsed(format_elapsed(a.recorder.elapsed()).into());
+                    a.show_new_warnings();
                 }
             })
         },
     );
+    let warnings_shown = recorder.warnings().len();
     ACTIVE.with(|a| {
         *a.borrow_mut() = Some(Active {
             recorder,
@@ -266,6 +284,7 @@ fn begin(
             keys,
             hud,
             timer,
+            warnings_shown,
         })
     });
     crate::tray::set_recording(true);
@@ -449,6 +468,7 @@ fn take() -> Option<Recorder> {
     active.timer.stop();
     // The screen ends first, so the camera covers it to the last frame.
     active.recorder.pause();
+    active.show_new_warnings();
     let _ = active.hud.hide();
     crate::tray::set_recording(false);
     if let Some(camera) = active.camera

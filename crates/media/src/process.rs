@@ -32,7 +32,9 @@ pub struct SpawnOptions {
 }
 
 pub struct FfmpegProcess {
-    child: Child,
+    /// Shared with [`KillHandle`]s, so another thread can stop a process whose output is
+    /// being waited for.
+    child: Arc<Mutex<Child>>,
     stdin: Option<ChildStdin>,
     user_stdin: bool,
     stdout: Option<ChildStdout>,
@@ -45,7 +47,32 @@ pub struct FfmpegProcess {
     _value_files: Vec<tempfile::TempPath>,
 }
 
+/// Stops an [`FfmpegProcess`] from another thread (e.g. one blocked reading its output).
+#[derive(Clone)]
+pub struct KillHandle(Arc<Mutex<Child>>);
+
+impl KillHandle {
+    /// Kills the process (a no-op once it has exited and was waited for).
+    pub fn kill(&self) {
+        let mut child = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = child.kill();
+    }
+}
+
 impl FfmpegProcess {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Child> {
+        self.child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn kill_handle(&self) -> KillHandle {
+        KillHandle(self.child.clone())
+    }
+
     /// Spawns `ffmpeg -hide_banner -nostats [-nostdin] <args>` with stderr captured to a ring buffer.
     pub fn spawn(args: &[String], pipe_stdin: bool) -> Result<FfmpegProcess, MediaError> {
         Self::spawn_with(
@@ -98,7 +125,7 @@ impl FfmpegProcess {
             stdin: child.stdin.take(),
             user_stdin: opts.pipe_stdin,
             stdout: child.stdout.take(),
-            child,
+            child: Arc::new(Mutex::new(child)),
             stderr,
             stderr_thread,
             status: None,
@@ -129,7 +156,7 @@ impl FfmpegProcess {
     }
 
     pub fn id(&self) -> u32 {
-        self.child.id()
+        self.lock().id()
     }
 
     /// Asks ffmpeg to finish cleanly: `q` on stdin when piped, otherwise SIGINT (Unix).
@@ -144,7 +171,7 @@ impl FfmpegProcess {
             asked = stdin.write_all(b"q").and_then(|_| stdin.flush()).is_ok();
         }
         if !asked {
-            asked = interrupt(&self.child);
+            asked = interrupt(&self.lock());
         }
         if asked {
             let deadline = Instant::now() + QUIT_TIMEOUT;
@@ -167,8 +194,11 @@ impl FfmpegProcess {
         self.stopping = true;
         self.stdin = None;
         if self.status.is_none() {
-            let _ = self.child.kill();
-            self.status = self.child.wait().ok();
+            let mut child = self.lock();
+            let _ = child.kill();
+            let status = child.wait().ok();
+            drop(child);
+            self.status = status;
         }
     }
 
@@ -181,7 +211,8 @@ impl FfmpegProcess {
     pub fn finish(&mut self) -> Result<(), MediaError> {
         self.stdin = None;
         if self.status.is_none() {
-            self.status = Some(self.child.wait()?);
+            let status = self.lock().wait()?;
+            self.status = Some(status);
         }
         self.result()
     }
@@ -190,7 +221,8 @@ impl FfmpegProcess {
         if self.status.is_some() {
             return false;
         }
-        match self.child.try_wait() {
+        let state = self.lock().try_wait();
+        match state {
             Ok(Some(s)) => {
                 self.status = Some(s);
                 false
@@ -227,9 +259,10 @@ impl FfmpegProcess {
 
 impl Drop for FfmpegProcess {
     fn drop(&mut self) {
-        if self.status.is_none() && matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+        let mut child = self.lock();
+        if self.status.is_none() && matches!(child.try_wait(), Ok(None)) {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
@@ -329,4 +362,49 @@ fn interrupt(child: &Child) -> bool {
 #[cfg(not(unix))]
 fn interrupt(_child: &Child) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn a_kill_handle_ends_a_blocked_read() {
+        if crate::ffmpeg_path().is_none() {
+            eprintln!("skipped: ffmpeg not found");
+            return;
+        }
+        let args: Vec<String> = [
+            "-re",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=64x64:rate=1",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ]
+        .map(String::from)
+        .to_vec();
+        let mut p = FfmpegProcess::spawn_with(
+            &args,
+            SpawnOptions {
+                pipe_stdout: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut out = p.take_stdout().unwrap();
+        let handle = p.kill_handle();
+        let reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            out.read_to_end(&mut buf).map(|_| buf.len())
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        handle.kill();
+        assert!(reader.join().unwrap().is_ok());
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
 }
