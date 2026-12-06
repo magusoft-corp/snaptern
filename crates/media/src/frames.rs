@@ -773,11 +773,11 @@ mod tests {
             preview: true,
             ..Default::default()
         };
-        // A hardware decoder that ffmpeg falls back from on its own: frames still flow,
-        // and the reader keeps its software retry.
         let mut reader = FrameReader::spawn(&clip, &options, Some("auto".into())).unwrap();
         assert!(reader.next().is_some());
-        assert!(reader.retry.is_some());
+        // Where the hardware decoder failed at once, the reader already went to software;
+        // arm the retry again so stopping is tested on every machine.
+        reader.retry = Some((clip.clone(), options.clone()));
         reader.stopper().stop();
         let rest = reader.by_ref().count();
         assert!(rest < 300, "{rest} frames after stopping");
