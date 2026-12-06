@@ -21,6 +21,19 @@ struct Active {
     keys: Option<snaptern_capture::KeyRecorder>,
     hud: RecordingHud,
     timer: slint::Timer,
+    warnings_shown: usize,
+}
+
+impl Active {
+    fn show_new_warnings(&mut self) {
+        self.recorder.refresh_audio_warnings();
+        let warnings = self.recorder.warnings();
+        let new = &warnings[self.warnings_shown..];
+        if !new.is_empty() {
+            crate::toast::show_error(&format!("Recording: {}", new.join(". ")));
+            self.warnings_shown = warnings.len();
+        }
+    }
 }
 
 thread_local! {
@@ -252,16 +265,18 @@ fn begin(
         Duration::from_millis(500),
         move || {
             ACTIVE.with(|a| {
-                if let Some(a) = a.borrow().as_ref() {
+                if let Some(a) = a.borrow_mut().as_mut() {
                     blink.set(!blink.get());
                     a.hud.set_blink(blink.get());
                     a.hud.set_paused(a.recorder.is_paused());
                     a.hud
                         .set_elapsed(format_elapsed(a.recorder.elapsed()).into());
+                    a.show_new_warnings();
                 }
             })
         },
     );
+    let warnings_shown = recorder.warnings().len();
     ACTIVE.with(|a| {
         *a.borrow_mut() = Some(Active {
             recorder,
@@ -269,6 +284,7 @@ fn begin(
             keys,
             hud,
             timer,
+            warnings_shown,
         })
     });
     crate::tray::set_recording(true);
@@ -452,6 +468,7 @@ fn take() -> Option<Recorder> {
     active.timer.stop();
     // The screen ends first, so the camera covers it to the last frame.
     active.recorder.pause();
+    active.show_new_warnings();
     let _ = active.hud.hide();
     crate::tray::set_recording(false);
     if let Some(camera) = active.camera

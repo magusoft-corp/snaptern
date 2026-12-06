@@ -320,6 +320,7 @@ impl Recorder {
                 plan.cursor_in_video,
             );
         }
+        rec.refresh_audio_warnings();
         Ok(rec)
     }
 
@@ -461,6 +462,11 @@ impl Recorder {
         let Some(mut p) = self.lock_process().take() else {
             return;
         };
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        for audio in &self.native_audio {
+            // FFmpeg closes its PCM inputs when it quits. Keep feeding them until then.
+            audio.begin_shutdown();
+        }
         let result = if self.video.reads_stdin() {
             // Frames arrive on stdin, so end of input (not `q`) finishes the file.
             p.close_stdin();
@@ -475,6 +481,7 @@ impl Recorder {
         } else {
             p.quit()
         };
+        self.refresh_audio_warnings();
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         self.native_audio.clear();
         if let Err(e) = result {
@@ -520,6 +527,14 @@ impl Recorder {
     /// Non-fatal problems so far (audio unavailable, fallback capture used, …).
     pub fn warnings(&self) -> &[String] {
         &self.warnings
+    }
+
+    /// Collects warnings reported by audio capture since the last poll.
+    pub fn refresh_audio_warnings(&mut self) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        for audio in &self.native_audio {
+            self.warnings.extend(audio.drain_warnings());
+        }
     }
 
     /// The H.264 encoder in use (e.g. `h264_vaapi`, `libx264`).

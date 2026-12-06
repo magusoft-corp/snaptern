@@ -5,6 +5,8 @@ use super::args::{AudioDevice, AudioKind};
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::mpsc::Receiver;
@@ -22,6 +24,8 @@ mod platform;
 mod platform;
 
 const PACKET_TIME: Duration = Duration::from_millis(20);
+// Allow the PCM timeline to catch up after a stall without dumping overdue silence at once.
+const MIN_PACKET_SPACING: Duration = Duration::from_millis(10);
 // Give the capture callbacks time to deliver samples before filling gaps with silence.
 const PACKET_DELAY: Duration = Duration::from_millis(100);
 // Bound memory even if FFmpeg is stuck opening an earlier input.
@@ -58,11 +62,31 @@ impl PcmPacket {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+struct TrackWarnings {
+    kind: AudioKind,
+    finishing: AtomicBool,
+    pending: Mutex<Vec<String>>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl TrackWarnings {
+    fn report(&self, detail: std::fmt::Arguments<'_>) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.finishing.load(Ordering::Relaxed) {
+            let warning = format!("{} {detail}", self.kind.label());
+            log::warn!("{warning}");
+            pending.push(warning);
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) struct NativeAudio {
     // Dropped after the FFmpeg segment stops. The stream never captures during a pause.
     _capture: platform::Capture,
     stop: Arc<AtomicBool>,
-    writer: Option<JoinHandle<io::Result<()>>>,
+    writer: Option<JoinHandle<()>>,
+    warnings: Arc<TrackWarnings>,
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -75,17 +99,31 @@ impl NativeAudio {
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let (send, receive) = mpsc::sync_channel(8);
+        let warnings = Arc::new(TrackWarnings {
+            kind,
+            finishing: AtomicBool::new(false),
+            pending: Mutex::new(Vec::new()),
+        });
+        #[cfg(target_os = "macos")]
+        let (capture, rate, channels) = platform::start(kind, send, Arc::clone(&warnings));
+        #[cfg(target_os = "windows")]
         let (capture, rate, channels) = platform::start(kind, send)?;
         let stop = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&stop);
+        let writer_warnings = Arc::clone(&warnings);
         let writer = thread::Builder::new()
             .name(format!("record {}", kind.label()))
-            .spawn(move || write_pcm(listener, receive, rate, channels, &origin, &cancel))
+            .spawn(move || {
+                if let Err(e) = write_pcm(listener, receive, rate, channels, &origin, &cancel) {
+                    writer_warnings.report(format_args!("track ended: {e}"));
+                }
+            })
             .map_err(|e| e.to_string())?;
         let audio = Self {
             _capture: capture,
             stop,
             writer: Some(writer),
+            warnings,
         };
         Ok((
             audio,
@@ -96,16 +134,29 @@ impl NativeAudio {
             },
         ))
     }
+
+    pub(super) fn begin_shutdown(&self) {
+        self.warnings.finishing.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn drain_warnings(&self) -> Vec<String> {
+        std::mem::take(
+            &mut *self
+                .warnings
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl Drop for NativeAudio {
     fn drop(&mut self) {
+        self.begin_shutdown();
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(writer) = self.writer.take()
-            && let Ok(Err(e)) = writer.join()
-        {
-            log::debug!("audio pipe closed: {e}");
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
         }
     }
 }
@@ -114,10 +165,17 @@ fn connect(listener: &TcpListener) -> io::Result<Option<TcpStream>> {
     match listener.accept() {
         Ok((socket, _)) => {
             socket.set_nonblocking(false)?;
-            socket.set_write_timeout(Some(Duration::from_millis(250)))?;
+            socket.set_write_timeout(Some(PACKET_TIME))?;
             Ok(Some(socket))
         }
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) =>
+        {
+            Ok(None)
+        }
         Err(e) => Err(e),
     }
 }
@@ -137,15 +195,10 @@ fn write_pcm(
     let mut pending = VecDeque::new();
     let mut socket = None;
     let mut position = Duration::ZERO;
+    let mut next_write = Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        pending.extend(receive.try_iter().take(8));
         let now = Instant::now();
-        while pending
-            .front()
-            .is_some_and(|p| now.saturating_duration_since(p.start) > MAX_BACKLOG)
-        {
-            pending.pop_front();
-        }
+        collect_packets(&receive, &mut pending, now);
         if socket.is_none() {
             socket = connect(&listener)?;
         }
@@ -162,18 +215,51 @@ fn write_pcm(
                 } else {
                     PACKET_DELAY
                 };
-            let wait = deadline.saturating_duration_since(now);
+            let wait = deadline.max(next_write).saturating_duration_since(now);
             if wait.is_zero() {
                 let first = frame_at(origin + position, origin, rate);
                 let packet = &mut bytes[..(last - first) as usize * channels * size_of::<f32>()];
                 fill_packet(packet, &mut pending, first, origin, rate, channels);
-                socket.write_all(packet)?;
+                write_packet(socket, packet, stop, || {
+                    collect_packets(&receive, &mut pending, Instant::now());
+                })?;
+                next_write = Instant::now() + MIN_PACKET_SPACING;
                 position = end;
                 continue;
             }
             thread::sleep(wait.min(PACKET_TIME));
         } else {
             thread::sleep(PACKET_TIME);
+        }
+    }
+    Ok(())
+}
+
+fn collect_packets(receive: &Receiver<PcmPacket>, pending: &mut VecDeque<PcmPacket>, now: Instant) {
+    pending.extend(receive.try_iter().take(8));
+    while pending
+        .front()
+        .is_some_and(|p| now.saturating_duration_since(p.start) > MAX_BACKLOG)
+    {
+        pending.pop_front();
+    }
+}
+
+fn write_packet(
+    socket: &mut impl Write,
+    mut packet: &[u8],
+    stop: &AtomicBool,
+    mut on_timeout: impl FnMut(),
+) -> io::Result<()> {
+    while !packet.is_empty() && !stop.load(Ordering::Relaxed) {
+        match socket.write(packet) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(written) => packet = &packet[written..],
+            Err(e) => match e.kind() {
+                io::ErrorKind::Interrupted => {}
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => on_timeout(),
+                _ => return Err(e),
+            },
         }
     }
     Ok(())
@@ -230,6 +316,60 @@ fn fill_packet(
 mod tests {
     use super::*;
     use std::io::Read;
+
+    struct TestWriter<F>(F);
+
+    impl<F: FnMut(&[u8]) -> io::Result<usize>> Write for TestWriter<F> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            (self.0)(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn pcm_write_preserves_partial_frames_across_timeouts() {
+        let mut written = Vec::new();
+        let mut writes = [
+            Ok(3),
+            Err(io::ErrorKind::WouldBlock),
+            Ok(2),
+            Err(io::ErrorKind::TimedOut),
+            Err(io::ErrorKind::Interrupted),
+            Ok(3),
+        ]
+        .into_iter();
+        let mut writer = TestWriter(|buf: &[u8]| {
+            let count = writes.next().unwrap()?;
+            written.extend_from_slice(&buf[..count]);
+            Ok(count)
+        });
+        let packet = [1, 2, 3, 4, 5, 6, 7, 8];
+        let mut timeouts = 0;
+        write_packet(&mut writer, &packet, &AtomicBool::new(false), || {
+            timeouts += 1;
+        })
+        .unwrap();
+        assert_eq!(written, packet);
+        assert_eq!(timeouts, 2);
+    }
+
+    #[test]
+    fn pcm_write_stops_retrying_when_cancelled() {
+        let stop = AtomicBool::new(false);
+        let mut writes = 0;
+        let mut writer = TestWriter(|_: &[u8]| {
+            writes += 1;
+            Err(io::ErrorKind::TimedOut.into())
+        });
+        write_packet(&mut writer, &[0; 8], &stop, || {
+            stop.store(true, Ordering::Relaxed);
+        })
+        .unwrap();
+        assert_eq!(writes, 1);
+    }
 
     #[test]
     fn late_pcm_connection_preserves_segment_timing() {

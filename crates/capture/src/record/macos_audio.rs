@@ -1,6 +1,6 @@
 //! ScreenCaptureKit system audio on macOS 13 and later. FFmpeg still captures the picture.
 
-use super::{AudioKind, PcmPacket};
+use super::{AudioKind, PcmPacket, TrackWarnings};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
@@ -11,7 +11,8 @@ use objc2_core_audio_types::{
 };
 use objc2_core_foundation::CFRetained;
 use objc2_core_media::{
-    CMAudioFormatDescriptionGetStreamBasicDescription, CMClock, CMSampleBuffer,
+    CMAudioFormatDescriptionGetStreamBasicDescription, CMClock, CMSampleBuffer, CMTime,
+    kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
 };
 use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol};
 use objc2_screen_capture_kit::{
@@ -21,11 +22,11 @@ use objc2_screen_capture_kit::{
 use std::mem::MaybeUninit;
 use std::ptr::{NonNull, null_mut};
 use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 const RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
-const START_TIMEOUT: Duration = Duration::from_secs(3);
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -56,15 +57,19 @@ define_class!(
 );
 
 pub(super) struct Capture {
+    _running: Arc<Mutex<Option<RunningStream>>>,
+}
+
+struct RunningStream {
     stream: Retained<SCStream>,
     _output: Retained<AudioOutput>,
 }
 
 // The stream is started and stopped via asynchronous ScreenCaptureKit methods. Sample
 // callbacks run on a serial dispatch queue and access only a thread-safe sender.
-unsafe impl Send for Capture {}
+unsafe impl Send for RunningStream {}
 
-impl Drop for Capture {
+impl Drop for RunningStream {
     fn drop(&mut self) {
         unsafe { self.stream.stopCaptureWithCompletionHandler(None) };
     }
@@ -73,11 +78,17 @@ impl Drop for Capture {
 pub(super) fn start(
     kind: AudioKind,
     sink: SyncSender<PcmPacket>,
-) -> Result<(Capture, u32, u16), String> {
+    warnings: Arc<TrackWarnings>,
+) -> (Capture, u32, u16) {
     debug_assert_eq!(kind, AudioKind::System);
-    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    // macOS may ask for consent. Leave the main thread free while the PCM input supplies silence.
+    let running = Arc::new(Mutex::new(None));
+    let active = Arc::downgrade(&running);
     let shareable = RcBlock::new(
         move |content: *mut SCShareableContent, error: *mut NSError| {
+            if active.strong_count() == 0 {
+                return;
+            }
             // ScreenCaptureKit keeps the objects alive for this call.
             let result = unsafe {
                 content.as_ref().map_or_else(
@@ -85,32 +96,41 @@ pub(super) fn start(
                     |content| open(content, sink.clone()),
                 )
             };
-            let _ = send.try_send(result);
+            match result {
+                Ok((stream, output)) => {
+                    start_stream(stream, output, active.clone(), Arc::clone(&warnings));
+                }
+                Err(e) => warnings.report(format_args!("failed to start: {e}")),
+            }
         },
     );
     unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&shareable) };
-    let capture = receive
-        .recv_timeout(START_TIMEOUT)
-        .map_err(|e| e.to_string())??;
+    (Capture { _running: running }, RATE, CHANNELS)
+}
 
-    let (send, receive) = std::sync::mpsc::sync_channel(1);
+fn start_stream(
+    stream: Retained<SCStream>,
+    output: Retained<AudioOutput>,
+    active: Weak<Mutex<Option<RunningStream>>>,
+    warnings: Arc<TrackWarnings>,
+) {
+    let starting = stream.clone();
     let completion = RcBlock::new(move |error: *mut NSError| {
-        let result = if error.is_null() {
-            Ok(())
-        } else {
-            Err(error_text(error, "could not start ScreenCaptureKit"))
+        if !error.is_null() {
+            let e = error_text(error, "could not start ScreenCaptureKit");
+            warnings.report(format_args!("failed to start: {e}"));
+            return;
+        }
+        let started = RunningStream {
+            stream: starting.clone(),
+            _output: output.clone(),
         };
-        let _ = send.try_send(result);
+        // If the segment ended during startup, drop the stream here, now that it can be stopped.
+        if let Some(active) = active.upgrade() {
+            *active.lock().unwrap_or_else(|e| e.into_inner()) = Some(started);
+        }
     });
-    unsafe {
-        capture
-            .stream
-            .startCaptureWithCompletionHandler(Some(&completion))
-    };
-    receive
-        .recv_timeout(START_TIMEOUT)
-        .map_err(|e| e.to_string())??;
-    Ok((capture, RATE, CHANNELS))
+    unsafe { stream.startCaptureWithCompletionHandler(Some(&completion)) };
 }
 
 fn error_text(error: *mut NSError, fallback: &str) -> String {
@@ -120,7 +140,10 @@ fn error_text(error: *mut NSError, fallback: &str) -> String {
     )
 }
 
-fn open(content: &SCShareableContent, sink: SyncSender<PcmPacket>) -> Result<Capture, String> {
+fn open(
+    content: &SCShareableContent,
+    sink: SyncSender<PcmPacket>,
+) -> Result<(Retained<SCStream>, Retained<AudioOutput>), String> {
     // The filter gives ScreenCaptureKit a display context. Only an audio output is registered.
     unsafe {
         let display = content
@@ -133,6 +156,10 @@ fn open(content: &SCShareableContent, sink: SyncSender<PcmPacket>) -> Result<Cap
             &NSArray::new(),
         );
         let config = SCStreamConfiguration::new();
+        config.setWidth(2);
+        config.setHeight(2);
+        config.setShowsCursor(false);
+        config.setMinimumFrameInterval(CMTime::new(1, 1));
         config.setCapturesAudio(true);
         config.setSampleRate(RATE as isize);
         config.setChannelCount(CHANNELS as isize);
@@ -152,10 +179,7 @@ fn open(content: &SCShareableContent, sink: SyncSender<PcmPacket>) -> Result<Cap
                 Some(&queue),
             )
             .map_err(|e| e.localizedDescription().to_string())?;
-        Ok(Capture {
-            stream,
-            _output: output,
-        })
+        Ok((stream, output))
     }
 }
 
@@ -186,7 +210,7 @@ fn pcm(sample: &CMSampleBuffer) -> Option<Vec<f32>> {
             size_of::<StereoBuffers>(),
             None,
             None,
-            0,
+            kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
             &mut block,
         );
         // CoreMedia returns a retained object that backs the pointers in the list.
