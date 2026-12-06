@@ -396,6 +396,11 @@ impl FrameReader {
         self.start + self.index as f64 / self.fps
     }
 
+    /// Stops this reader's ffmpeg from another thread; a blocked read then ends.
+    pub fn kill_handle(&self) -> Option<crate::process::KillHandle> {
+        self.process.as_ref().map(FfmpegProcess::kill_handle)
+    }
+
     /// The error that ended iteration early, if any.
     pub fn error(&self) -> Option<&MediaError> {
         self.error.as_ref()

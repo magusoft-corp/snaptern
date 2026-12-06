@@ -4,6 +4,7 @@
 //! preview thread, which drops the ones it has no time to draw.
 
 use image::RgbaImage;
+use snaptern_media::process::KillHandle;
 use snaptern_media::{FrameReader, FrameReaderOptions, MediaError};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
@@ -57,6 +58,17 @@ struct Slot {
 struct Shared {
     slot: Mutex<Slot>,
     wake: Condvar,
+    /// The ffmpegs of the playback in progress, stopped when it is replaced or the window
+    /// closes: a read from a stalled one would otherwise keep the thread and them alive.
+    readers: Mutex<Vec<KillHandle>>,
+}
+
+impl Shared {
+    fn stop_readers(&self) {
+        for reader in self.readers.lock().unwrap().drain(..) {
+            reader.kill();
+        }
+    }
 }
 
 pub struct Decoder {
@@ -69,6 +81,7 @@ impl Decoder {
         let shared = Arc::new(Shared {
             slot: Mutex::new(Slot::default()),
             wake: Condvar::new(),
+            readers: Mutex::new(Vec::new()),
         });
         let worker = shared.clone();
         std::thread::Builder::new()
@@ -93,7 +106,10 @@ impl Decoder {
         slot.serial += 1;
         slot.job = job;
         self.shared.wake.notify_all();
-        slot.serial
+        let serial = slot.serial;
+        drop(slot);
+        self.shared.stop_readers();
+        serial
     }
 }
 
@@ -104,6 +120,8 @@ impl Drop for Decoder {
         slot.job = None;
         slot.quit = true;
         self.shared.wake.notify_all();
+        drop(slot);
+        self.shared.stop_readers();
     }
 }
 
@@ -208,7 +226,7 @@ fn play(
     let fps = if fps > 1.0 { fps.min(60.0) } else { 30.0 };
     let speed = speed.max(0.1);
     let open = |&(start, end, rate): &(f64, f64, f64)| {
-        FrameReader::open(
+        let reader = FrameReader::open(
             path,
             &FrameReaderOptions {
                 start,
@@ -219,7 +237,15 @@ fn play(
                 max_height: PREVIEW_MAX.1,
                 preview: true,
             },
-        )
+        )?;
+        if let Some(handle) = reader.kill_handle() {
+            let mut readers = shared.readers.lock().unwrap();
+            readers.push(handle);
+            // The current and the next range; older ones have ended.
+            let excess = readers.len().saturating_sub(2);
+            readers.drain(..excess);
+        }
+        Ok::<_, MediaError>(reader)
     };
     // Playback seconds (at speed 1) before the current segment.
     let mut played = 0.0;
