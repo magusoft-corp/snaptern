@@ -521,6 +521,8 @@ impl Editor {
 
     fn request_still_with(&self, exact: bool) {
         let Some(decoder) = &self.decoder else { return };
+        // The frame is drawn with the project as it is now.
+        self.render_preview();
         let mut st = self.state.borrow_mut();
         if !st.loaded {
             return;
@@ -596,6 +598,9 @@ impl Editor {
     /// Plays forward at `speed` from the playhead (from the start when at the end).
     fn play(&self, speed: f64) {
         self.reverse_timer.stop();
+        if self.decoder.is_some() {
+            self.render_preview();
+        }
         let fps = self.fps();
         let segments = {
             let st = self.state.borrow();
@@ -849,7 +854,9 @@ impl Editor {
         let Some(shown) = worker.take() else { return };
         let playing = {
             let mut st = self.state.borrow_mut();
-            if shown.generation != st.serial {
+            // Current: drawn after the latest request, or from that request's own frame
+            // (which may reach the renderer before it hears about the request).
+            if shown.generation != st.serial && shown.serial != st.serial {
                 return;
             }
             let playing = st.playing && st.speed > 0.0;
@@ -858,6 +865,7 @@ impl Editor {
             }
             playing
         };
+        worker.presented(&shown);
         self.show_rendered(shown.rendered);
         if playing {
             self.sync_position();
@@ -925,6 +933,9 @@ impl Editor {
             }
             .into(),
         );
+        drop(st);
+        // Trim and cuts change the camera and cursor timelines the preview draws.
+        self.render_preview();
     }
 
     fn sync_markups(&self) {

@@ -422,36 +422,50 @@ impl Iterator for FrameReader {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.process.as_ref()?;
-        let frame = read_pam(&mut self.stdout);
-        if self.index == 0
-            && !matches!(frame, Ok(Some(_)))
-            && let Some((path, options)) = self.retry.take()
-        {
-            self.stop();
-            match Self::spawn(&path, &options, None) {
-                Ok(software) => *self = software,
-                Err(e) => {
-                    self.error = Some(e);
-                    return None;
-                }
-            }
-            return self.next();
-        }
-        match frame {
+        match read_pam(&mut self.stdout) {
             Ok(Some(img)) => {
-                self.retry = None;
                 let t = self.next_timestamp();
                 self.index += 1;
                 Some((t, img))
             }
             Ok(None) => {
                 self.finish();
+                // Nothing at all, or an error: a hardware decoder may have given up.
+                let failed = self.index == 0 || self.error.is_some();
+                if failed && self.software() {
+                    return self.next();
+                }
                 None
             }
             Err(e) => {
-                self.error = Some(e);
                 self.stop();
+                if self.software() {
+                    return self.next();
+                }
+                self.error = Some(e);
                 None
+            }
+        }
+    }
+}
+
+impl FrameReader {
+    /// After hardware decoding failed: goes on in software from the next frame. `false`
+    /// when this reader already decodes in software (or ffmpeg can't start again).
+    fn software(&mut self) -> bool {
+        let Some((path, mut options)) = self.retry.take() else {
+            return false;
+        };
+        self.stop();
+        options.start = self.next_timestamp();
+        match Self::spawn(&path, &options, None) {
+            Ok(software) => {
+                *self = software;
+                true
+            }
+            Err(e) => {
+                self.error = Some(e);
+                false
             }
         }
     }

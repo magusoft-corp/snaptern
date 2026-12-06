@@ -1291,6 +1291,7 @@ impl Editor {
         let w = &self.window;
         let (width, height) = (rendered.buffer.width(), rendered.buffer.height());
         let mut sty = self.style.borrow_mut();
+        let moved = sty.view != rendered.view;
         sty.view = rendered.view;
         if rendered.view.is_some() {
             w.set_frame_width(width as i32);
@@ -1303,6 +1304,10 @@ impl Editor {
         }
         drop(sty);
         w.set_frame(slint::Image::from_rgba8(rendered.buffer));
+        // The focus editor sits on the image, which may arrive after it opened.
+        if moved && w.get_zoom_dot_visible() {
+            self.sync_zoom_dot();
+        }
     }
 
     fn view(&self) -> ViewMap {

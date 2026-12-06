@@ -328,15 +328,28 @@ struct RawTrack<'a> {
 
 /// Remembers the last index found in a sorted list, so lookups for increasing times step
 /// forward instead of searching the whole list; other lookups fall back to a binary search.
-/// Gives the same answer as `partition_point` in every case.
-#[derive(Default)]
-struct Hint(std::cell::Cell<usize>);
+/// Gives the same answer as `partition_point`; a hint made with `ordered: false` (a track
+/// whose times go back somewhere) always searches, as before.
+struct Hint {
+    last: std::cell::Cell<usize>,
+    ordered: bool,
+}
 
 impl Hint {
-    /// `list.partition_point(pred)` for a predicate that is true for a prefix of `list`.
+    fn new(ordered: bool) -> Self {
+        Self {
+            last: std::cell::Cell::new(0),
+            ordered,
+        }
+    }
+
+    /// `list.partition_point(pred)`.
     fn partition_point<T>(&self, list: &[T], pred: impl Fn(&T) -> bool) -> usize {
         const STEPS: usize = 16;
-        let mut i = self.0.get().min(list.len());
+        if !self.ordered {
+            return list.partition_point(pred);
+        }
+        let mut i = self.last.get().min(list.len());
         // The answer is at or after `i` only when everything before `i` matches.
         if i == 0 || pred(&list[i - 1]) {
             let mut steps = 0;
@@ -351,7 +364,7 @@ impl Hint {
         } else {
             i = list[..i].partition_point(&pred);
         }
-        self.0.set(i);
+        self.last.set(i);
         i
     }
 }
@@ -368,6 +381,7 @@ impl<'a> RawTrack<'a> {
         } else {
             1.0
         };
+        let ordered = track.samples.windows(2).all(|w| w[0].t <= w[1].t);
         let mut presses = Vec::new();
         let mut transitions = Vec::new();
         let mut prev = 0u8;
@@ -387,10 +401,10 @@ impl<'a> RawTrack<'a> {
             sy,
             presses,
             transitions,
-            pos_hint: Hint::default(),
-            sample_hint: Hint::default(),
-            press_hint: Hint::default(),
-            transition_hint: Hint::default(),
+            pos_hint: Hint::new(ordered),
+            sample_hint: Hint::new(ordered),
+            press_hint: Hint::new(ordered),
+            transition_hint: Hint::new(ordered),
         }
     }
 
@@ -1082,6 +1096,27 @@ mod tests {
     use super::*;
     use crate::cursor::CURSOR_TRACK_VERSION;
     use crate::video::{CursorMode, SpeedSegment};
+
+    #[test]
+    fn hinted_lookups_match_a_binary_search() {
+        let sorted: Vec<f64> = (0..200).map(|i| f64::from(i / 3)).collect();
+        let shuffled = [0.0, 2.0, 1.0, 3.0];
+        for (list, ordered) in [(&sorted[..], true), (&shuffled[..], false)] {
+            let hint = Hint::new(ordered);
+            let queries = (0..400).map(|i| f64::from(i) * 0.2 - 3.0);
+            for t in queries
+                .clone()
+                .chain(queries.rev())
+                .chain([1.0, 70.0, 0.5, 1.0])
+            {
+                assert_eq!(
+                    hint.partition_point(list, |&x| x <= t),
+                    list.partition_point(|&x| x <= t),
+                    "t = {t}"
+                );
+            }
+        }
+    }
 
     fn project(duration: f64) -> VideoProject {
         VideoProject::new("a.mp4".into(), duration, 1920, 1080)

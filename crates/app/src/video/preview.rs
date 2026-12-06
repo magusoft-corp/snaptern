@@ -79,8 +79,11 @@ pub struct Shown {
     pub serial: u64,
     pub time: f64,
     pub rendered: Rendered,
+    /// The video frame it was drawn from, kept by [`Worker::presented`].
+    frame: Arc<RgbaImage>,
 }
 
+#[derive(Clone)]
 struct Frame {
     serial: u64,
     time: f64,
@@ -97,6 +100,9 @@ struct Slot {
     quit: bool,
     /// The newest finished frame, until the window takes it.
     outbox: Option<Shown>,
+    /// The video frame on screen: what edits redraw once newer frames turn stale (a paused
+    /// playback may have decoded frames past the one shown).
+    presented: Option<Frame>,
 }
 
 struct Shared {
@@ -164,7 +170,22 @@ impl Worker {
     /// Ignores frames of decoder serials before `serial` from now on (the frame on screen
     /// stays, for redrawing it after edits).
     pub fn accept_from(&self, serial: u64) {
-        self.shared.slot.lock().unwrap().accept_from = serial;
+        let mut slot = self.shared.slot.lock().unwrap();
+        slot.accept_from = serial;
+        if slot.frame.as_ref().is_some_and(|f| f.serial < serial)
+            && let Some(presented) = slot.presented.clone()
+        {
+            slot.frame = Some(presented);
+        }
+    }
+
+    /// The window put `shown` on screen.
+    pub fn presented(&self, shown: &Shown) {
+        self.shared.slot.lock().unwrap().presented = Some(Frame {
+            serial: shown.serial,
+            time: shown.time,
+            image: shown.frame.clone(),
+        });
     }
 
     /// The newest finished frame, if one is waiting.
@@ -219,6 +240,7 @@ fn run(shared: &Shared, ready: &dyn Fn()) {
             serial,
             time,
             rendered,
+            frame: image,
         });
         drop(slot);
         if was_empty {
@@ -270,5 +292,17 @@ mod tests {
         rx.recv_timeout(wait).unwrap();
         let shown = worker.take().unwrap();
         assert_eq!((shown.serial, shown.time), (2, 0.7));
+        worker.presented(&shown);
+
+        // Playback decoded a frame the window never showed, then paused: edits redraw the
+        // frame on screen, not the newer one.
+        sink.submit(2, 0.8, RgbaImage::new(64, 32));
+        rx.recv_timeout(wait).unwrap();
+        let _unshown = worker.take().unwrap();
+        worker.accept_from(3);
+        worker.set_scene(scene(64));
+        rx.recv_timeout(wait).unwrap();
+        let shown = worker.take().unwrap();
+        assert_eq!((shown.serial, shown.time, shown.generation), (2, 0.7, 3));
     }
 }
