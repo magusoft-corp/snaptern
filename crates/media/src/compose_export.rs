@@ -456,6 +456,7 @@ fn decode(source: &Path, pieces: &[Piece], fps: f64, tx: &SyncSender<SourceFrame
             fps: fps / p.rate,
             max_width: 0,
             max_height: 0,
+            preview: false,
         };
         let mut reader = match FrameReader::open(source, &opts) {
             Ok(r) => r,

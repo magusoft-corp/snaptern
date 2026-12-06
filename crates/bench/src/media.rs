@@ -255,6 +255,7 @@ fn frame_reader(r: &mut Runner) {
         fps: 60.0,
         max_width: 1280,
         max_height: 800,
+        preview: false,
     };
     r.work("300 frames 1280x720");
     r.measure(1, 3, |_| {

@@ -36,6 +36,12 @@ fn pam_out() -> [String; 8] {
 
 /// Scale filter fitting the frame into `max_w` x `max_h` (0 = unbounded), never upscaling.
 fn fit_filter(max_w: u32, max_h: u32) -> Option<String> {
+    fit_filter_with(max_w, max_h, "area")
+}
+
+/// [`fit_filter`] with another swscale algorithm (`bilinear` is several times cheaper than
+/// `area` when shrinking, and looks the same in a moving preview).
+fn fit_filter_with(max_w: u32, max_h: u32, flags: &str) -> Option<String> {
     let w = if max_w > 0 {
         format!("min(iw\\,{max_w})")
     } else {
@@ -47,7 +53,9 @@ fn fit_filter(max_w: u32, max_h: u32) -> Option<String> {
         s("ih")
     };
     (max_w > 0 || max_h > 0).then(|| {
-        format!("scale=w='{w}':h='{h}':force_original_aspect_ratio=decrease:flags=area,format=rgba")
+        format!(
+            "scale=w='{w}':h='{h}':force_original_aspect_ratio=decrease:flags={flags},format=rgba"
+        )
     })
 }
 
@@ -271,6 +279,26 @@ pub struct FrameReaderOptions {
     /// Fit frames into this box (0 = unbounded); never upscales.
     pub max_width: u32,
     pub max_height: u32,
+    /// Interactive playback: decode on the GPU where that is dependable (see
+    /// [`preview_hwaccel`]) and scale with a cheaper filter. Export keeps exact software
+    /// decoding.
+    pub preview: bool,
+}
+
+/// The hardware decoder preview playback asks ffmpeg for: VideoToolbox on macOS and
+/// Direct3D 11 on Windows (present on every supported system; ffmpeg decodes in software
+/// when a stream is not supported). On Linux the drivers vary too much, so it is opt-in:
+/// `SNAPTERN_HWACCEL=<ffmpeg -hwaccel name>` (e.g. `vaapi`, `cuda`, `auto`).
+/// `SNAPTERN_HWACCEL=none` turns it off everywhere.
+pub fn preview_hwaccel() -> Option<String> {
+    let chosen = std::env::var("SNAPTERN_HWACCEL").ok();
+    match chosen.as_deref().map(str::trim) {
+        Some("" | "none" | "off" | "0") => None,
+        Some(name) => Some(name.to_owned()),
+        None if cfg!(target_os = "macos") => Some(s("videotoolbox")),
+        None if cfg!(windows) => Some(s("d3d11va")),
+        None => None,
+    }
 }
 
 impl Default for FrameReaderOptions {
@@ -281,6 +309,7 @@ impl Default for FrameReaderOptions {
             fps: 30.0,
             max_width: 0,
             max_height: 0,
+            preview: false,
         }
     }
 }
@@ -295,10 +324,28 @@ pub struct FrameReader {
     fps: f64,
     index: u64,
     error: Option<MediaError>,
+    /// Hardware decoding: how to start again in software if it fails before a frame.
+    retry: Option<(PathBuf, FrameReaderOptions)>,
 }
 
 impl FrameReader {
+    /// Starts ffmpeg. With `options.preview` and a hardware decoder, a decoder that fails
+    /// before the first frame is retried in software, so the first [`Iterator::next`] may
+    /// take a little longer then.
     pub fn open(path: &Path, options: &FrameReaderOptions) -> Result<FrameReader, MediaError> {
+        let hwaccel = if options.preview {
+            preview_hwaccel()
+        } else {
+            None
+        };
+        Self::spawn(path, options, hwaccel)
+    }
+
+    fn spawn(
+        path: &Path,
+        options: &FrameReaderOptions,
+        hwaccel: Option<String>,
+    ) -> Result<FrameReader, MediaError> {
         if !path.is_file() {
             return Err(MediaError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -307,13 +354,21 @@ impl FrameReader {
         }
         let fps = if options.fps > 0.0 { options.fps } else { 30.0 };
         let start = options.start.max(0.0);
-        let mut a = input_args(path, start);
+        let mut a = Vec::new();
+        if let Some(hw) = &hwaccel {
+            a.extend([s("-hwaccel"), hw.clone()]);
+        }
+        a.extend(input_args(path, start));
         if let Some(end) = options.end {
             a.extend([s("-t"), format!("{:.6}", (end - start).max(0.0))]);
         }
         let mut vf = format!("fps={fps}");
         vf.push(',');
-        vf.push_str(&fit_filter(options.max_width, options.max_height).unwrap_or(s("format=rgba")));
+        let flags = if options.preview { "bilinear" } else { "area" };
+        vf.push_str(
+            &fit_filter_with(options.max_width, options.max_height, flags)
+                .unwrap_or(s("format=rgba")),
+        );
         a.extend([s("-vf"), vf]);
         a.extend(pam_out());
         let mut process = FfmpegProcess::spawn_with(
@@ -332,6 +387,7 @@ impl FrameReader {
             fps,
             index: 0,
             error: None,
+            retry: hwaccel.map(|_| (path.to_path_buf(), options.clone())),
         })
     }
 
@@ -366,8 +422,24 @@ impl Iterator for FrameReader {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.process.as_ref()?;
-        match read_pam(&mut self.stdout) {
+        let frame = read_pam(&mut self.stdout);
+        if self.index == 0
+            && !matches!(frame, Ok(Some(_)))
+            && let Some((path, options)) = self.retry.take()
+        {
+            self.stop();
+            match Self::spawn(&path, &options, None) {
+                Ok(software) => *self = software,
+                Err(e) => {
+                    self.error = Some(e);
+                    return None;
+                }
+            }
+            return self.next();
+        }
+        match frame {
             Ok(Some(img)) => {
+                self.retry = None;
                 let t = self.next_timestamp();
                 self.index += 1;
                 Some((t, img))
@@ -588,6 +660,7 @@ impl CameraFeed {
             fps: self.fps,
             max_width: self.max_side,
             max_height: self.max_side,
+            preview: false,
         };
         match FrameReader::open(&self.path, &options) {
             Ok(mut reader) => {

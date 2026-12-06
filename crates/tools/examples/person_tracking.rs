@@ -34,6 +34,7 @@ fn main() -> anyhow::Result<()> {
         fps: 15.0,
         max_width: 720,
         max_height: 720,
+        preview: false,
     };
     let mut matter = PersonMatter::new();
     let mut tracker = ViewTracker::new();
