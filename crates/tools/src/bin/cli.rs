@@ -14,6 +14,7 @@ use snaptern_tools::spec::{
     SoundSpec, VideoStyleSpec, ZoomSpec,
 };
 use snaptern_tools::video_ops::{self, VideoResult};
+use snaptern_tools::voice_ops;
 use std::io::Read;
 use std::path::PathBuf;
 
@@ -273,6 +274,25 @@ enum Cmd {
         styled: bool,
         #[command(flatten)]
         style: VideoStyleArgs,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// The voices on your ElevenLabs account (key from SNAPTERN_ELEVENLABS_API_KEY,
+    /// ELEVENLABS_API_KEY or Snaptern's settings).
+    Voices,
+    /// Speak a recording's narration in another ElevenLabs voice. Without --yes nothing is
+    /// uploaded: it prints the speech that would be sent and the credits it costs.
+    ReplaceVoice {
+        input: PathBuf,
+        /// Voice id or name (see `snaptern-cli voices`).
+        #[arg(long)]
+        voice: String,
+        /// Remove background noise from the speech first.
+        #[arg(long)]
+        remove_noise: bool,
+        /// Upload the speech and spend the credits.
+        #[arg(long)]
+        yes: bool,
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
@@ -963,6 +983,53 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             };
             emit_image(json, &video_ops::frame(&params)?)
         }
+        Cmd::Voices => {
+            let r = voice_ops::list_voices()?;
+            emit(json, &r, |r| {
+                let mut text: String = r
+                    .voices
+                    .iter()
+                    .map(|v| format!("{}\t{}\t{}\n", v.id, v.name, v.detail))
+                    .collect();
+                if let (Some(plan), Some(left)) = (&r.plan, r.credits_left) {
+                    text.push_str(&format!("\nPlan: {plan}, {left} credits left"));
+                }
+                text.trim_end().to_string()
+            })
+        }
+        Cmd::ReplaceVoice {
+            input,
+            voice,
+            remove_noise,
+            yes,
+            output,
+        } => {
+            let r = voice_ops::replace_voice(&voice_ops::ReplaceVoiceParams {
+                input,
+                voice,
+                remove_noise,
+                confirm_upload: yes,
+                output,
+            })?;
+            if let Some(w) = &r.warning {
+                eprintln!("warning: {w}");
+            }
+            emit(json, &r, |r| {
+                let speech = format!(
+                    "{} pieces of speech ({} converted before), {:.1} s to upload, about {} \
+                     credits",
+                    r.pieces, r.cached_pieces, r.upload_seconds, r.estimated_credits
+                );
+                match &r.output {
+                    Some(path) => format!("{}\n{speech}", path.display()),
+                    None => format!(
+                        "Nothing was uploaded. With --yes, {voice} would replace the voice: \
+                         {speech}.",
+                        voice = r.voice
+                    ),
+                }
+            })
+        }
         Cmd::Schema { name } => schema(name.as_deref()),
         Cmd::Mcp => snaptern_tools::mcp::serve_stdio(),
         Cmd::Agents { action } => agents(json, action),
@@ -1147,6 +1214,8 @@ const ALIASES: &[(&str, &str)] = &[
     ("video-info", "video_info"),
     ("video-edit", "edit_video"),
     ("frame", "extract_frame"),
+    ("voices", "list_voices"),
+    ("replace-voice", "replace_voice"),
 ];
 
 fn schema(name: Option<&str>) -> anyhow::Result<()> {

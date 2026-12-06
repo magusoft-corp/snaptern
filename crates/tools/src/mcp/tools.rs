@@ -1,6 +1,6 @@
 //! The MCP tools: name, description, input schema and how to run each operation.
 
-use crate::{image_ops, spec, video_ops};
+use crate::{image_ops, spec, video_ops, voice_ops};
 use base64::Engine;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -426,6 +426,34 @@ pub static TOOLS: &[Tool] = &[
         open_world: false,
         schema: schema::<video_ops::FrameParams>,
         run: |a| image(video_ops::frame(&parse(a)?)?),
+    },
+    Tool {
+        name: "list_voices",
+        title: "List voices",
+        description: "The voices on the user's ElevenLabs account (id, name, accent, use), \
+            with the plan and credits left, for replace_voice. Sends the user's API key to \
+            api.elevenlabs.io; the key comes from SNAPTERN_ELEVENLABS_API_KEY / \
+            ELEVENLABS_API_KEY or Snaptern's settings, never from a parameter.",
+        read_only: true,
+        open_world: true,
+        schema: schema::<NoParams>,
+        run: |_| plain(voice_ops::list_voices()?),
+    },
+    Tool {
+        name: "replace_voice",
+        title: "Replace voice",
+        description: "Speaks the narration of a recording in another ElevenLabs voice (voice \
+            changer: the timing, pauses and emphasis stay, so the picture stays in sync) and \
+            writes the video with it. Only the detected speech is uploaded; clicks, pauses and \
+            the computer's sound keep the recorded sound. Without `confirm_upload: true` \
+            nothing is sent: the result shows the seconds of speech and the estimated credits \
+            (about 1,000 per minute) so the user can agree first. Converted pieces are kept \
+            next to the recording, so running it again costs nothing. On the free ElevenLabs \
+            plan the voice may not be used commercially (`warning`).",
+        read_only: false,
+        open_world: true,
+        schema: schema::<voice_ops::ReplaceVoiceParams>,
+        run: |a| plain(voice_ops::replace_voice(&parse(a)?)?),
     },
 ];
 

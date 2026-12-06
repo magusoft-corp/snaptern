@@ -20,11 +20,14 @@
 //!   removal, QR, web page capture, color contrast (image agent).
 //! * [`video_ops`] — record, probe, trim/cut, annotate with timed overlays, export
 //!   MP4/WebM/GIF, frames (video agent).
+//! * [`voice_ops`] — the account's ElevenLabs voices and the narration in another voice
+//!   (the only operations that go online; they upload nothing without `confirm_upload`).
 //! * `bin/cli.rs`, `bin/mcp.rs` — thin front ends (CLI/MCP agent).
 
 pub mod image_ops;
 pub mod spec;
 pub mod video_ops;
+pub mod voice_ops;
 
 use std::path::{Path, PathBuf};
 
