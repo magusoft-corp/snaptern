@@ -149,7 +149,7 @@ Everything else (web pages, annotation, OCR, video editing) works headless, also
 | `compose_images` | Several images in a row, column or grid |
 | `ocr_image` | Text with line boxes; `find` looks for one text |
 | `redact_sensitive` | Hides emails, phone, card, IBAN numbers, IPs (URLs on request) and given texts |
-| `remove_background` | Transparent PNG of the main subject |
+| `remove_background` | Transparent PNG of the main subject, or its background blurred or replaced (`behind`: `blur`, `sunset`, `ocean`, `mint`, `graphite`, `white`, `backdrop`) |
 | `decode_qr` | QR code contents |
 | `color_contrast` | WCAG ratio (AA/AAA) and APCA Lc of two colors |
 | `convert_image` | PNG/JPG/WebP/AVIF/HEIC/JPEG XL conversion (`format`, `quality`), `.snaptern` projects |
@@ -187,7 +187,7 @@ Times accept seconds (`12.5`) or `[HH:]MM:SS` (`1:05.5`).
 | `compose IN…` | `snaptern-cli compose before.png after.png --layout row --gap 48 --colors '#0F172A,#334155'` |
 | `ocr IN` | `snaptern-cli ocr page.png --find "Start free trial"` |
 | `redact IN` | `snaptern-cli redact shot.png --kinds email,phone --text "Example Corp" --style blur` |
-| `remove-bg IN` | `snaptern-cli remove-bg product.jpg -o product.png` |
+| `remove-bg IN` | `snaptern-cli remove-bg product.jpg -o product.png`, `snaptern-cli remove-bg portrait.jpg --behind blur` |
 | `qr IN` | `snaptern-cli qr poster.png` |
 | `contrast FG BG` | `snaptern-cli contrast '#FFFFFF' '#7C3AED'` |
 | `convert IN OUT` | `snaptern-cli convert hero.png hero.avif --quality 60 --max-size 1600` |
@@ -290,7 +290,7 @@ All styling fields are optional; any of them makes the export compose every fram
 | `motion_blur` | 0–1 (default 0.5) for zooms, pans and the cursor |
 | `zoom_scope` | `video` (default: only the video inside the backdrop zooms) or `frame` (the whole card zooms over the background) |
 | `speed` | `[[10, 14, 2.0]]`: play 10–14 s at double speed |
-| `camera` | Webcam bubble from `raw.camera.mp4` (shown by default when it exists): `{ "enabled": false }`, `"shape": "circle"`, `"size": 0.24`, `"corner": "bottom-right"` |
+| `camera` | Webcam bubble from `raw.camera.mp4` (shown by default when it exists): `{ "enabled": false }`, `"shape": "circle"`, `"size": 0.24`, `"corner": "bottom-right"`, `"background": "blur"`, `"remove"` (cut the person out of the room) or `"replace"` with `"scene": "sunset"` (also `backdrop`, `ocean`, `mint`, `graphite`, `white`), `"auto_center": true` (keep the person centred); background and auto-centre need `rvm.onnx` in the models folder |
 | `keystrokes` | Keyboard shortcuts from `raw.keys.json` (shown by default when it exists); `false` hides them |
 | `captions` | `true` transcribes the speech on this computer and burns in captions laid out by subtitle rules |
 | `caption_rules` | `standard` (default: up to two lines of 42 characters at a comfortable reading speed), `bbc` (two lines of 37) or `short` (one line, for vertical videos) |

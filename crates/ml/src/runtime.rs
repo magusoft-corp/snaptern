@@ -283,7 +283,26 @@ static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
 pub(crate) fn with_models<T>(
     f: impl FnOnce(&mut Models) -> Result<T, MlError>,
 ) -> Result<T, MlError> {
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    run_locked(cache, f)
+}
+
+/// [`with_models`], or `None` right away when another inference holds the models.
+pub(crate) fn try_with_models<T>(
+    f: impl FnOnce(&mut Models) -> Result<T, MlError>,
+) -> Option<Result<T, MlError>> {
+    let cache = match CACHE.try_lock() {
+        Ok(cache) => cache,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    Some(run_locked(cache, f))
+}
+
+fn run_locked<T>(
+    mut cache: std::sync::MutexGuard<'_, Cache>,
+    f: impl FnOnce(&mut Models) -> Result<T, MlError>,
+) -> Result<T, MlError> {
     if !cache.worker_running {
         std::thread::Builder::new()
             .name("snaptern-model-idle".into())

@@ -6157,6 +6157,7 @@ dependencies = [
  "earshot",
  "image",
  "imageproc",
+ "log",
  "nalgebra",
  "num_cpus",
  "ort",

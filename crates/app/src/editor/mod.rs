@@ -1953,7 +1953,13 @@ impl EditorWin {
                 let _ = std::fs::create_dir_all(&dir);
                 open_external(&dir.display().to_string());
             }
-            "remove-background" => self.remove_background(),
+            "remove-background" => self.change_background(BackgroundChange::Remove),
+            "blur-background" => self.change_background(BackgroundChange::Blur),
+            replace if replace.starts_with("replace-background:") => {
+                let all = snaptern_core::Scene::ALL;
+                let index: usize = replace["replace-background:".len()..].parse().unwrap_or(0);
+                self.change_background(BackgroundChange::Replace(all[index.min(all.len() - 1)]));
+            }
             "rotate-cw" => self.ed.borrow_mut().rotate(true),
             "rotate-ccw" => self.ed.borrow_mut().rotate(false),
             "open-folder" => {
@@ -2237,7 +2243,9 @@ impl EditorWin {
         self.schedule();
     }
 
-    fn remove_background(self: &Rc<Self>) {
+    /// Removes, blurs or replaces the background of the image on a worker thread, as one
+    /// undoable edit of the base image.
+    fn change_background(self: &Rc<Self>, change: BackgroundChange) {
         if !snaptern_ml::background_removal_available() {
             self.toast("Background removal model isn't installed");
             return;
@@ -2245,19 +2253,39 @@ impl EditorWin {
         if self.window.get_busy() {
             return;
         }
-        let (base, started_for) = {
+        let (base, started_for, scene) = {
             let mut ed = self.ed.borrow_mut();
             ed.finish_interaction();
+            let scene = match change {
+                BackgroundChange::Replace(scene) => Some((
+                    scene.background(&ed.doc.state.backdrop.background),
+                    ed.doc.images.clone(),
+                )),
+                _ => None,
+            };
             (
                 ed.doc.base.clone(),
                 (self.doc_serial.get(), ed.base_generation),
+                scene,
             )
         };
         self.window.set_busy(true);
-        self.window.set_busy_text("Removing background…".into());
+        self.window.set_busy_text(change.busy().into());
         let id = self.id;
         std::thread::spawn(move || {
-            let result = snaptern_ml::remove_background(&base).map_err(|e| e.to_string());
+            let result = match (change, &scene) {
+                (BackgroundChange::Remove, _) => snaptern_ml::remove_background(&base),
+                (_, Some((bg, images))) => snaptern_ml::subject_matte(&base).map(|matte| {
+                    let (w, h) = base.dimensions();
+                    let picture = snaptern_render::render_background(bg, 0.0, w, h, images);
+                    let behind = snaptern_render::Behind::Picture(&picture);
+                    snaptern_render::put_behind(&base, &matte, behind)
+                }),
+                (_, None) => snaptern_ml::subject_matte(&base).map(|matte| {
+                    snaptern_render::put_behind(&base, &matte, snaptern_render::Behind::Blur)
+                }),
+            }
+            .map_err(|e| e.to_string());
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(this) = EditorWin::find(id) else {
                     return;
@@ -2266,15 +2294,15 @@ impl EditorWin {
                 let now = (this.doc_serial.get(), this.ed.borrow().base_generation);
                 match result {
                     // Another image is shown, or this one changed: don't paste the
-                    // cut-out over it.
+                    // result over it.
                     Ok(_) if now != started_for => {
-                        this.toast("The image changed, so the background wasn't removed")
+                        this.toast("The image changed, so its background wasn't changed")
                     }
                     Ok(img) => {
                         this.ed.borrow_mut().replace_base(img);
-                        this.toast("Background removed");
+                        this.toast(change.done());
                     }
-                    Err(e) => this.toast(&format!("Couldn't remove background: {e}")),
+                    Err(e) => this.toast(&format!("Couldn't change the background: {e}")),
                 }
                 this.schedule();
             });
@@ -2660,5 +2688,31 @@ mod tests {
             .collect();
         assert!(left.is_empty(), "{left:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// What Remove, Blur or Replace Background does behind the subject of the image.
+#[derive(Debug, Clone, Copy)]
+enum BackgroundChange {
+    Remove,
+    Blur,
+    Replace(snaptern_core::Scene),
+}
+
+impl BackgroundChange {
+    fn busy(self) -> &'static str {
+        match self {
+            BackgroundChange::Remove => "Removing background…",
+            BackgroundChange::Blur => "Blurring background…",
+            BackgroundChange::Replace(_) => "Replacing background…",
+        }
+    }
+
+    fn done(self) -> &'static str {
+        match self {
+            BackgroundChange::Remove => "Background removed",
+            BackgroundChange::Blur => "Background blurred",
+            BackgroundChange::Replace(_) => "Background replaced",
+        }
     }
 }

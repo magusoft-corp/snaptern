@@ -327,7 +327,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "remove_background",
         title: "Remove background",
-        description: "Cuts out the main subject and saves a PNG with a transparent background.",
+        description: "Cuts out the main subject and saves a PNG with a transparent background, or with the background blurred (behind: blur) or replaced by a scene (behind: sunset, ocean, mint, graphite, white or backdrop).",
         read_only: false,
         open_world: false,
         schema: schema::<image_ops::RemoveBackgroundParams>,

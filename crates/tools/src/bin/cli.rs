@@ -152,6 +152,10 @@ enum Cmd {
         /// fast or quality.
         #[arg(long)]
         quality: Option<String>,
+        /// Behind the subject: remove (transparent), blur, backdrop, sunset, ocean, mint,
+        /// graphite or white.
+        #[arg(long)]
+        behind: Option<String>,
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
@@ -441,6 +445,17 @@ struct VideoStyleArgs {
     /// Webcam corner: top-left, top-right, bottom-left or bottom-right.
     #[arg(long)]
     camera_corner: Option<String>,
+    /// Behind the person in the webcam: original, blur, remove or replace (needs the person
+    /// model).
+    #[arg(long)]
+    camera_background: Option<String>,
+    /// Picture behind the person with --camera-background replace: backdrop, sunset, ocean,
+    /// mint, graphite or white.
+    #[arg(long)]
+    camera_scene: Option<String>,
+    /// Keep the person centred in the webcam bubble.
+    #[arg(long)]
+    camera_center: bool,
     /// Leave out the keyboard shortcuts (shown when <video>.keys.json exists).
     #[arg(long)]
     no_keystrokes: bool,
@@ -565,14 +580,20 @@ impl VideoStyleArgs {
             camera: (self.no_camera
                 || self.camera_shape.is_some()
                 || self.camera_size.is_some()
-                || self.camera_corner.is_some())
-            .then(|| CameraSpec {
-                enabled: self.no_camera.then_some(false),
-                shape: self.camera_shape.clone(),
-                size: self.camera_size,
-                corner: self.camera_corner.clone(),
-                mirror: None,
-            }),
+                || self.camera_corner.is_some()
+                || self.camera_background.is_some()
+                || self.camera_scene.is_some()
+                || self.camera_center)
+                .then(|| CameraSpec {
+                    enabled: self.no_camera.then_some(false),
+                    shape: self.camera_shape.clone(),
+                    size: self.camera_size,
+                    corner: self.camera_corner.clone(),
+                    mirror: None,
+                    background: self.camera_background.clone(),
+                    scene: self.camera_scene.clone(),
+                    auto_center: self.camera_center.then_some(true),
+                }),
             keystrokes: self.no_keystrokes.then_some(false),
             captions: self.captions,
             caption_rules: self.caption_rules.clone(),
@@ -784,11 +805,13 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::RemoveBg {
             input,
             quality,
+            behind,
             output,
         } => {
             let params = image_ops::RemoveBackgroundParams {
                 input,
                 quality,
+                behind,
                 output,
             };
             emit_image(json, &image_ops::remove_background(&params)?)

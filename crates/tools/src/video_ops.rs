@@ -329,6 +329,12 @@ pub fn edit(params: &EditParams) -> anyhow::Result<VideoResult> {
             &mut |_| true,
         )
         .map_err(|e| anyhow!("export failed: {e}"))?;
+        let failed = frames.person.failures();
+        if failed > 0 {
+            warnings.push(format!(
+                "the person couldn't be found in {failed} webcam frames (see the log)"
+            ));
+        }
         return video_result(output, &project, warnings);
     }
     project.markups = overlays.markups;
@@ -808,7 +814,8 @@ fn apply_camera(
     spec: Option<&crate::spec::CameraSpec>,
     warnings: &mut Vec<String>,
 ) -> anyhow::Result<()> {
-    use snaptern_core::video::{CameraShape, Corner};
+    use snaptern_core::Scene;
+    use snaptern_core::video::{CameraBackground, CameraShape, Corner};
     let path = snaptern_core::video::camera_path(&project.source);
     let exists = path.is_file();
     let offset = snaptern_core::video::camera_offset(&project.source);
@@ -851,6 +858,34 @@ fn apply_camera(
     }
     if let Some(mirror) = spec.mirror {
         c.mirror = mirror;
+    }
+    if let Some(background) = &spec.background {
+        c.background = parse_choice(
+            "camera background",
+            background,
+            &[
+                ("original", CameraBackground::Original),
+                ("blur", CameraBackground::Blur),
+                ("remove", CameraBackground::Remove),
+                ("replace", CameraBackground::Replace),
+            ],
+        )?;
+    }
+    if let Some(scene) = &spec.scene {
+        let scenes: Vec<(String, Scene)> = Scene::ALL
+            .iter()
+            .map(|s| (s.label().to_lowercase(), *s))
+            .collect();
+        let choices: Vec<(&str, Scene)> = scenes.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+        c.scene = parse_choice("camera scene", scene, &choices)?;
+    }
+    if let Some(auto_center) = spec.auto_center {
+        c.auto_center = auto_center;
+    }
+    if c.enabled && c.needs_person() && !snaptern_ml::person_matting_available() {
+        warnings.push(
+            "camera background and auto-centering need the person model (rvm.onnx); skipped".into(),
+        );
     }
     Ok(())
 }
@@ -948,6 +983,8 @@ struct StyledFrames {
     /// Captions, notes and shortcuts (the rest of the project is not used).
     text: VideoProject,
     camera_feed: Option<snaptern_media::CameraFeed>,
+    person: snaptern_ml::PersonStage,
+    camera_scene: Option<RgbaImage>,
     output: (u32, u32),
 }
 
@@ -972,6 +1009,11 @@ impl StyledFrames {
             cursor: project.cursor,
         };
         let cursor = CursorPath::for_project(project, track);
+        let camera_scene = snaptern_render::camera_scene(
+            &project.camera,
+            &project.backdrop.background,
+            &spec.images,
+        );
         Ok(Self {
             compositor: snaptern_render::Compositor::new(spec),
             camera: CameraTrack::build(project, track),
@@ -1001,6 +1043,8 @@ impl StyledFrames {
                     720,
                 )
             }),
+            person: snaptern_ml::PersonStage::new(),
+            camera_scene,
             output,
         })
     }
@@ -1049,10 +1093,24 @@ impl StyledFrames {
         let state = self.state(out_t);
         self.compositor.frame_into(&frame, &state, out);
         let overlay = self.camera_overlay;
+        let camera_t = src_t - overlay.offset;
         if let Some(feed) = self.camera_feed.as_mut()
-            && let Some(cam) = feed.frame_at(src_t - overlay.offset)
+            && let Some(cam) = feed.frame_at(camera_t)
         {
-            snaptern_render::draw_camera(out, self.output.0, self.output.1, cam, &overlay);
+            let person = self.person.look(cam, camera_t, &overlay);
+            let look = snaptern_render::CameraLook {
+                matte: person.matte.as_ref(),
+                view: person.view,
+                scene: self.camera_scene.as_ref(),
+            };
+            snaptern_render::draw_camera_look(
+                out,
+                self.output.0,
+                self.output.1,
+                cam,
+                &overlay,
+                &look,
+            );
         }
         snaptern_render::draw_text_overlays(out, self.output.0, self.output.1, &self.text, src_t);
     }

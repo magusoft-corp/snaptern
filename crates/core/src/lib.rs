@@ -15,12 +15,15 @@
 //!   level, ducking under speech and the loudness target of the exported sound.
 //! * [`subtitles`]: standards-based layout of recognised words ([`subtitles::segment`]),
 //!   captions on the output timeline, SRT / WebVTT, music cues, step notes and chapters.
+//! * [`framing`]: where the person is in a webcam matte ([`framing::person_view`]) and a
+//!   calm follow of it ([`framing::ViewTracker`]) for the auto-centred camera bubble.
 //! * Old `.snaptern` documents, video sidecars and cursor tracks always deserialize.
 
 pub mod annotation;
 pub mod color;
 pub mod cursor;
 pub mod document;
+pub mod framing;
 pub mod geom;
 pub mod history;
 pub mod keys;
@@ -37,7 +40,7 @@ pub use annotation::{Annotation, AnnotationId, LineStyle, Shape, Style, TextAlig
 pub use color::Color;
 pub use document::{
     Backdrop, BackdropLayout, Background, Border, CornerStyle, DocState, Document, ImageId,
-    Rotation, ShadowStyle,
+    Rotation, Scene, ShadowStyle,
 };
 pub use geom::{Point, Rect, Size};
 pub use history::History;

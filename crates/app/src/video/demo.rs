@@ -254,6 +254,21 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     editor.render_preview();
     shot("video-cursor", w.window(), 1200, 760);
 
+    // Overlays tab before captions exist: the Camera section with a webcam recorded,
+    // background replaced and kept centred.
+    w.set_inspector_tab(3);
+    let plain = w.get_camera();
+    let mut camera = plain.clone();
+    camera.available = true;
+    camera.enabled = true;
+    camera.background = 3;
+    camera.scene = 1;
+    camera.auto_center = true;
+    camera.person_model = true;
+    w.set_camera(camera);
+    shot("video-camera", w.window(), 1200, 1640);
+    w.set_camera(plain);
+
     // Captions laid out from the transcript, step notes in the quiet stretches
     // (video/captions.rs).
     captions::demo(&editor);

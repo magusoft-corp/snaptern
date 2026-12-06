@@ -19,6 +19,9 @@
 //! * [`draw_captions`] draws one- or two-line captions at the bottom and step notes as a
 //!   banner at the top of a composed frame; [`draw_keystroke_at`] places the shortcut label
 //!   above them.
+//! * [`draw_camera`] / [`draw_camera_look`] draw the webcam bubble (blurred or removed
+//!   background from a person matte; `snaptern_core::framing` finds the view);
+//!   [`put_behind`] blurs or replaces the background of a still image from its matte.
 //!
 //! Returned images contain straight-alpha sRGB pixels.
 //!
@@ -61,7 +64,9 @@ pub use background::{
     Images, backdrop_layer, background_thumbnail, content_mask, edge_color, frame_content,
     render_background, wallpaper_names,
 };
-pub use camera::{camera_rect, draw_camera};
+pub use camera::{
+    Behind, CameraLook, camera_rect, camera_scene, draw_camera, draw_camera_look, put_behind,
+};
 pub use compose::{ComposeSpec, Compositor, FrameState, apply_markups};
 pub use cursor::{CursorSprite, cursor_sprite};
 pub use keystroke::{

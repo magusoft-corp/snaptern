@@ -468,6 +468,41 @@ export component EditorWindow inherits Window {
                                 activated => { root.action("remove-background"); }
                             }
                             MenuItem {
+                                title: "Blur Background";
+                                icon: @image-url("icons/droplets.svg");
+                                enabled: root.remove-bg-available;
+                                activated => { root.action("blur-background"); }
+                            }
+                            Menu {
+                                title: "Replace Background";
+                                icon: @image-url("icons/image.svg");
+                                enabled: root.remove-bg-available;
+                                MenuItem {
+                                    title: "Backdrop";
+                                    activated => { root.action("replace-background:0"); }
+                                }
+                                MenuItem {
+                                    title: "Sunset";
+                                    activated => { root.action("replace-background:1"); }
+                                }
+                                MenuItem {
+                                    title: "Ocean";
+                                    activated => { root.action("replace-background:2"); }
+                                }
+                                MenuItem {
+                                    title: "Mint";
+                                    activated => { root.action("replace-background:3"); }
+                                }
+                                MenuItem {
+                                    title: "Graphite";
+                                    activated => { root.action("replace-background:4"); }
+                                }
+                                MenuItem {
+                                    title: "White";
+                                    activated => { root.action("replace-background:5"); }
+                                }
+                            }
+                            MenuItem {
                                 title: "Rotate Right";
                                 icon: @image-url("icons/rotate-cw.svg");
                                 activated => { root.action("rotate-cw"); }

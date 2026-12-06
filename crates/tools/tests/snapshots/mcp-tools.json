@@ -2809,9 +2809,13 @@
       "readOnlyHint": false,
       "title": "Remove background"
     },
-    "description": "Cuts out the main subject and saves a PNG with a transparent background.",
+    "description": "Cuts out the main subject and saves a PNG with a transparent background, or with the background blurred (behind: blur) or replaced by a scene (behind: sunset, ocean, mint, graphite, white or backdrop).",
     "inputSchema": {
       "properties": {
+        "behind": {
+          "description": "What goes behind the subject: remove (default; transparent PNG), blur, or a scene\n(backdrop, sunset, ocean, mint, graphite, white).",
+          "type": "string"
+        },
         "input": {
           "type": "string"
         },
@@ -3135,6 +3139,14 @@
         "CameraSpec": {
           "description": "Webcam picture-in-picture.",
           "properties": {
+            "auto_center": {
+              "description": "Keep the person centred in the bubble, also when they sit to one side of the camera.",
+              "type": "boolean"
+            },
+            "background": {
+              "description": "What shows behind the person: original (default), blur, remove (the person is cut\nout and stands over the video) or replace (with `scene`). Needs the person model; see\ndocs/AUTOMATION.md.",
+              "type": "string"
+            },
             "corner": {
               "description": "top-left, top-right, bottom-left or bottom-right (default).",
               "type": "string"
@@ -3146,6 +3158,10 @@
             "mirror": {
               "description": "Mirror the camera (default true).",
               "type": "boolean"
+            },
+            "scene": {
+              "description": "The picture behind the person with background replace: backdrop (default, the video's\nbackdrop), sunset, ocean, mint, graphite or white.",
+              "type": "string"
             },
             "shape": {
               "description": "circle (default), rounded or square.",
@@ -4231,6 +4247,14 @@
         "CameraSpec": {
           "description": "Webcam picture-in-picture.",
           "properties": {
+            "auto_center": {
+              "description": "Keep the person centred in the bubble, also when they sit to one side of the camera.",
+              "type": "boolean"
+            },
+            "background": {
+              "description": "What shows behind the person: original (default), blur, remove (the person is cut\nout and stands over the video) or replace (with `scene`). Needs the person model; see\ndocs/AUTOMATION.md.",
+              "type": "string"
+            },
             "corner": {
               "description": "top-left, top-right, bottom-left or bottom-right (default).",
               "type": "string"
@@ -4242,6 +4266,10 @@
             "mirror": {
               "description": "Mirror the camera (default true).",
               "type": "boolean"
+            },
+            "scene": {
+              "description": "The picture behind the person with background replace: backdrop (default, the video's\nbackdrop), sunset, ocean, mint, graphite or white.",
+              "type": "string"
             },
             "shape": {
               "description": "circle (default), rounded or square.",

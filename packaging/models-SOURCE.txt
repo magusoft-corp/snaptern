@@ -1,4 +1,4 @@
-Snaptern Lite model sources (Apache License 2.0)
+Snaptern Lite model sources (Apache License 2.0 unless noted)
 
 PP-OCRv5 mobile text detector, PaddlePaddle
 https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/tree/e6f4fa85f00e168c862bc462aebca69eef9b3d3d
@@ -11,3 +11,7 @@ U²-Netp, Xuebin Qin and contributors
 https://github.com/xuebinqin/U-2-Net
 ONNX distribution by rembg
 https://github.com/danielgatis/rembg/releases/tag/v0.0.0
+
+Robust Video Matting (MobileNetV3, FP32 ONNX), Shanchuan Lin and contributors
+GNU General Public License v3.0 (licenses/RobustVideoMatting.txt)
+https://github.com/PeterL1n/RobustVideoMatting/releases/tag/v1.0.0
