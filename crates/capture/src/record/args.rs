@@ -2,6 +2,7 @@
 //! arguments are unit-tested on any host.
 
 use super::encoder::VideoEncoder;
+use snaptern_core::video::{MIC_TRACK, MIX_TRACK, SYSTEM_TRACK};
 use std::path::Path;
 
 /// A crop rectangle in source pixels.
@@ -96,6 +97,16 @@ pub(crate) enum AudioInput {
     Pulse(String),
     /// DirectShow capture device name.
     Dshow(String),
+}
+
+impl AudioInput {
+    /// The computer's own sound (a PulseAudio monitor source) rather than a microphone.
+    pub fn is_system(&self) -> bool {
+        match self {
+            AudioInput::Pulse(src) => src == "@DEFAULT_MONITOR@" || src.ends_with(".monitor"),
+            AudioInput::Dshow(_) => false,
+        }
+    }
 }
 
 fn s(v: impl ToString) -> String {
@@ -293,7 +304,9 @@ pub(crate) fn segment_args(
     };
     args.extend([s("-filter_complex"), graph, s("-map"), s("[v]")]);
     if let Some(m) = audio_map {
-        args.extend([s("-map"), m, s("-c:a"), s("aac"), s("-b:a"), s("160k")]);
+        args.extend([s("-map"), m]);
+        args.extend(separate_track_args(audio));
+        args.extend([s("-c:a"), s("aac"), s("-b:a"), s("160k")]);
     }
     let (w, h) = video.size();
     args.extend(encoder.codec_args(w, h, fps));
@@ -311,6 +324,37 @@ pub(crate) fn segment_args(
     args
 }
 
+/// With a microphone and the computer's sound, each is also kept on a track of its own after
+/// the mix, so the voice can be edited without the other sound. Players play the mix (the
+/// only default track); the tracks are named [`MIX_TRACK`], [`MIC_TRACK`] and [`SYSTEM_TRACK`].
+fn separate_track_args(audio: &[AudioInput]) -> Vec<String> {
+    let mic = audio.iter().position(|a| !a.is_system());
+    let system = audio.iter().position(AudioInput::is_system);
+    let (Some(mic), Some(system)) = (mic, system) else {
+        return Vec::new();
+    };
+    let mut a = Vec::new();
+    for (track, (input, name)) in [(mic, MIC_TRACK), (system, SYSTEM_TRACK)]
+        .into_iter()
+        .enumerate()
+    {
+        a.extend([s("-map"), format!("{}:a", input + 1)]);
+        a.extend([
+            format!("-metadata:s:a:{}", track + 1),
+            format!("handler_name={name}"),
+            format!("-disposition:a:{}", track + 1),
+            s(0),
+        ]);
+    }
+    a.extend([
+        s("-metadata:s:a:0"),
+        format!("handler_name={MIX_TRACK}"),
+        s("-disposition:a:0"),
+        s("default"),
+    ]);
+    a
+}
+
 /// Joins segments (stream copy) into a regular MP4 with the index up front.
 pub(crate) fn concat_args(list_file: &Path, output: &Path) -> Vec<String> {
     vec![
@@ -321,6 +365,9 @@ pub(crate) fn concat_args(list_file: &Path, output: &Path) -> Vec<String> {
         s("0"),
         s("-i"),
         list_file.to_string_lossy().into_owned(),
+        // Every track: the mix and the microphone and system sound on their own.
+        s("-map"),
+        s("0"),
         s("-c"),
         s("copy"),
         s("-movflags"),
@@ -387,12 +434,31 @@ mod tests {
         assert!(j.contains("-f pulse -i default"));
         assert!(j.contains("-f pulse -i @DEFAULT_MONITOR@"));
         assert!(j.contains("[1:a][2:a]amix=inputs=2:duration=longest[a]"));
-        assert!(j.contains("-map [a] -c:a aac"));
+        assert!(j.contains(
+            "-map [a] -map 1:a -metadata:s:a:1 handler_name=Microphone -disposition:a:1 0 \
+             -map 2:a -metadata:s:a:2 handler_name=System sound -disposition:a:2 0 \
+             -metadata:s:a:0 handler_name=Mix -disposition:a:0 default -c:a aac"
+        ));
         assert!(j.contains("-c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p"));
         assert!(
             j.contains("-movflags +frag_keyframe+empty_moov+default_base_moof -f mp4 /tmp/o.mp4")
         );
         assert_eq!(args.last().unwrap(), "/tmp/o.mp4");
+    }
+
+    #[test]
+    fn only_a_microphone_and_the_computer_sound_get_tracks_of_their_own() {
+        let mic = AudioInput::Pulse("default".into());
+        let system = AudioInput::Pulse("@DEFAULT_MONITOR@".into());
+        assert!(system.is_system() && !mic.is_system());
+        assert!(AudioInput::Pulse("alsa_output.pci.analog-stereo.monitor".into()).is_system());
+        assert!(separate_track_args(std::slice::from_ref(&system)).is_empty());
+        assert!(separate_track_args(std::slice::from_ref(&mic)).is_empty());
+        let both = joined(&separate_track_args(&[system, mic]));
+        assert!(both.starts_with("-map 2:a -metadata:s:a:1 handler_name=Microphone"));
+        assert!(
+            joined(&concat_args(Path::new("l.txt"), Path::new("o.mp4"))).contains("-map 0 -c copy")
+        );
     }
 
     #[test]

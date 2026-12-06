@@ -36,7 +36,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo, MediaError> {
                 "-v".as_ref(),
                 "error".as_ref(),
                 "-show_entries".as_ref(),
-                "format=duration,format_name,bit_rate:stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,duration,pix_fmt,bit_rate:stream_side_data=rotation:stream_disposition=attached_pic".as_ref(),
+                "format=duration,format_name,bit_rate:stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,duration,pix_fmt,bit_rate:stream_side_data=rotation:stream_disposition=attached_pic:stream_tags=handler_name".as_ref(),
                 "-of".as_ref(),
                 "json".as_ref(),
                 path.as_os_str(),
@@ -168,6 +168,16 @@ pub(crate) fn parse_ffprobe_json(json: &Value) -> Option<MediaInfo> {
             .to_string(),
         pix_fmt: video["pix_fmt"].as_str().unwrap_or_default().to_string(),
         bit_rate: num(&format["bit_rate"]).map(|b| b as u64),
+        audio_tracks: streams
+            .iter()
+            .filter(|s| s["codec_type"] == "audio")
+            .map(|s| {
+                s["tags"]["handler_name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect(),
     })
 }
 
@@ -175,7 +185,12 @@ pub(crate) fn parse_ffprobe_json(json: &Value) -> Option<MediaInfo> {
 pub(crate) fn parse_ffmpeg_banner(text: &str) -> Option<MediaInfo> {
     let mut info = MediaInfo::default();
     let mut have_video = false;
+    // The stream whose metadata lines follow is a sound track.
+    let mut in_audio = false;
     for line in text.lines().map(str::trim) {
+        if line.starts_with("Stream #") {
+            in_audio = line.contains(": Audio: ");
+        }
         if let Some(rest) = line.strip_prefix("Input #0, ") {
             info.container = rest.split(", from").next()?.to_string();
         } else if let Some(rest) = line.strip_prefix("Duration: ") {
@@ -212,17 +227,23 @@ pub(crate) fn parse_ffmpeg_banner(text: &str) -> Option<MediaInfo> {
                         info.fps = f.trim().parse().unwrap_or(0.0);
                     }
                 }
-            } else if let Some(a) = line.split(": Audio: ").nth(1)
-                && info.audio_codec.is_none()
-            {
-                info.has_audio = true;
-                info.audio_codec = a.split([' ', ',']).next().map(str::to_string);
+            } else if let Some(a) = line.split(": Audio: ").nth(1) {
+                info.audio_tracks.push(String::new());
+                if info.audio_codec.is_none() {
+                    info.has_audio = true;
+                    info.audio_codec = a.split([' ', ',']).next().map(str::to_string);
+                }
             }
+        } else if in_audio
+            && let Some(name) = line.strip_prefix("handler_name")
+            && let Some(last) = info.audio_tracks.last_mut()
+            && last.is_empty()
+        {
+            *last = name.trim_start().trim_start_matches(':').trim().to_string();
         }
     }
     (have_video && info.width > 0).then_some(info)
 }
-
 fn split_top_level(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut depth = 0i32;
