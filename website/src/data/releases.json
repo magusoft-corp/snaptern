@@ -1,5 +1,32 @@
 [
   {
+    "version": "0.9.0",
+    "tag": "v0.9.0",
+    "date": "2026-12-06T10:25:39+01:00",
+    "changes": [
+      {
+        "kind": "New",
+        "text": "The webcam bubble can blur, remove or replace the room behind you (Camera › Background)"
+      },
+      {
+        "kind": "New",
+        "text": "Keep me centered follows you in the webcam bubble when you sit to one side of the camera"
+      },
+      {
+        "kind": "New",
+        "text": "Blur Background and Replace Background next to Remove Background in the screenshot editor"
+      },
+      {
+        "kind": "New",
+        "text": "snaptern-cli and the MCP server can blur or replace backgrounds (remove-bg --behind) and set the webcam background in video-edit"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Moved off a withdrawn version of a library Snaptern is built with"
+      }
+    ]
+  },
+  {
     "version": "0.8.0",
     "tag": "v0.8.0",
     "date": "2026-12-05T22:06:06+01:00",
