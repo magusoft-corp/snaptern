@@ -24,13 +24,27 @@ chmod +x Snaptern-*.AppImage
 ./Snaptern-*.AppImage
 ```
 
+The welcome window lists the shortcuts and has an **Open at login** switch, on by default, which you can change later in **Settings › General**.
+
+Snaptern lives in the system tray.
+GNOME shows tray icons only with an AppIndicator extension; without one, start Snaptern again to open its Home window, and quit from the power button in Settings.
+
 ## Wayland
 
 On GNOME and KDE (Wayland) the desktop asks once to allow screenshots and to confirm the global shortcuts.
-Confirm while Snaptern is in front.
-If the shortcuts don't work, use **Set Up Shortcuts** or **Open System Settings** in **Settings › Shortcuts**.
+Confirm while a Snaptern window is in front.
+If the shortcuts don't work, use **Set Up Shortcuts…** or **Open System Settings** in **Settings › Shortcuts**.
+Desktops without global shortcuts for apps, such as GNOME before version 48, need custom shortcuts that run commands like `snaptern area`.
+**Manual setup** in **Settings › Shortcuts** lists them, and on GNOME **Add as Custom Shortcuts** creates them for you.
 
-Scrolling capture is not available on Wayland.
+Wayland limits what apps can see and where they can place windows, so some features are missing there:
+
+- Scrolling capture and window capture.
+- The mouse pointer in screenshots, and keyboard shortcuts in recordings.
+- Visible recording controls; stop a recording with the shortcut or the tray icon.
+
+Full-screen captures use the primary display, and your desktop asks which screen to share when you record.
+An editable pointer and clicks in recordings need a desktop that reports the pointer separately, and clicks also need read access to the mouse (usually through the `input` group).
 
 ## Where things are saved
 
@@ -39,12 +53,19 @@ Scrolling capture is not available on Wayland.
 
 You can change both folders in [Settings](../../docs/settings/).
 
+## Updates
+
+Snaptern updates itself: when a new version is ready, choose **Restart to Update** or **Install on Quit** (see [Settings](../../docs/settings/)).
+The AppImage file or the tar.gz folder is replaced, so keep it where your account can change it.
+
 ## Build from source
 
 ```bash
 # install the dependencies listed in scripts/install-linux-deps.sh first
+scripts/fetch-models.sh lite ~/.local/share/snaptern/models              # optional: OCR and background removal
+scripts/fetch-onnxruntime.sh "$(uname -m)-unknown-linux-gnu" ~/.local/share/snaptern/onnxruntime   # needed by the models
 cargo run -p snaptern --release
-scripts/fetch-models.sh lite          # optional: OCR and background-removal models
 ```
 
+The models and ONNX Runtime go into Snaptern's data folder, where every build finds them.
 FFmpeg must be on `PATH` (or next to the binary) for recording and video export.

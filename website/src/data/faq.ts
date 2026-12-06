@@ -5,7 +5,7 @@ export const faq = [
   },
   {
     q: 'Does Snaptern upload my screenshots or recordings?',
-    a: 'No. Capture, editing, OCR, background removal and video export all run on your computer. The only network request the app makes on its own is an optional daily check for a new version on GitHub, which you can turn off in Settings.',
+    a: 'No. Capture, editing, OCR, captions, background removal and video export all run on your computer. On its own, the app only checks GitHub once a day for a new version and downloads it, which you can turn off in Settings. The speech model for captions and the free music search go online only when you ask.',
   },
   {
     q: 'Which systems does Snaptern run on?',
@@ -17,7 +17,7 @@ export const faq = [
   },
   {
     q: 'Can I edit screen recordings?',
-    a: 'Yes. Recordings open in a video editor where you can trim and cut, add timed arrows, boxes, text and blur, add a backdrop, zooms, a smooth cursor with click effects, a webcam bubble and keyboard shortcuts, then export MP4, WebM or GIF.',
+    a: 'Yes. Recordings open in a video editor where you can trim and cut, add timed arrows, boxes, text and blur, add a backdrop, zooms, a smooth cursor with click effects, a webcam bubble and keyboard shortcuts, add captions, step notes and free music, then export MP4, WebM or GIF with subtitles.',
   },
   {
     q: 'Can AI agents use Snaptern?',
@@ -25,7 +25,7 @@ export const faq = [
   },
   {
     q: 'Why does my system warn me when I open Snaptern?',
-    a: 'The packages are not yet signed with a paid certificate. On macOS, right-click the app and choose Open the first time; on Windows, choose More info and then Run anyway.',
+    a: 'The packages are not yet signed with a paid certificate. On macOS 13 and 14, right-click the app and choose Open the first time; on macOS 15 and later, open it once, then click Open Anyway in System Settings › Privacy & Security. On Windows, choose More info and then Run anyway.',
   },
   {
     q: 'Can I keep editing a screenshot later?',

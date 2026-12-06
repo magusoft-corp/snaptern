@@ -2,9 +2,9 @@
 
 Snaptern ships two extra programs next to the app for scripts and AI agents:
 
-- **`snaptern-cli`** runs every operation from a shell: screenshots, web page captures, annotations, backdrops, OCR, redaction, video trims and exports.
+- **`snaptern-cli`** runs every operation from a shell: screenshots, web page captures, annotations, backdrops, OCR, redaction, screen recording, and video trims, captions, music and exports.
 - **`snaptern-mcp`** is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio.
-  Claude Code, Claude Desktop, Cursor and other MCP clients can use it to make screenshots, marketing graphics and product videos on their own.
+  Claude Code, Claude Desktop, Cursor and other MCP clients can use it to make screenshots, marketing graphics, product videos and tutorials on their own.
 
 Both run fully offline and never open a window.
 They read and write files; when no output path is given, results go to the Snaptern output folder: `$SNAPTERN_OUTPUT_DIR`, else `<Pictures>/Snaptern Agent`.
@@ -36,13 +36,14 @@ Put that folder on `PATH`, or use the full path in the MCP configuration.
 ### Build from source
 
 ```bash
-cargo build --release -p snaptern-tools       # target/release/snaptern-cli, snaptern-mcp
-scripts/fetch-models.sh lite                  # OCR and background-removal models
+cargo build --release -p snaptern-tools                # target/release/snaptern-cli, snaptern-mcp
+scripts/fetch-models.sh lite target/release/models     # OCR and background-removal models
+scripts/fetch-models.sh speech target/release/models   # optional: speech model for captions (670 MB)
 ```
 
 FFmpeg must be on `PATH` (or set `SNAPTERN_FFMPEG`) for recording and video.
-OCR needs ONNX Runtime (`scripts/fetch-onnxruntime.sh`, or `ORT_DYLIB_PATH`).
-Web page capture needs a local Chrome, Chromium or Edge.
+OCR needs ONNX Runtime (`scripts/fetch-onnxruntime.sh <target-triple> target/release`, or `ORT_DYLIB_PATH`).
+Web page capture needs a local Chrome, Chromium, Edge or Brave (or `SNAPTERN_BROWSER`).
 
 ## MCP setup
 
@@ -62,7 +63,7 @@ Restart an agent after setting it up.
 The same works from a terminal:
 
 ```bash
-snaptern-cli agents list                       # agent, installed, registered, command
+snaptern-cli agents list                       # agent, id, installed, registered, command
 snaptern-cli agents register --all             # every installed agent
 snaptern-cli agents register claude-code codex # just these
 snaptern-cli agents unregister cursor
@@ -73,7 +74,7 @@ snaptern-cli agents unregister cursor
 | Claude Code | `claude-code` | `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json`) |
 | Claude Desktop | `claude-desktop` | `claude_desktop_config.json` in `~/Library/Application Support/Claude`, `%APPDATA%\Claude` or `~/.config/Claude` |
 | Codex | `codex` | `~/.codex/config.toml` (`$CODEX_HOME`) |
-| Gemini CLI | `gemini` | `~/.gemini/settings.json` |
+| Gemini CLI | `gemini` | `~/.gemini/settings.json` (`$GEMINI_CLI_HOME/.gemini/settings.json`) |
 | Cursor | `cursor` | `~/.cursor/mcp.json` |
 | VS Code, VS Code Insiders | `vscode`, `vscode-insiders` | `Code/User/mcp.json` in the user settings folder |
 | GitHub Copilot CLI | `copilot` | `~/.copilot/mcp-config.json` (`$COPILOT_HOME`) |
@@ -81,8 +82,8 @@ snaptern-cli agents unregister cursor
 | Zed | `zed` | `~/.config/zed/settings.json` (`%APPDATA%\Zed` on Windows) |
 | opencode | `opencode` | `~/.config/opencode/opencode.json` |
 | Grok CLI | `grok` | `~/.grok/user-settings.json` |
-| Qwen Code | `qwen` | `~/.qwen/settings.json` |
-| Cline | `cline` | `~/.cline/data/settings/cline_mcp_settings.json` |
+| Qwen Code | `qwen` | `~/.qwen/settings.json` (`$QWEN_HOME`) |
+| Cline | `cline` | `~/.cline/data/settings/cline_mcp_settings.json` (`$CLINE_DIR`) |
 | Kiro | `kiro` | `~/.kiro/settings/mcp.json` |
 | LM Studio | `lmstudio` | `~/.lmstudio/mcp.json` |
 
@@ -147,21 +148,21 @@ Everything else (web pages, annotation, OCR, video editing) works headless, also
 | `list_backdrop_presets` | Preset names: `presets` (all), `gradients`, `wallpapers` |
 | `compose_images` | Several images in a row, column or grid |
 | `ocr_image` | Text with line boxes; `find` looks for one text |
-| `redact_sensitive` | Hides emails, phone, card, IBAN numbers, IPs and given texts |
+| `redact_sensitive` | Hides emails, phone, card, IBAN numbers, IPs (URLs on request) and given texts |
 | `remove_background` | Transparent PNG of the main subject |
 | `decode_qr` | QR code contents |
 | `color_contrast` | WCAG ratio (AA/AAA) and APCA Lc of two colors |
 | `convert_image` | PNG/JPG/WebP/AVIF/HEIC/JPEG XL conversion (`format`, `quality`), `.snaptern` projects |
-| `record_screen` | MP4 of the screen, a window or a region for a fixed duration; `cursor: "editable"` saves a cursor track for styling |
+| `record_screen` | MP4 of the screen, a window or a region for a fixed duration, optionally with microphone and system audio; `cursor: "editable"` saves a cursor track for styling |
 | `video_info` | Duration, size, fps, codec, audio |
-| `edit_video` | Trim, cut, timed overlays, resize, export MP4/WebM/GIF; [styling](#styled-video-backdrop-zoom-cursor): crop, backdrop, zooms, auto zoom, styled cursor, motion blur, speed |
+| `edit_video` | Trim, cut, timed overlays, resize, export MP4/WebM/GIF; [styling](#styled-video-backdrop-zoom-cursor): crop, backdrop, zooms, auto zoom, zoom scope, styled cursor, motion blur, speed, webcam, keyboard shortcuts; [tutorials](#tutorial-videos-music-subtitles-and-sound): captions, step notes, music, voice level, denoise, loudness, subtitles |
 | `extract_frame` | One frame as an image; `styled: true` returns the composed frame |
 
 Every result is JSON (in `structuredContent` and as text).
 Results that are images, and videos, also include a PNG preview of at most 1024 px so the agent can see what it made.
-Failures come back as tool results with `isError: true` and a message that says what to change.
+Failures, including unknown fields, come back as tool results with `isError: true` and a message that says what to change.
 Each call runs in its own worker process, so a failing operation never takes the server down.
-`snaptern-cli schema NAME` prints the input schema of any tool.
+`snaptern-cli schema NAME` prints the input schema of any tool (by tool or command name) and of the spec types `spec`, `backdrop`, `annotation`, `overlays`, `notes` and `sound`.
 
 ## CLI reference
 
@@ -171,7 +172,7 @@ snaptern-cli [--json] <COMMAND>
 
 By default the CLI prints short human-readable lines (output path and size); `--json` prints the result as JSON.
 Exit codes: `0` success, `1` error (message on stderr), `2` invalid usage.
-`SPEC` and `OVERLAYS` arguments accept a file path, inline JSON, or `-` to read stdin.
+`SPEC`, `OVERLAYS`, `NOTES` and `SOUND` arguments accept a file path, inline JSON, or `-` to read stdin.
 Times accept seconds (`12.5`) or `[HH:]MM:SS` (`1:05.5`).
 
 | Command | Example |
@@ -185,15 +186,16 @@ Times accept seconds (`12.5`) or `[HH:]MM:SS` (`1:05.5`).
 | `presets` | `snaptern-cli presets` |
 | `compose IN…` | `snaptern-cli compose before.png after.png --layout row --gap 48 --colors '#0F172A,#334155'` |
 | `ocr IN` | `snaptern-cli ocr page.png --find "Start free trial"` |
-| `redact IN` | `snaptern-cli redact shot.png --kinds email,phone --text "ACME Corp" --style blur` |
+| `redact IN` | `snaptern-cli redact shot.png --kinds email,phone --text "Example Corp" --style blur` |
 | `remove-bg IN` | `snaptern-cli remove-bg product.jpg -o product.png` |
 | `qr IN` | `snaptern-cli qr poster.png` |
 | `contrast FG BG` | `snaptern-cli contrast '#FFFFFF' '#7C3AED'` |
-| `convert IN OUT` | `snaptern-cli convert hero.png hero.webp --quality 85 --max-size 1600` |
+| `convert IN OUT` | `snaptern-cli convert hero.png hero.avif --quality 60 --max-size 1600` |
 | `record` | `snaptern-cli record --duration 20 --fps 30 --cursor editable -o demo-raw.mp4` |
 | `video-info IN` | `snaptern-cli video-info demo-raw.mp4` |
 | `video-edit IN` | `snaptern-cli video-edit demo-raw.mp4 --start 2 --end 17 --cut 6-8 --overlays callouts.json -o demo.mp4` |
 | `video-edit IN` (styled) | `snaptern-cli video-edit demo-raw.mp4 --preset sunset --padding 80 --auto-zoom --cursor-size 1.4 -o demo.mp4` |
+| `video-edit IN` (tutorial) | `snaptern-cli video-edit demo-raw.mp4 --captions --notes notes.json --music bed.mp3 --loudness --subtitles -o tutorial.mp4` |
 | `frame IN --time T` | `snaptern-cli frame demo.mp4 --time 3.2 -o poster.png` (`--styled` for the composed frame) |
 | `schema [NAME]` | `snaptern-cli schema spec` |
 | `mcp` | `snaptern-cli mcp` (same as `snaptern-mcp`) |
@@ -202,7 +204,9 @@ Times accept seconds (`12.5`) or `[HH:]MM:SS` (`1:05.5`).
 Backdrop options for `beautify`, `compose`, `video-edit` and `frame`: `--preset`, `--colors c1,c2` (add `--mesh` and `--seed N` for a mesh), `--backdrop-image FILE`, `--backdrop-blur`, `--angle`, `--padding`, `--radius`, `--corners round|continuous`, `--inset`, `--inset-color`, `--border WIDTH[,#COLOR]`, `--aspect`, `--no-shadow`, `--shadow-opacity`, `--shadow-blur`, `--shadow-distance`.
 `video-edit` also takes `--format mp4|webm|gif`, `--size source|2160|1080|720|480` (output height), `--fps` and `--mute`.
 Styling options for `video-edit` and `frame`: `--crop X,Y,W,H`, `--backdrop` (default look), `--zoom A-B[@X,Y][xSCALE]` (repeatable, e.g. `--zoom 3.2-6@0.4,0.3x2.5`; without `@X,Y` the zoom follows the cursor), `--auto-zoom`, `--cursor styled|recorded|hidden`, `--cursor-size`, `--cursor-smoothing off|rapid|medium|smooth`, `--click-effect none|ring|ripple`, `--motion-blur 0-1`, `--zoom-scope video|frame`, `--speed A-BxRATE`.
-`record` takes `--cursor editable|baked|hidden`.
+Overlay options for `video-edit`: `--no-camera`, `--camera-shape circle|rounded|square`, `--camera-size 0.1-0.5`, `--camera-corner top-left|top-right|bottom-left|bottom-right`, `--no-keystrokes`, `--captions`, `--caption-rules standard|bbc|short`, `--notes NOTES`, `--notes-position top|bottom`, `--subtitles`.
+Audio options for `video-edit`: `--music FILE` (with `--music-volume`, `--music-licence`, `--music-title`, `--music-artist`), `--no-ducking`, `--ducking-db` (default 14), `--voice-gain` (−12 to 12 dB), `--denoise`, `--loudness [LUFS]` (−14 without a value), `--music-captions` and `--sound SOUND`.
+`record` takes `--cursor editable|baked|hidden`, `--mic` and `--system-audio`.
 Run `snaptern-cli help <command>` for every option.
 
 ## The spec format
@@ -268,8 +272,8 @@ Shadow: `shadow: false` turns it off; `shadow_opacity`, `shadow_blur` and `shado
 ]
 ```
 
-`edit_video` also accepts the same list wrapped as `{"overlays": [...]}` in files for the CLI.
-Use pixel coordinates in overlays; find them with `extract_frame` and `ocr_image`.
+The CLI's `--overlays` also accepts the list wrapped as `{"overlays": [...]}`, and `--notes` accepts `{"notes": [...]}`.
+Points and rectangles are pixels of the video, or text targets found by OCR in the frame at the overlay's `start`; check them with `extract_frame` and `ocr_image`.
 
 ## Styled video: backdrop, zoom, cursor
 
@@ -326,7 +330,7 @@ The output size is the cropped video plus its backdrop, scaled to `size`.
 | `music_captions` | Caption the music where nobody speaks (“♪ Music ♪”) |
 | `subtitles` | Also write `.srt` and `.vtt` next to the output and add a subtitle track viewers can turn on (MP4, WebM) |
 
-A track's licence comes from `licence` (`cc0`, `pdm`, `by`, `by-sa`, `by-nc`, `by-nd`, `library`, `youtube`, `own`) or from the `<track>.licence.json` that the video editor saves for music found with **Free Music**.
+A track's licence comes from `licence` (`cc0`, `pdm`, `by`, `by-sa`, `by-nc`, `by-nd`, `by-nc-sa`, `by-nc-nd`, `library`, `youtube`, `own`) or from the `<track>.licence.json` that the video editor saves for music found with **Free Music**.
 The result lists the `credits` that the licences ask for and YouTube `chapters` made from the step notes, both ready for the video description, and `warnings` when a licence doesn't allow monetized videos or a credit names no artist.
 
 ```bash
@@ -374,7 +378,7 @@ Goal: a 16:9 launch graphic of the sign-up page with the call to action spotligh
 
    ```bash
    snaptern-cli annotate signup.png --spec examples/agents/hero-screenshot.json -o hero.png
-   snaptern-cli convert hero.png hero.webp --quality 85
+   snaptern-cli convert hero.png hero.avif --quality 60
    ```
 
 The capture is at 2x (2880×1800), so coordinates are in those pixels; `scale: 0.5` exports a 1x-sized image.
@@ -412,9 +416,10 @@ The first export burns in the overlays, so the GIF made from `demo.mp4` has them
 - One message per image: a spotlight or box, one arrow, one short headline. Numbered steps for flows.
 - Check headline colors with `color_contrast`; aim for WCAG AA (4.5:1) or APCA Lc 60+.
 - Run `redact_sensitive` on real data before anything leaves the machine.
-- Aspect ratios: `16:9` for websites, slides and YouTube; `1:1` or `4:5` for social posts; `1.91:1` style link previews can use a crop plus `16:9`.
+- Aspect ratios: `16:9` for websites, slides and YouTube; `1:1` or `4:5` for social posts; `1.91:1` for link previews.
 - Name outputs (`output`) when the user will look for them; otherwise read the returned `path`.
 - Videos: record longer than needed, then trim; keep GIFs short (under 15 s), 10–15 fps, 480–720 px high.
+- Tutorials: record with `microphone: true`, add `captions` and step `notes` for the silent parts, and put the returned `credits` and `chapters` in the video description.
 
 A ready-made prompt for a launch graphic is in [examples/agents/launch-graphic-prompt.md](../examples/agents/launch-graphic-prompt.md).
 
@@ -424,7 +429,8 @@ A ready-made prompt for a launch graphic is in [examples/agents/launch-graphic-p
 |---|---|
 | `SNAPTERN_OUTPUT_DIR` | Default folder for outputs |
 | `SNAPTERN_FFMPEG` | FFmpeg binary to use when none is next to the program |
-| `SNAPTERN_MODELS` | Extra folder with OCR and background-removal models |
+| `SNAPTERN_MODELS` | Extra folder with OCR, background-removal and speech models |
 | `ORT_DYLIB_PATH` | ONNX Runtime library (file or folder) |
+| `SNAPTERN_BROWSER` | Chrome, Chromium, Edge or Brave executable for web page capture |
 
 The MCP server writes only protocol messages to stdout; logs go to stderr.

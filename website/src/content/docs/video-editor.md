@@ -88,7 +88,7 @@ Turn on **Subtitles** to save `.srt` and `.vtt` files next to the video and add 
 | Key | Action |
 |---|---|
 | Space | Play or pause |
-| J K L | Backwards, pause, forwards (again: faster) |
+| J K L | Backwards, pause, forwards (again: faster, up to 4×) |
 | ← → | Previous or next frame (Shift: one second) |
 | Home End | Go to the start or end of the trimmed clip |
 | M | Turn preview sound on or off |
@@ -96,8 +96,9 @@ Turn on **Subtitles** to save `.srt` and `.vtt` files next to the video and add 
 | X | Cut the marked range |
 | Esc | Deselect; press again to clear the marks |
 | V A R T H B N | Select, Arrow, Rectangle, Text, Highlight, Blur, Step tools |
-| Delete | Delete the selected markup, zoom or speed section |
+| Delete | Delete the selected markup, zoom, speed section, caption or music |
 | Return | Open the selected zoom's settings |
+| ? | Show the keyboard shortcuts |
 | Cmd+Z / Shift+Cmd+Z | Undo, redo |
 | Cmd+E | Export |
 

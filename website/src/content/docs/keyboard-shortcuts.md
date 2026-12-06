@@ -18,7 +18,7 @@ These work from anywhere and can be changed in **Settings › Shortcuts**.
 | Alt+Shift+3 | Capture the full screen under the cursor |
 | Alt+Shift+6 | Capture a window |
 | Alt+Shift+7 | Capture the last area again |
-| Alt+Shift+5 | Record the screen, an area or a window |
+| Alt+Shift+5 | Start or stop recording the screen, an area or a window |
 | Alt+Shift+2 | Copy text from an area (OCR) |
 | Alt+Shift+C | Pick a color from the screen |
 
@@ -27,12 +27,20 @@ These work from anywhere and can be changed in **Settings › Shortcuts**.
 | Key | Action |
 |---|---|
 | Shift | Keep the selection square |
-| Arrow keys | Move the cursor by one pixel |
-| Space | Switch between area and window mode |
-| Return | Capture the last area (when it is shown); full screen when recording |
+| Arrow keys | Move the cursor by one pixel; once you have a selection, move it (Shift: 10 pixels) |
+| Space | Switch between area and window mode; hold it while dragging to move the selection |
+| L | Draw a freeform shape |
+| Return | Take the selection (also the remembered last area); full screen when recording without a selection |
+| Double-click | Take the selection |
+| Right-click | Clear the selection; cancel when there is none or it has marks |
 | Esc | Cancel |
-| Cmd+Z | Undo in quick markup |
-| Return | Copy, in quick markup |
+| A R P T N B | Arrow, Rectangle, Pen, Text, Counter, Blur, in quick markup |
+| Backspace | Remove the last mark |
+| Cmd+Z / Shift+Cmd+Z | Undo / redo a mark |
+| Cmd+C | Copy the selection |
+| Cmd+S | Save the selection |
+
+During a countdown or a scrolling capture, Esc cancels; Return finishes a scrolling capture.
 
 ## Image editor
 
@@ -50,13 +58,25 @@ These work from anywhere and can be changed in **Settings › Shortcuts**.
 |---|---|
 | Shift (while drawing) | Lines at 45°, square shapes |
 | Cmd+Z / Shift+Cmd+Z | Undo / redo |
-| Cmd+C | Copy the image |
+| Cmd+C | Copy the selected text, the selected markup or the image |
+| Cmd+A | Select all recognized text (Select tool) |
+| Cmd+V | Paste an image onto the canvas |
+| Cmd+D | Duplicate the selection |
 | Cmd+S | Save |
 | Shift+Cmd+S | Save a `.snaptern` project |
-| Cmd+D | Duplicate the selection |
-| Cmd+[ / Cmd+] | Send backward / bring forward |
+| Shift+Cmd+E | Export As… |
+| Cmd+[ / Cmd+] | Send to back / bring to front |
 | Backspace | Delete the selection |
-| Cmd+V | Paste an image onto the canvas |
+| Arrow keys | Move the selection by one pixel (Shift: 10 pixels) |
+| Return | Apply the crop, or edit the selected text |
+| Esc | Deselect |
+| Space+drag | Pan (the middle mouse button pans too) |
+| Cmd+= / Cmd+- | Zoom in / out |
+| Cmd+0 / Cmd+9 | Actual size / zoom to fit |
+| Alt+Cmd+I | Show or hide the inspector |
+| Shift+Cmd+T | Copy Text |
+| Shift+Cmd+P | Pin to Screen |
+| Cmd+R / Shift+Cmd+R | Rotate right / left |
 | ← / → | Previous / next image in the viewer |
 
 ## Video editor
@@ -64,7 +84,7 @@ These work from anywhere and can be changed in **Settings › Shortcuts**.
 | Key | Action |
 |---|---|
 | Space | Play or pause |
-| J K L | Backwards, pause, forwards (again: faster) |
+| J K L | Backwards, pause, forwards (again: faster, up to 4×) |
 | ← → | Previous or next frame (Shift: one second) |
 | Home End | Go to the start or end of the trimmed clip |
 | M | Turn preview sound on or off |
@@ -72,8 +92,9 @@ These work from anywhere and can be changed in **Settings › Shortcuts**.
 | X | Cut the marked range |
 | Esc | Deselect; press again to clear the marks |
 | V A R T H B N | Select, Arrow, Rectangle, Text, Highlight, Blur, Step tools |
-| Delete | Delete the selected markup, zoom or speed section |
+| Delete | Delete the selected markup, zoom, speed section, caption or music |
 | Return | Open the selected zoom's settings |
+| ? | Show the keyboard shortcuts |
 | Cmd+Z / Shift+Cmd+Z | Undo, redo |
 | Cmd+E | Export |
 
@@ -84,12 +105,17 @@ These work from anywhere and can be changed in **Settings › Shortcuts**.
 | Drag | Move |
 | Scroll | Resize |
 | Alt+scroll | Change opacity |
-| Right-click | More options |
-| Esc | Close |
+| Right-click | Copy, Save, Open in Editor or Close |
+| Cmd+C | Copy |
+| Double-click or Esc | Close |
 
 ## Anywhere
 
 | Shortcut | Action |
 |---|---|
 | Cmd+V (Home window) | Edit the image on the clipboard |
+| Cmd+O (Home window) | Open a file |
+| Cmd+, (Home window) | Open Settings |
+| Cmd+F (Settings) | Search the settings |
+| Cmd+W | Close the window |
 | Cmd+Q | Quit Snaptern |
