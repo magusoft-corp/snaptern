@@ -8,7 +8,7 @@ sudo apt-get install -y --no-install-recommends \
     libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev \
     libxcb-shm0-dev libxrandr-dev libxi-dev libxtst-dev libxdo-dev \
     libdbus-1-dev libpipewire-0.3-0 libgbm-dev \
-    libegl-dev libgl-dev libgtk-3-dev libasound2-dev libudev-dev xvfb xauth
+    libegl-dev libgl-dev libgtk-3-dev libasound2-dev libpulse-dev libudev-dev xvfb xauth
 
 # shellcheck source=/dev/null
 source /etc/os-release

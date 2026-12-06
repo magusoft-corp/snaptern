@@ -54,7 +54,7 @@ Set these in **Settings › Recording**:
 
 Some of these depend on the system:
 
-- **System audio** works on Linux only for now; on macOS and Windows, record the microphone instead.
+- **System audio** uses PipeWire or PulseAudio on Linux, ScreenCaptureKit on macOS, and WASAPI on Windows. When both audio sources are enabled, the recording keeps a mix for playback and an individual track for each source.
 - **Record keyboard shortcuts** works on Linux with X11.
 - On Wayland, your desktop asks which screen to share, windows can't be picked, and the recording controls stay hidden; stop with the shortcut or the tray icon.
 - On Wayland, **Editable** needs a desktop that reports the pointer separately; otherwise the pointer is drawn into the video.

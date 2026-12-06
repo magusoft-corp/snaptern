@@ -24,7 +24,7 @@ It is free and open source under the GNU GPL v3.
 - **Color tools**: picker with HEX/RGB/HSL/OKLCH, average and text color, WCAG and APCA contrast checker.
 - **Background removal** (U²-Netp, BiRefNet-lite).
 - **Pin** screenshots as floating always-on-top windows.
-- **Record** the screen, a window or an area with microphone, webcam and mouse clicks (system audio and keyboard shortcuts on Linux, with the microphone and the computer's sound kept on tracks of their own); pause, resume or delete.
+- **Record** the screen, a window or an area with microphone, system audio, webcam and mouse clicks (keyboard shortcuts on Linux). Pause, resume or delete recordings. With both audio sources enabled, the recording keeps a mix and a track for each source.
 - **Edit video**: lossless trims, cuts, timed markups, zooms, speed sections, a styled cursor and a webcam bubble; offline captions in 25 European languages with step notes for the silent parts, SRT/VTT subtitles and YouTube chapters; free music you may use in monetized videos, with credits, ducking under speech and YouTube loudness; your narration in another voice with your own ElevenLabs API key (only the speech is uploaded, the original stays one switch away); export to MP4, WebM or GIF.
 - **Modern formats**: open and save JPEG XL, HEIC/HEIF and AVIF next to PNG, JPEG and WebP; AVIF and HEIC screenshots are often 80–95% smaller than PNG.
 - **Nearby sharing**: send to and receive from Android phones, Chromebooks and Windows PCs with Quick Share over your Wi-Fi (nearby phones are woken over Bluetooth on Linux); any phone, iPhone or Mac by QR code; AirDrop on macOS.

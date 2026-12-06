@@ -116,7 +116,7 @@ Add your API key first in **Settings › Voice**; Snaptern keeps it in the Keych
 Create the key on elevenlabs.io with access to Voice Changer and Voices, and give it a credit limit.
 Pick a voice from your account, check the estimate of speech and credits, and confirm that you have the rights to the voice and the speech.
 **Play Sample** converts about ten seconds first; **Convert** does the rest.
-Only the speech is uploaded: pauses, clicks and the computer's sound keep their recorded sound, and recordings made on Linux keep the microphone on its own track so the computer's sound isn't sent at all.
+Only the speech is uploaded: pauses, clicks and the computer's sound keep their recorded sound, and recordings with both audio sources keep the microphone on its own track so the computer's sound stays local.
 The original stays in the project: **Play the new voice** switches between the two, and cuts, speed, ducking and loudness apply to both.
 Pieces already converted are kept next to the recording, so changing a cut or trying again doesn't pay for them twice.
 ElevenLabs keeps uploaded speech under its own terms, and its free plan doesn't allow commercial use; Snaptern warns about that but doesn't add a credit for you.
