@@ -1,5 +1,28 @@
 [
   {
+    "version": "0.10.0",
+    "tag": "v0.10.0",
+    "date": "2026-12-06T12:44:19+01:00",
+    "changes": [
+      {
+        "kind": "New",
+        "text": "Your narration in another voice with your own ElevenLabs API key (Audio › New Voice): only the speech is uploaded, and the original voice stays one switch away"
+      },
+      {
+        "kind": "New",
+        "text": "Settings › Voice keeps the ElevenLabs key in the Keychain, Windows Credential Manager or the system keyring, never in a file"
+      },
+      {
+        "kind": "New",
+        "text": "Recordings with system audio keep the microphone and the computer's sound on tracks of their own"
+      },
+      {
+        "kind": "New",
+        "text": "snaptern-cli and the MCP server can list voices and replace the voice in a recording (voices, replace-voice)"
+      }
+    ]
+  },
+  {
     "version": "0.9.0",
     "tag": "v0.9.0",
     "date": "2026-12-06T10:25:39+01:00",
