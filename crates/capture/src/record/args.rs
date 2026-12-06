@@ -348,6 +348,9 @@ pub(crate) fn segment_args(
         vfilters.push(f.clone());
     }
     let mut graph = format!("[0:v]{}[v]", vfilters.join(","));
+    // Pad every audio stream so only video EOF ends the segment. Padding runs at real
+    // time: unpaced silence floods the -shortest queue until ffmpeg fails or stalls.
+    let pad = video.reads_stdin() && !audio.is_empty();
     let audio_map = match audio.len() {
         0 => None,
         1 => Some(s("1:a:0")),
@@ -365,17 +368,24 @@ pub(crate) fn segment_args(
                     }
                 })
                 .collect();
-            graph.push_str(&format!(";{ins}amix=inputs={n}:duration=longest[a]"));
+            let tail = if pad {
+                format!(",{PAD_AUDIO}")
+            } else {
+                String::new()
+            };
+            graph.push_str(&format!(";{ins}amix=inputs={n}:duration=longest{tail}[a]"));
             Some(s("[a]"))
         }
     };
     args.extend([s("-filter_complex"), graph, s("-map"), s("[v]")]);
     if let Some(m) = audio_map {
         args.extend([s("-map"), m]);
-        if audio.len() == 1 && sync_avfoundation {
-            args.extend([s("-af"), s(ALIGN_AUDIO_START)]);
+        if audio.len() == 1
+            && let Some(chain) = audio_filters(sync_avfoundation, pad)
+        {
+            args.extend([s("-af"), chain]);
         }
-        args.extend(separate_track_args(audio));
+        args.extend(separate_track_args(audio, pad));
         // Keep the stream format compatible across pause/resume if a device changes.
         args.extend([
             s("-c:a"),
@@ -393,9 +403,8 @@ pub(crate) fn segment_args(
     args.extend([s("-g"), s(fps * 2)]);
     if video.reads_stdin() {
         args.extend([s("-r"), s(fps)]);
-        if !audio.is_empty() {
-            // Pad the mix and every separate track so only video EOF ends the segment.
-            args.extend([s("-apad"), String::new(), s("-shortest")]);
+        if pad {
+            args.push(s("-shortest"));
         }
     }
     args.extend([
@@ -412,10 +421,20 @@ pub(crate) fn segment_args(
 // start on the video timeline, like the native PCM stream.
 const ALIGN_AUDIO_START: &str = "aresample=async=1:first_pts=0";
 
+const PAD_AUDIO: &str = "apad,arealtime";
+
+fn audio_filters(align: bool, pad: bool) -> Option<String> {
+    let parts: Vec<&str> = [(align, ALIGN_AUDIO_START), (pad, PAD_AUDIO)]
+        .into_iter()
+        .filter_map(|(on, f)| on.then_some(f))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(","))
+}
+
 /// With a microphone and the computer's sound, each is also kept on a track of its own after
 /// the mix, so the voice can be edited without the other sound. Players play the mix (the
 /// only default track); the tracks are named [`MIX_TRACK`], [`MIC_TRACK`] and [`SYSTEM_TRACK`].
-fn separate_track_args(audio: &[AudioInput]) -> Vec<String> {
+fn separate_track_args(audio: &[AudioInput], pad: bool) -> Vec<String> {
     let mic = audio.iter().position(|a| a.kind == AudioKind::Microphone);
     let system = audio.iter().position(|a| a.kind == AudioKind::System);
     let (Some(mic), Some(system)) = (mic, system) else {
@@ -427,8 +446,8 @@ fn separate_track_args(audio: &[AudioInput]) -> Vec<String> {
         .enumerate()
     {
         a.extend([s("-map"), format!("{}:a:0", input + 1)]);
-        if audio[input].device == AudioDevice::AvFoundation {
-            a.extend([format!("-filter:a:{}", track + 1), s(ALIGN_AUDIO_START)]);
+        if let Some(chain) = audio_filters(audio[input].device == AudioDevice::AvFoundation, pad) {
+            a.extend([format!("-filter:a:{}", track + 1), chain]);
         }
         a.extend([
             format!("-metadata:s:a:{}", track + 1),
@@ -580,7 +599,7 @@ mod tests {
                 .collect();
             assert_eq!(maps, ["[v]", "1:a:0"]);
         }
-        let both = joined(&separate_track_args(&[system, mic]));
+        let both = joined(&separate_track_args(&[system, mic], false));
         assert!(both.starts_with("-map 2:a:0 -metadata:s:a:1 handler_name=Microphone"));
         assert!(
             joined(&concat_args(Path::new("l.txt"), Path::new("o.mp4"))).contains("-map 0 -c copy")
