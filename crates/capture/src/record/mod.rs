@@ -12,7 +12,7 @@ pub(crate) mod keys;
 #[allow(dead_code)]
 mod devices;
 mod encoder;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
 mod native_audio;
 #[cfg(target_os = "linux")]
 mod pulse;
@@ -27,7 +27,7 @@ use cursor::{CursorFeed, CursorMapping, Tracker};
 use snaptern_media::MediaError;
 use snaptern_media::process::FfmpegProcess;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub(crate) type SharedProcess = Arc<Mutex<Option<FfmpegProcess>>>;
@@ -184,7 +184,7 @@ fn media_err(e: MediaError) -> CaptureError {
 struct Plan {
     video: VideoInput,
     fallback: Option<VideoInput>,
-    audio: Vec<AudioSource>,
+    audio: Vec<AudioKind>,
     cursor: Option<CursorMapping>,
     /// Wayland: cursor positions come from the stream metadata instead of the system.
     cursor_feed: Option<CursorFeed>,
@@ -193,13 +193,6 @@ struct Plan {
     warnings: Vec<String>,
     #[cfg(target_os = "linux")]
     cast: Option<wayland_cast::Cast>,
-}
-
-#[derive(Clone)]
-struct AudioSource {
-    kind: AudioKind,
-    /// `None` selects the native platform capture API.
-    device: Option<AudioDevice>,
 }
 
 impl Plan {
@@ -223,7 +216,7 @@ pub struct Recorder {
     output: PathBuf,
     fps: u32,
     video: VideoInput,
-    audio: Vec<AudioSource>,
+    audio: Vec<AudioKind>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     native_audio: Vec<native_audio::NativeAudio>,
     encoder: &'static encoder::VideoEncoder,
@@ -281,7 +274,7 @@ impl Recorder {
         // dropping audio, and keep the first successful track layout for every segment.
         let mut audio_options = vec![plan.audio.clone()];
         if plan.audio.len() == 2 {
-            audio_options.extend(plan.audio.iter().map(|source| vec![source.clone()]));
+            audio_options.extend(plan.audio.iter().map(|&kind| vec![kind]));
         }
         if !plan.audio.is_empty() {
             audio_options.push(Vec::new());
@@ -296,8 +289,7 @@ impl Recorder {
             rec.video = video;
             rec.audio = audio;
             match rec.start_segment() {
-                Ok(began) => {
-                    rec.start_clock(began);
+                Ok(()) => {
                     last_err = None;
                     break;
                 }
@@ -310,10 +302,10 @@ impl Recorder {
         if let Some(e) = last_err {
             return Err(e);
         }
-        for source in &plan.audio {
-            if !rec.audio.iter().any(|a| a.kind == source.kind) {
+        for kind in plan.audio {
+            if !rec.audio.contains(&kind) {
                 rec.warnings
-                    .push(format!("{} failed to start", source.kind.label()));
+                    .push(format!("{} failed to start", kind.label()));
             }
         }
         if rec.video != plan.video {
@@ -339,15 +331,15 @@ impl Recorder {
         self.output.with_file_name(format!("{stem}.part{n}.mp4"))
     }
 
-    /// Runs the timeline from `began`, or from when ffmpeg opens its input when it had not
-    /// yet (e.g. a Wayland stream whose first frame is late): the video starts there, and a
-    /// clock started earlier would put the cursor track out of step with it.
-    fn start_clock(&self, began: Option<Instant>) {
-        if let Some(began) = began {
+    /// Runs the timeline from when FFmpeg opened the video input, which may be after the
+    /// startup wait (e.g. a Wayland stream whose first frame is late).
+    fn start_clock(&self, origin: Arc<OnceLock<Instant>>) {
+        if let Some(&began) = origin.get() {
             self.clock.run_from(began);
             return;
         }
         let (process, clock) = (Arc::clone(&self.process), Arc::clone(&self.clock));
+        let segment_origin = Arc::clone(&origin);
         let watch = move || loop {
             {
                 let mut guard = process.lock().unwrap_or_else(|e| e.into_inner());
@@ -356,7 +348,7 @@ impl Recorder {
                     return;
                 }
                 if p.stderr_tail().contains("Input #0") {
-                    clock.run_from(Instant::now());
+                    clock.run_from(*segment_origin.get_or_init(Instant::now));
                     return;
                 }
             }
@@ -367,40 +359,49 @@ impl Recorder {
             .spawn(watch)
         {
             log::warn!("{e}");
-            self.clock.run_from(Instant::now());
+            self.clock.run_from(*origin.get_or_init(Instant::now));
         }
     }
 
-    /// Spawns ffmpeg for the next segment; returns when capture began (input opened), or
-    /// `None` when ffmpeg had not opened its input after [`START_TIMEOUT`].
-    fn start_segment(&mut self) -> Result<Option<Instant>, CaptureError> {
+    /// Spawns FFmpeg for the next segment and waits up to [`START_TIMEOUT`] for output.
+    fn start_segment(&mut self) -> Result<(), CaptureError> {
         let path = self.segment_path(self.next_segment);
         self.next_segment += 1;
+        // Native audio writers use the same video-start observation as the recording clock.
+        let origin = Arc::new(OnceLock::new());
         let mut audio = Vec::new();
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let mut native = Vec::new();
-        for source in &self.audio {
-            let device = if let Some(device) = &source.device {
-                device.clone()
-            } else {
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
-                {
-                    let (capture, device) =
-                        native_audio::NativeAudio::start(source.kind).map_err(|e| {
-                            CaptureError::Other(format!("{}: {e}", source.kind.label()))
-                        })?;
-                    native.push(capture);
-                    device
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let mut open_native = |kind: AudioKind| -> Result<AudioDevice, CaptureError> {
+            let (capture, device) = native_audio::NativeAudio::start(kind, Arc::clone(&origin))
+                .map_err(|e| CaptureError::Other(format!("{}: {e}", kind.label())))?;
+            native.push(capture);
+            Ok(device)
+        };
+        for &kind in &self.audio {
+            let device = match kind {
+                #[cfg(target_os = "linux")]
+                AudioKind::Microphone => {
+                    // Devices and the default source can change while a recording is paused.
+                    match pulse::microphone(&mut self.warnings) {
+                        Some(source) => AudioDevice::Pulse(source),
+                        None if self.paused => AudioDevice::Silence,
+                        None => return Err(CaptureError::Other("microphone unavailable".into())),
+                    }
                 }
-                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                return Err(CaptureError::Other(
-                    "native audio capture is unavailable".into(),
-                ));
+                #[cfg(target_os = "linux")]
+                AudioKind::System => AudioDevice::Pulse("@DEFAULT_MONITOR@".into()),
+                #[cfg(target_os = "macos")]
+                AudioKind::Microphone => AudioDevice::AvFoundation,
+                #[cfg(target_os = "windows")]
+                AudioKind::Microphone => open_native(kind)?,
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                AudioKind::System => open_native(kind)?,
+                #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+                _ => return Err(CaptureError::Unsupported(kind.label().into())),
             };
-            audio.push(AudioInput {
-                kind: source.kind,
-                device,
-            });
+            audio.push(AudioInput { kind, device });
         }
         let args = for_this_ffmpeg(args::segment_args(
             &self.video,
@@ -414,7 +415,6 @@ impl Recorder {
         *self.lock_process() = Some(p);
         let spawned = Instant::now();
         let deadline = spawned + START_TIMEOUT;
-        let mut began = None;
         loop {
             {
                 let mut guard = self.lock_process();
@@ -431,8 +431,8 @@ impl Recorder {
                     )));
                 }
                 let tail = p.stderr_tail();
-                if began.is_none() && tail.contains("Input #0") {
-                    began = Some(Instant::now());
+                if origin.get().is_none() && tail.contains("Input #0") {
+                    origin.get_or_init(Instant::now);
                 }
                 if tail.contains("Output #0") {
                     break;
@@ -449,7 +449,8 @@ impl Recorder {
             self.native_audio = native;
         }
         self.segments.push(path);
-        Ok(began)
+        self.start_clock(origin);
+        Ok(())
     }
 
     fn lock_process(&self) -> std::sync::MutexGuard<'_, Option<FfmpegProcess>> {
@@ -497,9 +498,8 @@ impl Recorder {
             return;
         }
         match self.start_segment() {
-            Ok(began) => {
+            Ok(()) => {
                 self.paused = false;
-                self.start_clock(began);
             }
             Err(e) => {
                 log::error!("could not resume recording: {e}");
@@ -620,32 +620,10 @@ fn outside() -> CaptureError {
 
 fn resolve_audio(config: &RecordConfig, plan: &mut Plan) {
     if config.microphone {
-        #[cfg(target_os = "linux")]
-        if let Some(source) = pulse::microphone(&mut plan.warnings) {
-            plan.audio.push(AudioSource {
-                kind: AudioKind::Microphone,
-                device: Some(AudioDevice::Pulse(source)),
-            });
-        }
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        plan.audio.push(AudioSource {
-            kind: AudioKind::Microphone,
-            device: if cfg!(target_os = "macos") {
-                Some(AudioDevice::AvFoundation)
-            } else {
-                None
-            },
-        });
+        plan.audio.push(AudioKind::Microphone);
     }
     if config.system_audio && system_audio_supported() {
-        plan.audio.push(AudioSource {
-            kind: AudioKind::System,
-            device: if cfg!(target_os = "linux") {
-                Some(AudioDevice::Pulse("@DEFAULT_MONITOR@".into()))
-            } else {
-                None
-            },
-        });
+        plan.audio.push(AudioKind::System);
     }
 }
 
