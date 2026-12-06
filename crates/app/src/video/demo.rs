@@ -1,6 +1,6 @@
 //! Demo states of the video editor for `--screenshots` (see shots.rs).
 
-use super::{Editor, captions, decoder, model, soundtrack, style};
+use super::{Editor, captions, decoder, model, soundtrack, style, voice};
 use image::RgbaImage;
 use slint::ComponentHandle;
 use slint::LogicalPosition;
@@ -300,6 +300,20 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     editor.sync_sound();
     shot("video-free-music", w.window(), 1200, 760);
     w.set_music_sheet_open(false);
+
+    // The narration in another voice (video/voice.rs): the switch in the inspector, then the
+    // Replace Voice sheet with the account's voices.
+    let demo_track = std::env::temp_dir().join("snaptern-demo-new-voice.m4a");
+    let _ = std::fs::write(&demo_track, b"");
+    voice::demo(&editor, demo_track);
+    editor.sync_all();
+    shot("video-new-voice-inspector", w.window(), 1200, 1640);
+    editor.sync_voice();
+    w.set_voice_rights(true);
+    w.set_voice_sheet_open(true);
+    shot("video-replace-voice", w.window(), 1200, 760);
+    w.set_voice_sheet_open(false);
+    w.set_voice_rights(false);
 
     editor.open_export();
     w.set_export_subtitles(true);

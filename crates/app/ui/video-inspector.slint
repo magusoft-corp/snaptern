@@ -107,6 +107,10 @@ export struct VideoAudioModel {
     // Voice.
     voice-gain: float,
     denoise: bool,
+    // New voice (ElevenLabs): converted, playing, which voice, what was converted.
+    voice-replaced: bool,
+    voice-enabled: bool,
+    voice-detail: string,
     // Ducking.
     ducking: bool,
     ducking-amount: float,
@@ -236,6 +240,8 @@ export component VideoInspector inherits Rectangle {
     callback music-remove();
     callback copy-credits();
     callback detect-speech();
+    callback voice-open();
+    callback voice-remove();
 
     width: 280px;
     background: Theme.sidebar-bg;
@@ -914,6 +920,37 @@ export component VideoInspector inherits Rectangle {
                         label: "Reduce background noise";
                         checked: root.audio.denoise;
                         toggled(on) => { root.audio-edit("denoise", on ? 1 : 0); }
+                    }
+                }
+
+                if root.tab == 4 && root.audio.has-voice: InspectorSection {
+                    title: "New Voice";
+
+                    if !root.audio.voice-replaced: Hint {
+                        text: "Speak the narration in another voice with your ElevenLabs account. Only the speech is uploaded, and only when you convert it.";
+                    }
+
+                    if root.audio.voice-replaced: ToggleRow {
+                        label: "Play the new voice";
+                        checked: root.audio.voice-enabled;
+                        toggled(on) => { root.audio-edit("voice-enabled", on ? 1 : 0); }
+                    }
+
+                    if root.audio.voice-replaced: Hint {
+                        text: root.audio.voice-detail;
+                    }
+
+                    ButtonRow {
+                        PillButton {
+                            icon: @image-url("icons/replace.svg");
+                            text: root.audio.voice-replaced ? "Change…" : "Replace Voice…";
+                            clicked => { root.voice-open(); }
+                        }
+                        if root.audio.voice-replaced: PillButton {
+                            icon: @image-url("icons/trash-2.svg");
+                            text: "Remove";
+                            clicked => { root.voice-remove(); }
+                        }
                     }
                 }
 

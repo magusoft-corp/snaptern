@@ -483,7 +483,10 @@ export component TextField inherits Rectangle {
     out property <int> cursor: input.cursor-position-byte-offset;
     in property <string> placeholder;
     in property <string> accessible-name: "File name template";
+    // Shows dots and can't be copied: API keys.
+    in property <bool> secret: false;
     callback edited(text: string);
+    callback accepted(text: string);
     public function set-cursor(offset: int) {
         input.set-selection-offsets(offset, offset);
     }
@@ -511,7 +514,9 @@ export component TextField inherits Rectangle {
         selection-foreground-color: SettingsTheme.text;
         accessible-role: text-input;
         accessible-label: root.accessible-name;
+        input-type: root.secret ? InputType.password : InputType.text;
         edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
     }
 
     if input.text == "" && root.placeholder != "": Text {

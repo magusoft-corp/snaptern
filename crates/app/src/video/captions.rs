@@ -555,9 +555,13 @@ impl Editor {
         if self.captions.borrow().busy.is_some() {
             return;
         }
-        let (source, duration) = {
+        let (source, track, duration) = {
             let st = self.state.borrow();
-            (st.project.source.clone(), st.project.duration)
+            (
+                st.project.source.clone(),
+                st.info.voice_track(),
+                st.project.duration,
+            )
         };
         let glossary = self.app.settings.borrow().video_prefs.glossary.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -571,8 +575,9 @@ impl Editor {
         std::thread::spawn(move || {
             let result = (|| -> Result<snaptern_ml::Transcript, String> {
                 let rate = snaptern_ml::SPEECH_SAMPLE_RATE;
-                let mut reader = snaptern_media::AudioReader::open(&source, 0.0, None, rate, 1)
-                    .map_err(|e| e.to_string())?;
+                let mut reader =
+                    snaptern_media::AudioReader::open_track(&source, track, 0.0, None, rate, 1)
+                        .map_err(|e| e.to_string())?;
                 let mut failed = None;
                 let mut last = Instant::now();
                 let mut transcript = snaptern_ml::transcribe_speech(

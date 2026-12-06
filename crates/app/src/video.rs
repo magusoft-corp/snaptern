@@ -11,6 +11,7 @@ mod soundtrack;
 mod speed;
 mod style;
 mod tips;
+mod voice;
 
 pub use demo::shots;
 
@@ -194,6 +195,8 @@ struct Editor {
     caption_rows: Rc<VecModel<VideoZoomRow>>,
     /// Music, voice and loudness (video/soundtrack.rs).
     sound: RefCell<soundtrack::SoundUi>,
+    /// Replace Voice sheet (video/voice.rs).
+    voice: RefCell<voice::VoiceUi>,
     music_rows: Rc<VecModel<VideoZoomRow>>,
     /// What the preview plays besides the recording's sound, shared with the feeder thread.
     mix: audio::SharedMix,
@@ -377,6 +380,7 @@ impl Editor {
             captions: RefCell::new(captions::CaptionUi::default()),
             caption_rows,
             sound: RefCell::new(soundtrack::SoundUi::default()),
+            voice: RefCell::new(voice::VoiceUi::default()),
             music_rows,
             mix: audio::SharedMix::default(),
             last_click_effect: Cell::new(ClickEffect::Ripple),
@@ -602,7 +606,11 @@ impl Editor {
         let (wanted, voice, music) = {
             let st = self.state.borrow();
             let has_music = !st.project.soundtrack.music.is_empty();
-            let voice = st.info.has_audio.then(|| st.project.source.clone());
+            // The new voice (Audio › New Voice) plays in place of the recorded sound.
+            let voice = st
+                .info
+                .has_audio
+                .then(|| st.project.sound_path().to_path_buf());
             // Music clips are placed on the output timeline.
             let music = segments
                 .first()
@@ -2270,6 +2278,7 @@ fn connect(editor: &Rc<Editor>) {
     style::connect(editor);
     captions::connect(editor);
     soundtrack::connect(editor);
+    voice::connect(editor);
 
     let weak = Rc::downgrade(editor);
     w.on_key(move |text, command, shift| {
