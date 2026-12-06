@@ -15,6 +15,8 @@
 //!   level, ducking under speech and the loudness target of the exported sound.
 //! * [`subtitles`]: standards-based layout of recognised words ([`subtitles::segment`]),
 //!   captions on the output timeline, SRT / WebVTT, music cues, step notes and chapters.
+//! * [`voice`]: the narration in another voice ([`voice::VoiceReplacement`] in the
+//!   soundtrack), the pieces of speech to convert ([`voice::plan_chunks`]) and the cost.
 //! * [`framing`]: where the person is in a webcam matte ([`framing::person_view`]) and a
 //!   calm follow of it ([`framing::ViewTracker`]) for the auto-centred camera bubble.
 //! * Old `.snaptern` documents, video sidecars and cursor tracks always deserialize.
@@ -35,6 +37,7 @@ pub mod soundtrack;
 pub mod subtitles;
 pub mod template;
 pub mod video;
+pub mod voice;
 
 pub use annotation::{Annotation, AnnotationId, LineStyle, Shape, Style, TextAlign, TimeRange};
 pub use color::Color;

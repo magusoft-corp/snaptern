@@ -17,6 +17,7 @@ snaptern-media = { path = "crates/media" }
 snaptern-capture = { path = "crates/capture" }
 snaptern-agents = { path = "crates/agents" }
 snaptern-share = { path = "crates/share" }
+snaptern-voice = { path = "crates/voice" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff", "gif"] }

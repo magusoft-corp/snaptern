@@ -30,6 +30,8 @@ pub struct Soundtrack {
     pub denoise: bool,
     /// Normalize the final mix to this integrated loudness (LUFS); `None` leaves it as is.
     pub loudness: Option<f32>,
+    /// The narration in another voice, played instead of the recorded sound when enabled.
+    pub voice: Option<crate::voice::VoiceReplacement>,
 }
 
 impl Default for Soundtrack {
@@ -41,6 +43,7 @@ impl Default for Soundtrack {
             ducking_db: 14.0,
             denoise: false,
             loudness: None,
+            voice: None,
         }
     }
 }
@@ -52,6 +55,12 @@ impl Soundtrack {
             || self.voice_gain_db.abs() > 0.01
             || self.denoise
             || self.loudness.is_some()
+            || self.new_voice().is_some()
+    }
+
+    /// The new voice when it plays instead of the recorded sound.
+    pub fn new_voice(&self) -> Option<&crate::voice::VoiceReplacement> {
+        self.voice.as_ref().filter(|v| v.is_playing())
     }
 
     /// Id for the next clip.
@@ -82,7 +91,12 @@ impl Soundtrack {
 
     /// Licence problems for a monetized video, one line per affected track.
     pub fn warnings(&self) -> Vec<String> {
-        let mut out = Vec::new();
+        let mut out: Vec<String> = self
+            .voice
+            .as_ref()
+            .and_then(|v| v.warning())
+            .into_iter()
+            .collect();
         for clip in &self.music {
             if let Some(w) = clip.licence.warning() {
                 let line = format!("{}: {w}", clip.title());

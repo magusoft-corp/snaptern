@@ -492,6 +492,7 @@ pub fn export(
             let clicks = build_click_layers(project, info.height, dir.path())?;
             let mut job = Job {
                 source: &project.source,
+                sound: project.sound_path(),
                 info: &info,
                 options,
                 segments: &segments,
@@ -579,6 +580,9 @@ fn stream_copy_args(
 
 struct Job<'a> {
     source: &'a Path,
+    /// The file whose first sound track is the recording's sound: the source, or the new
+    /// voice (`VideoProject::sound_path`), read through inputs of its own.
+    sound: &'a Path,
     info: &'a MediaInfo,
     options: &'a ExportOptions,
     segments: &'a [(f64, f64)],
@@ -615,7 +619,7 @@ impl Job<'_> {
                 s("-t"),
                 len.clone(),
                 s("-i"),
-                self.source.to_string_lossy().into_owned(),
+                self.sound.to_string_lossy().into_owned(),
             ]);
             g.push_str(&format!(
                 "[{i}:a:0]asetpts=PTS-STARTPTS,apad=whole_dur={len},atrim=end={len}[a{i}];"
@@ -658,18 +662,46 @@ impl Job<'_> {
         for l in self.clicks {
             args.extend([s("-i"), l.path.to_string_lossy().into_owned()]);
         }
+        if self.separate_sound() {
+            args.extend(self.voice_graph().0);
+        }
     }
 
     fn input_count(&self) -> usize {
-        self.segments.len() + self.layers.len() + self.clicks.len()
+        let sound = if self.separate_sound() {
+            self.segments.len()
+        } else {
+            0
+        };
+        self.segments.len() + self.layers.len() + self.clicks.len() + sound
+    }
+
+    /// The sound comes from another file than the picture (the new voice).
+    fn separate_sound(&self) -> bool {
+        self.voice() && self.sound != self.source
     }
 
     /// Filter graph up to the label `[vbase]` (cut, burned-in, resampled and scaled frames) and,
     /// with audio, `[abase]`.
     fn base_graph(&self) -> String {
         let n = self.segments.len();
-        let audio = self.voice();
+        // The sound of the picture's inputs; a separate sound file has inputs of its own.
+        let audio = self.voice() && !self.separate_sound();
         let mut g = String::new();
+        if self.separate_sound() {
+            let first = n + self.layers.len() + self.clicks.len();
+            for (i, &(start, end)) in self.segments.iter().enumerate() {
+                let len = t(end - start);
+                g.push_str(&format!(
+                    "[{}:a:0]asetpts=PTS-STARTPTS,apad=whole_dur={len},atrim=end={len}[sa{i}];",
+                    first + i
+                ));
+            }
+            for i in 0..n {
+                g.push_str(&format!("[sa{i}]"));
+            }
+            g.push_str(&format!("concat=n={n}:v=0:a=1[abase];"));
+        }
         if n == 1 {
             g.push_str("[0:v:0]setpts=PTS-STARTPTS[vcat];");
             if audio {

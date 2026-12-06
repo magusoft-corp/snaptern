@@ -1,0 +1,35 @@
+[package]
+name = "snaptern-voice"
+description = "Snaptern's narration in another voice: the ElevenLabs voice changer with the user's own key, kept in the system keychain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+snaptern-core.workspace = true
+snaptern-media.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+log.workspace = true
+# HTTPS with rustls (no OpenSSL), as the app's other online features.
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+# SHA-256 for the names of converted pieces (already linked by rustls).
+ring = "0.17"
+zeroize = "1"
+tempfile = "3"
+keyring-core = "1.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0", features = ["keychain"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = { version = "1.1", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Secret Service (GNOME Keyring, KWallet, KeePassXC) over zbus with async-io and pure-Rust
+# crypto, the same zbus the app uses for the desktop portals.
+zbus-secret-service-keyring-store = { version = "1.0", features = ["rt-async-io-crypto-rust"] }

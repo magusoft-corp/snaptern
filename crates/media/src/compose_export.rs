@@ -313,7 +313,7 @@ impl Job<'_> {
                 s("-t"),
                 t(p.src_end - p.src_start),
                 s("-i"),
-                self.project.source.to_string_lossy().into_owned(),
+                self.project.sound_path().to_string_lossy().into_owned(),
             ]);
         }
         a
