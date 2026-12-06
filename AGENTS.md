@@ -1,7 +1,7 @@
 # AGENTS.md — Snaptern
 
 Snaptern is a GPLv3, fully offline screenshot and screen-recording tool with a built-in image and video editor.
-The only automatic network traffic is the update check against GitHub; anything else online (the speech model download, the free music search) starts only when the user asks for it.
+The only automatic network traffic is the update check against GitHub; anything else online (the speech model download, the free music search, a new voice through the user's own ElevenLabs key) starts only when the user asks for it.
 It runs on macOS, Windows and Linux (x64 and ARM64) and looks like a native macOS app on every platform.
 
 ## Workspace layout and boundaries
@@ -15,6 +15,7 @@ It runs on macOS, Windows and Linux (x64 and ARM64) and looks like a native macO
 | `snaptern-capture` | `crates/capture` | Displays, windows, screenshots, scrolling-capture stitching, screen recording (webcam, cursor track, keystrokes) | core, media |
 | `snaptern-agents` | `crates/agents` | Registers the MCP server in AI agents' config files (JSONC/TOML editing that keeps other content) | nothing in-workspace |
 | `snaptern-share` | `crates/share` | Nearby sharing: Quick Share send/receive on the local network, QR code pages, AirDrop hand-off | nothing in-workspace |
+| `snaptern-voice` | `crates/voice` | Voice replacement with the user's ElevenLabs account: API key in the system credential store (Keychain, Credential Manager, Secret Service), voice changer client, converting and assembling the new voice track | core, media |
 | `snaptern-tools` | `crates/tools` | `snaptern-cli` and `snaptern-mcp` for scripts and AI agents | all libraries except share |
 | `snaptern-bench` | `crates/bench` | `snaptern-bench`: time and memory of the window-free hot paths, each in its own process | core, render, ml, media, capture |
 | `snaptern` (app) | `crates/app` | Slint UI, windows, capture flows, hotkeys, tray, clipboard | all |
