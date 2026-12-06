@@ -66,5 +66,5 @@ Shadow: `shadow: false` turns it off; `shadow_opacity`, `shadow_blur` and `shado
 ]
 ```
 
-`edit_video` also accepts the same list wrapped as `{"overlays": [...]}` in files for the CLI.
-Use pixel coordinates in overlays; find them with `extract_frame` and `ocr_image`.
+The CLI's `--overlays` also accepts the list wrapped as `{"overlays": [...]}`, and `--notes` accepts [step notes](../../docs/styled-video/) as `{"notes": [...]}`.
+Points and rectangles are pixels of the video, or text targets found by OCR in the frame at the overlay's `start`; check them with `extract_frame` and `ocr_image`.

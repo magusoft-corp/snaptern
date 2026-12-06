@@ -1,18 +1,22 @@
 # AGENTS.md — Snaptern
 
 Snaptern is a GPLv3, fully offline screenshot and screen-recording tool with a built-in image and video editor.
+The only automatic network traffic is the update check against GitHub; anything else online (the speech model download, the free music search) starts only when the user asks for it.
 It runs on macOS, Windows and Linux (x64 and ARM64) and looks like a native macOS app on every platform.
 
 ## Workspace layout and boundaries
 
 | Crate | Path | Purpose | May depend on |
 |---|---|---|---|
-| `snaptern-core` | `crates/core` | Document model, annotations, undo/redo, `.snaptern` project files, settings, filename templates, video model | nothing in-workspace |
+| `snaptern-core` | `crates/core` | Document model, annotations, undo/redo, `.snaptern` project files, settings, filename templates, video model (cursor, motion, captions and subtitles, soundtrack and music licences) | nothing in-workspace |
 | `snaptern-render` | `crates/render` | CPU vector rendering of annotations, effects (blur, pixelate, spotlight, magnifier), backdrops, text | core |
-| `snaptern-ml` | `crates/ml` | OCR (PaddleOCR PP-OCRv5 via ONNX Runtime), QR decoding, sensitive-text detection, background removal | core |
-| `snaptern-media` | `crates/media` | FFmpeg subprocess: probe, frames, thumbnails, trim/cut, markup burn-in, MP4/WebM/GIF export | core |
-| `snaptern-capture` | `crates/capture` | Displays, windows, screenshots, scrolling-capture stitching, screen recording | core, media |
+| `snaptern-ml` | `crates/ml` | OCR (PaddleOCR PP-OCRv5 via ONNX Runtime), QR decoding, sensitive-text detection, background removal, speech recognition for captions (Parakeet, voice detection) | core |
+| `snaptern-media` | `crates/media` | FFmpeg subprocess: probe, frames, thumbnails, trim/cut, markup burn-in, audio mixing (music, ducking, loudness), subtitle tracks, MP4/WebM/GIF export; image codecs (AVIF, HEIC, JPEG XL) | core |
+| `snaptern-capture` | `crates/capture` | Displays, windows, screenshots, scrolling-capture stitching, screen recording (webcam, cursor track, keystrokes) | core, media |
 | `snaptern-agents` | `crates/agents` | Registers the MCP server in AI agents' config files (JSONC/TOML editing that keeps other content) | nothing in-workspace |
+| `snaptern-share` | `crates/share` | Nearby sharing: Quick Share send/receive on the local network, QR code pages, AirDrop hand-off | nothing in-workspace |
+| `snaptern-tools` | `crates/tools` | `snaptern-cli` and `snaptern-mcp` for scripts and AI agents | all libraries except share |
+| `snaptern-bench` | `crates/bench` | `snaptern-bench`: time and memory of the window-free hot paths, each in its own process | core, render, ml, media, capture |
 | `snaptern` (app) | `crates/app` | Slint UI, windows, capture flows, hotkeys, tray, clipboard | all |
 
 `render`, `ml` and `media` never depend on each other or on Slint.
@@ -33,12 +37,13 @@ Keep them stable; you may add functions and fields, but do not remove or rename 
   The region overlay is an opaque fullscreen window showing the frozen screenshot (works on Wayland too).
 - **ML:** `ort` with `load-dynamic`; `libonnxruntime` ships next to the binary (`ORT_DYLIB_PATH` is set at startup). Models load lazily and are released after idle.
   Lite bundle: PP-OCRv5 mobile detection + English and Latin recognition + U²-Netp. Extra models can be dropped into `<data_dir>/models`.
+  The speech model for captions (Parakeet TDT 0.6B v3, about 670 MB) is not bundled: the video editor downloads it into `<data_dir>/models` when the user asks and checks every file's SHA-256 (`scripts/fetch-models.sh speech` for development).
 - **Packaging:** hand-written GitHub Actions on native runners (no cross-compiling): `.dmg` (macOS arm64/x64), MSI + portable zip (Windows x64/arm64), AppImage + tar.gz (Linux x64/aarch64).
 - **Slint:** `~1.19`, Cupertino style set in `build.rs`, winit backend with femtovg (GL) renderer on Windows and Linux and Skia (Metal) on macOS, software renderer as fallback and for headless screenshots.
 
 ## Pinned versions and API notes
 
-- Rust stable (edition 2024). `slint = "~1.19"`, `image = "0.25"`, `ort = "=2.0.0-rc.15"`, `xcap = "0.9"`.
+- Rust stable (edition 2024, MSRV 1.95). `slint = "~1.19"`, `image = "0.25"`, `ort = "=2.0.0-rc.15"`, `xcap = "0.9"`.
 - Slint 1.19: properties are `in`/`out`/`in-out`; use `export component X inherits Window`; images from Rust via `slint::Image::from_rgba8(SharedPixelBuffer)`.
   `Window` has no `color` property — use `background`. Built-in widgets come from `std-widgets.slint` (Button, Slider, Switch, CheckBox, ComboBox, LineEdit, SpinBox, ScrollView, ListView, TabWidget…).
   Pointer events: `TouchArea { pointer-event(ev) => {...}; moved => {...} }` with `self.mouse-x/y`; keyboard via `FocusScope { key-pressed(ev) => { ... accept } }`.

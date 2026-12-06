@@ -61,7 +61,7 @@ The output size is the cropped video plus its backdrop, scaled to `size`.
 | `music_captions` | Caption the music where nobody speaks (“♪ Music ♪”) |
 | `subtitles` | Also write `.srt` and `.vtt` next to the output and add a subtitle track viewers can turn on (MP4, WebM) |
 
-A track's licence comes from `licence` (`cc0`, `pdm`, `by`, `by-sa`, `by-nc`, `by-nd`, `library`, `youtube`, `own`) or from the `<track>.licence.json` that the video editor saves for music found with **Free Music**.
+A track's licence comes from `licence` (`cc0`, `pdm`, `by`, `by-sa`, `by-nc`, `by-nd`, `by-nc-sa`, `by-nc-nd`, `library`, `youtube`, `own`) or from the `<track>.licence.json` that the video editor saves for music found with **Free Music**.
 The result lists the `credits` that the licences ask for and YouTube `chapters` made from the step notes, both ready for the video description, and `warnings` when a licence doesn't allow monetized videos or a credit names no artist.
 
 ```bash

@@ -13,22 +13,27 @@ Nothing is sent anywhere.
 
 ## Live Text
 
-Text in every screenshot is recognized automatically.
-Drag over it to select and copy it, or double-click a line to edit it.
+Text in every image you open in the editor is recognized automatically.
+With the **Select** tool, drag over text to select it, or press **Cmd+A** to select all of it.
+**Cmd+C**, or **Copy Text** in the right-click menu, copies the selection.
+Double-click a line to retype it: Snaptern covers the original and puts editable text in matching colors on top.
 
 ## Copy text
 
-**Copy Text** in the editor opens the **Recognized Text** panel:
+**Copy Text** in the editor's toolbar (Shift+Cmd+T) opens the **Recognized Text** panel:
 
-- Search the text and step through matches.
+- **Search in text** and step through the matches with **Return** and **Shift+Return**.
 - Turn on **Join lines** to copy a paragraph as one line.
+- Fix any misread words in the panel before you click **Copy Text**.
 - Copy the contents of any **QR code** in the image, or open its link.
-- **Redact** or **Blur** sensitive text: Snaptern finds emails, phone numbers and card numbers for you.
+- **Redact Sensitive** or **Blur Sensitive** covers what Snaptern finds for you: emails, phone numbers, card numbers, IBANs, IP addresses and web links.
 
-To copy text straight from the screen, press **Alt+Shift+2** (⌥⇧2) and select an area.
+To copy text straight from the screen, press **Alt+Shift+2** (⌥⇧2) and select an area; the text goes right to the clipboard.
+On Windows and Linux, use **Ctrl** instead of **Cmd**.
 
 ## Languages
 
-English and European languages work out of the box.
+English and most Western and Central European languages work out of the box.
 Chinese, Japanese and Korean need extra recognition models.
-Choose languages in **Settings › Text Recognition & AI**: **English** and **Latin / European** are installed; **Chinese & Japanese** and **Korean** work once you put their model in the **Models folder** shown there.
+Choose languages in **Settings › Text & Models**: **English** and **Latin / European** are installed; **Chinese & Japanese** and **Korean** work once you put their model files (`chinese.onnx` and `chinese.txt`, or `korean.onnx` and `korean.txt`) in the models folder shown there and reopen Snaptern.
+Turn on **Join lines when copying text** there to always copy paragraphs without their line breaks.
