@@ -1,14 +1,16 @@
 //! The default WASAPI input for narration and the default output in loopback mode.
 
-use super::{AudioKind, SyncSender};
+use super::{AudioKind, PcmPacket};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
+use std::sync::mpsc::SyncSender;
+use std::time::Instant;
 
 pub(super) type Capture = cpal::Stream;
 
 pub(super) fn start(
     kind: AudioKind,
-    sink: SyncSender<Vec<f32>>,
+    sink: SyncSender<PcmPacket>,
 ) -> Result<(Capture, u32, u16), String> {
     let host = cpal::default_host();
     let device = match kind {
@@ -39,16 +41,26 @@ pub(super) fn start(
 fn input<T: SizedSample>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
-    sink: SyncSender<Vec<f32>>,
+    sink: SyncSender<PcmPacket>,
 ) -> Result<cpal::Stream, cpal::Error>
 where
     f32: FromSample<T>,
 {
     // CPAL uses WASAPI loopback when building an input stream on an output endpoint.
+    let config = *config;
     device.build_input_stream(
-        *config,
-        move |samples: &[T], _| {
-            let _ = sink.try_send(samples.iter().copied().map(f32::from_sample_).collect());
+        config,
+        move |samples: &[T], info| {
+            let now = Instant::now();
+            let timestamp = info.timestamp();
+            let age = timestamp.callback.checked_duration_since(timestamp.capture);
+            let _ = sink.try_send(PcmPacket::captured(
+                now,
+                age,
+                samples.iter().copied().map(f32::from_sample_).collect(),
+                config.sample_rate,
+                config.channels,
+            ));
         },
         |e| log::warn!("WASAPI recording: {e}"),
         None,

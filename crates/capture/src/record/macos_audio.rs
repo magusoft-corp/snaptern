@@ -1,6 +1,6 @@
 //! ScreenCaptureKit system audio on macOS 13 and later. FFmpeg still captures the picture.
 
-use super::{AudioKind, SyncSender};
+use super::{AudioKind, PcmPacket};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
@@ -10,7 +10,9 @@ use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, kAudioFormatFlagIsFloat, kAudioFormatLinearPCM,
 };
 use objc2_core_foundation::CFRetained;
-use objc2_core_media::{CMAudioFormatDescriptionGetStreamBasicDescription, CMSampleBuffer};
+use objc2_core_media::{
+    CMAudioFormatDescriptionGetStreamBasicDescription, CMClock, CMSampleBuffer,
+};
 use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol};
 use objc2_screen_capture_kit::{
     SCContentFilter, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamOutput,
@@ -18,7 +20,8 @@ use objc2_screen_capture_kit::{
 };
 use std::mem::MaybeUninit;
 use std::ptr::{NonNull, null_mut};
-use std::time::Duration;
+use std::sync::mpsc::SyncSender;
+use std::time::{Duration, Instant};
 
 const RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
@@ -26,7 +29,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(3);
 
 define_class!(
     #[unsafe(super(NSObject))]
-    #[ivars = SyncSender<Vec<f32>>]
+    #[ivars = SyncSender<PcmPacket>]
     struct AudioOutput;
 
     unsafe impl NSObjectProtocol for AudioOutput {}
@@ -34,8 +37,19 @@ define_class!(
     unsafe impl SCStreamOutput for AudioOutput {
         #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
         fn receive_audio(&self, _: &SCStream, buffer: &CMSampleBuffer, kind: SCStreamOutputType) {
+            let now = Instant::now();
             if kind == SCStreamOutputType::Audio && let Some(samples) = pcm(buffer) {
-                let _ = self.ivars().try_send(samples);
+                let age = unsafe {
+                    CMClock::host_time_clock().time().seconds()
+                        - buffer.presentation_time_stamp().seconds()
+                };
+                let _ = self.ivars().try_send(PcmPacket::captured(
+                    now,
+                    Duration::try_from_secs_f64(age).ok(),
+                    samples,
+                    RATE,
+                    CHANNELS,
+                ));
             }
         }
     }
@@ -58,7 +72,7 @@ impl Drop for Capture {
 
 pub(super) fn start(
     kind: AudioKind,
-    sink: SyncSender<Vec<f32>>,
+    sink: SyncSender<PcmPacket>,
 ) -> Result<(Capture, u32, u16), String> {
     debug_assert_eq!(kind, AudioKind::System);
     let (send, receive) = std::sync::mpsc::sync_channel(1);
@@ -106,7 +120,7 @@ fn error_text(error: *mut NSError, fallback: &str) -> String {
     )
 }
 
-fn open(content: &SCShareableContent, sink: SyncSender<Vec<f32>>) -> Result<Capture, String> {
+fn open(content: &SCShareableContent, sink: SyncSender<PcmPacket>) -> Result<Capture, String> {
     // The filter gives ScreenCaptureKit a display context. Only an audio output is registered.
     unsafe {
         let display = content

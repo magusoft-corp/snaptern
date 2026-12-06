@@ -116,4 +116,29 @@ mod tests {
         assert_eq!(selected("speaker.monitor", &sources[..2]), Some("built-in"));
         assert_eq!(selected("speaker.monitor", &sources[..1]), None);
     }
+
+    #[test]
+    fn a_disconnected_default_is_replaced_by_an_available_microphone() {
+        let headset = Source {
+            name: "headset".into(),
+            monitor: false,
+            muted: false,
+        };
+        let desktop = Source {
+            name: "desktop-mic".into(),
+            monitor: false,
+            muted: false,
+        };
+        let sources = [headset, desktop];
+        let default = Some("headset");
+        assert_eq!(
+            select_microphone(default, &sources).unwrap().name,
+            "headset"
+        );
+        assert_eq!(
+            select_microphone(default, &sources[1..]).unwrap().name,
+            "desktop-mic"
+        );
+        assert!(select_microphone(default, &[]).is_none());
+    }
 }
