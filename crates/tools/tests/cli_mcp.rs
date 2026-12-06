@@ -34,6 +34,8 @@ const TOOL_NAMES: &[&str] = &[
     "video_info",
     "edit_video",
     "extract_frame",
+    "list_voices",
+    "replace_voice",
 ];
 
 struct Mcp {

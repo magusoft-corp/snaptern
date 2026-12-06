@@ -411,6 +411,18 @@ impl AudioReader {
         Self::open_at_speed(path, start, end, sample_rate, channels, 1.0)
     }
 
+    /// Like [`AudioReader::open`] for sound track `track` (0 = the first) of the file.
+    pub fn open_track(
+        path: &Path,
+        track: usize,
+        start: f64,
+        end: Option<f64>,
+        sample_rate: u32,
+        channels: u16,
+    ) -> Result<AudioReader, MediaError> {
+        Self::open_inner(path, track, start, end, sample_rate, channels, 1.0)
+    }
+
     /// Like [`AudioReader::open`], played `speed` times faster (0.5–4) at the original pitch.
     pub fn open_at_speed(
         path: &Path,
@@ -420,7 +432,21 @@ impl AudioReader {
         channels: u16,
         speed: f64,
     ) -> Result<AudioReader, MediaError> {
+        Self::open_inner(path, 0, start, end, sample_rate, channels, speed)
+    }
+
+    fn open_inner(
+        path: &Path,
+        track: usize,
+        start: f64,
+        end: Option<f64>,
+        sample_rate: u32,
+        channels: u16,
+        speed: f64,
+    ) -> Result<AudioReader, MediaError> {
         let mut a = input_args(path, start.max(0.0));
+        // The first track is the mix players play; ffmpeg's own pick could be another one.
+        a.extend([s("-map"), format!("0:a:{track}?")]);
         let speed = speed.clamp(0.5, 4.0);
         if let Some(end) = end {
             // `-t` limits the output, which atempo has already sped up.

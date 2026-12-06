@@ -6,6 +6,12 @@ import { VideoInspector, VideoZoomModel, VideoCursorModel, VideoCameraModel, Vid
 import { ZoomLane, VideoZoomRow, VideoSpan } from "video-zoom-lane.slint";
 import { ScrollView, LineEdit } from "std-widgets.slint";
 
+// One voice on the ElevenLabs account, in the Replace Voice sheet.
+export struct VideoVoiceRow {
+    name: string,
+    detail: string,
+}
+
 // One search result in the Free Music sheet.
 export struct VideoMusicResult {
     title: string,
@@ -244,6 +250,31 @@ export component VideoWindow inherits Window {
     callback music-search(query: string);
     callback music-use(index: int);
     callback music-listen(index: int);
+    // Replace Voice sheet (video/voice.rs). State: 0 loading, 1 no API key, 2 choose a voice,
+    // 3 converting, 4 something went wrong before a voice could be chosen.
+    in-out property <bool> voice-sheet-open;
+    in property <int> voice-state;
+    in property <[VideoVoiceRow]> voice-voices;
+    in property <int> voice-current: -1;
+    in property <bool> voice-remove-noise;
+    in property <string> voice-estimate;
+    in property <string> voice-status;
+    in property <bool> voice-status-error;
+    in property <string> voice-warning;
+    // Converting: 0–1, or -1 while nothing runs.
+    in property <float> voice-progress: -1;
+    in property <bool> voice-sample-busy;
+    in property <bool> voice-can-convert;
+    in-out property <bool> voice-rights;
+    callback voice-open();
+    callback voice-remove();
+    callback voice-select(index: int);
+    callback voice-noise(on: bool);
+    callback voice-sample();
+    callback voice-replace();
+    callback voice-cancel();
+    callback voice-settings();
+    callback voice-sheet-closed();
     callback zoom-add(time: float);
     callback zoom-selected(id: int);
     callback zoom-open(id: int);
@@ -773,6 +804,8 @@ export component VideoWindow inherits Window {
                     music-remove => { root.music-remove(); }
                     copy-credits => { root.copy-credits(); }
                     detect-speech => { root.detect-speech(); }
+                    voice-open => { root.voice-open(); }
+                    voice-remove => { root.voice-remove(); }
                 }
                 }
 
@@ -1642,6 +1675,208 @@ export component VideoWindow inherits Window {
                             root.music-sheet-closed();
                             keys.focus();
                         }
+                    }
+                }
+            }
+        }
+
+        // Replace Voice: the narration in another voice with the user's ElevenLabs account.
+        Sheet {
+            open: root.voice-sheet-open;
+            sheet-width: 560px;
+            top: Theme.toolbar-height;
+            dismissed => {
+                root.voice-sheet-open = false;
+                root.voice-sheet-closed();
+                keys.focus();
+            }
+            VerticalLayout {
+                padding: 20px;
+                padding-top: 18px;
+                spacing: 8px;
+
+                Text {
+                    text: "Replace Voice";
+                    font-size: Theme.font-headline;
+                    font-weight: 600;
+                    color: Theme.text;
+                }
+
+                Text {
+                    text: "ElevenLabs speaks your narration in the voice you choose, with your timing and intonation. Only the speech is uploaded: pauses, clicks and the computer's sound stay on this computer and keep their recorded sound. The original stays in the project, so you can switch back at any time.";
+                    font-size: Theme.font-small + 1px;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+
+                if root.voice-state == 0: Text {
+                    text: "Loading the voices on your account…";
+                    font-size: Theme.font-small + 1px;
+                    color: Theme.text-secondary;
+                }
+
+                if root.voice-state == 1: Rectangle {
+                    border-radius: Theme.radius;
+                    background: Theme.dark ? #ffffff0f : #0000000a;
+                    height: no-key.preferred-height + 20px;
+                    no-key := Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        text: "Add your ElevenLabs API key in Settings › Voice first. Snaptern keeps it in your system's credential store.";
+                        font-size: Theme.font-small + 1px;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.voice-state >= 2 && root.voice-voices.length > 0: ScrollView {
+                    height: min(260px, root.voice-voices.length * 44px);
+                    horizontal-scrollbar-policy: always-off;
+                    VerticalLayout {
+                        alignment: start;
+                        for voice[i] in root.voice-voices: Rectangle {
+                            height: 44px;
+                            border-radius: Theme.radius;
+                            background: i == root.voice-current ? Theme.accent.with-alpha(0.16) : voice-touch.has-hover ? (Theme.dark ? #ffffff0d : #0000000a) : transparent;
+                            voice-touch := TouchArea {
+                                enabled: root.voice-state == 2;
+                                clicked => { root.voice-select(i); }
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 12px;
+                                spacing: 10px;
+                                Image {
+                                    width: 16px;
+                                    height: 16px;
+                                    y: (parent.height - self.height) / 2;
+                                    source: i == root.voice-current ? @image-url("icons/circle-check.svg") : @image-url("icons/mic.svg");
+                                    colorize: i == root.voice-current ? Theme.accent : Theme.text-secondary;
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: voice.name;
+                                        font-size: Theme.font-body;
+                                        font-weight: 600;
+                                        color: Theme.text;
+                                        overflow: elide;
+                                    }
+                                    if voice.detail != "": Text {
+                                        text: voice.detail;
+                                        font-size: Theme.font-small;
+                                        color: Theme.text-secondary;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.voice-state >= 2: HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Remove background noise first";
+                        font-size: Theme.font-body;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    Toggle {
+                        checked: root.voice-remove-noise;
+                        enabled: root.voice-state == 2;
+                        toggled(on) => { root.voice-noise(on); }
+                    }
+                }
+
+                if root.voice-estimate != "": Text {
+                    text: root.voice-estimate;
+                    font-size: Theme.font-small + 1px;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+
+                if root.voice-warning != "": Text {
+                    text: root.voice-warning;
+                    font-size: Theme.font-small + 1px;
+                    color: Theme.orange;
+                    wrap: word-wrap;
+                }
+
+                if root.voice-state >= 2: HorizontalLayout {
+                    spacing: 10px;
+                    Toggle {
+                        checked <=> root.voice-rights;
+                        enabled: root.voice-state == 2;
+                        label: "I have the rights";
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "This is my voice, or I have the speaker's permission and the rights to the chosen voice. I agree that the speech is uploaded to ElevenLabs, which keeps it under its own terms.";
+                        font-size: Theme.font-small + 1px;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if root.voice-progress >= 0: Rectangle {
+                    height: 4px;
+                    border-radius: 2px;
+                    background: Theme.dark ? #ffffff1a : #0000001a;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * clamp(root.voice-progress, 0, 1);
+                        border-radius: 2px;
+                        background: Theme.accent;
+                    }
+                }
+
+                if root.voice-status != "": Text {
+                    text: root.voice-status;
+                    font-size: Theme.font-small + 1px;
+                    color: root.voice-status-error ? Theme.red : Theme.text-secondary;
+                    wrap: word-wrap;
+                }
+
+                Rectangle {
+                    height: 4px;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    if root.voice-state == 2: PillButton {
+                        icon: @image-url("icons/play.svg");
+                        text: root.voice-sample-busy ? "Converting…" : "Play Sample";
+                        enabled: root.voice-can-convert && root.voice-rights && !root.voice-sample-busy;
+                        clicked => { root.voice-sample(); }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                    if root.voice-state == 1: PillButton {
+                        icon: @image-url("icons/settings.svg");
+                        text: "Open Settings";
+                        clicked => { root.voice-settings(); }
+                    }
+                    PillButton {
+                        text: "Cancel";
+                        clicked => {
+                            root.voice-cancel();
+                            root.voice-sheet-open = false;
+                            root.voice-sheet-closed();
+                            keys.focus();
+                        }
+                    }
+                    if root.voice-state >= 2: PillButton {
+                        icon: @image-url("icons/upload.svg");
+                        text: root.voice-state == 3 ? "Converting…" : "Convert";
+                        primary: true;
+                        enabled: root.voice-state == 2 && root.voice-can-convert && root.voice-rights && !root.voice-sample-busy;
+                        clicked => { root.voice-replace(); }
                     }
                 }
             }

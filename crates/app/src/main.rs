@@ -47,6 +47,7 @@ mod selection;
 mod shortcut_conflicts;
 mod toast;
 mod update;
+mod voice_key;
 mod welcome;
 mod window_flags;
 #[cfg(target_os = "linux")]

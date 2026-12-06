@@ -659,8 +659,7 @@ fn transcribe(source: &Path, duration: f64) -> anyhow::Result<snaptern_ml::Trans
             snaptern_ml::parakeet_install_dir().display()
         );
     }
-    let mut reader =
-        snaptern_media::AudioReader::open(source, 0.0, None, snaptern_ml::SPEECH_SAMPLE_RATE, 1)?;
+    let mut reader = voice_reader(source)?;
     let mut failed = None;
     let transcript = snaptern_ml::transcribe_speech(
         |buf| match reader.read(buf) {
@@ -680,10 +679,23 @@ fn transcribe(source: &Path, duration: f64) -> anyhow::Result<snaptern_ml::Trans
     Ok(transcript)
 }
 
+/// The voice of `source` for speech recognition: the microphone's own track when the
+/// recording kept one, else the sound as recorded.
+fn voice_reader(source: &Path) -> anyhow::Result<snaptern_media::AudioReader> {
+    let track = snaptern_media::probe(source).map_or(0, |i| i.voice_track());
+    Ok(snaptern_media::AudioReader::open_track(
+        source,
+        track,
+        0.0,
+        None,
+        snaptern_ml::SPEECH_SAMPLE_RATE,
+        1,
+    )?)
+}
+
 /// Where someone speaks in `source` (voice detection, no model needed).
-fn detect_speech(source: &Path, duration: f64) -> anyhow::Result<Vec<(f64, f64)>> {
-    let mut reader =
-        snaptern_media::AudioReader::open(source, 0.0, None, snaptern_ml::SPEECH_SAMPLE_RATE, 1)?;
+pub(crate) fn detect_speech(source: &Path, duration: f64) -> anyhow::Result<Vec<(f64, f64)>> {
+    let mut reader = voice_reader(source)?;
     let mut failed = None;
     let speech = snaptern_ml::detect_speech(
         |buf| match reader.read(buf) {

@@ -157,6 +157,8 @@ Everything else (web pages, annotation, OCR, video editing) works headless, also
 | `video_info` | Duration, size, fps, codec, audio |
 | `edit_video` | Trim, cut, timed overlays, resize, export MP4/WebM/GIF; [styling](#styled-video-backdrop-zoom-cursor): crop, backdrop, zooms, auto zoom, zoom scope, styled cursor, motion blur, speed, webcam, keyboard shortcuts; [tutorials](#tutorial-videos-music-subtitles-and-sound): captions, step notes, music, voice level, denoise, loudness, subtitles |
 | `extract_frame` | One frame as an image; `styled: true` returns the composed frame |
+| `list_voices` | The voices on the user's ElevenLabs account, with the plan and credits left |
+| `replace_voice` | The narration in another voice ([details](#a-new-voice-elevenlabs)); without `confirm_upload: true` it only says what would be uploaded and cost |
 
 Every result is JSON (in `structuredContent` and as text).
 Results that are images, and videos, also include a PNG preview of at most 1024 px so the agent can see what it made.
@@ -197,6 +199,8 @@ Times accept seconds (`12.5`) or `[HH:]MM:SS` (`1:05.5`).
 | `video-edit IN` (styled) | `snaptern-cli video-edit demo-raw.mp4 --preset sunset --padding 80 --auto-zoom --cursor-size 1.4 -o demo.mp4` |
 | `video-edit IN` (tutorial) | `snaptern-cli video-edit demo-raw.mp4 --captions --notes notes.json --music bed.mp3 --loudness --subtitles -o tutorial.mp4` |
 | `frame IN --time T` | `snaptern-cli frame demo.mp4 --time 3.2 -o poster.png` (`--styled` for the composed frame) |
+| `voices` | `snaptern-cli voices` |
+| `replace-voice IN --voice NAME` | `snaptern-cli replace-voice demo.mp4 --voice Roger` (estimate), add `--yes` to upload and convert |
 | `schema [NAME]` | `snaptern-cli schema spec` |
 | `mcp` | `snaptern-cli mcp` (same as `snaptern-mcp`) |
 | `agents list\|register\|unregister` | `snaptern-cli agents register --all` ([one-click setup](#one-click-settings--ai-agents)) |
@@ -343,6 +347,21 @@ snaptern-cli video-edit raw.mp4 --preset sunset --padding 80 --auto-zoom \
 `--music-title` and `--music-artist` fill in the credit.
 `--sound` takes the whole sound object (file, inline JSON or `-`; see `snaptern-cli schema sound`) for several tracks or per-track fades.
 
+## A new voice (ElevenLabs)
+
+`replace_voice` (and `replace-voice`) speaks the narration of a recording in a voice from the user's own ElevenLabs account and writes the video with it (`<name>-voice.mp4`).
+Only the speech is uploaded, piece by piece; the computer's sound, clicks and pauses keep their recorded sound.
+Without `confirm_upload: true` (`--yes`) nothing is sent: the result says how many seconds of speech would be uploaded and about how many credits that costs, so an agent can ask the user first.
+Converted pieces are kept in `<name>.voice/` next to the recording, so running it again only converts what is new.
+The API key is never a parameter: it comes from `SNAPTERN_ELEVENLABS_API_KEY` (or `ELEVENLABS_API_KEY`), else from the key saved in Snaptern's **Settings › Voice**.
+The result's `warning` says when the account is on the free plan, which doesn't allow commercial use.
+
+```bash
+snaptern-cli voices
+snaptern-cli replace-voice demo.mp4 --voice Roger            # estimate only
+snaptern-cli replace-voice demo.mp4 --voice Roger --yes -o demo-roger.mp4
+```
+
 ## Marketing example: a hero image
 
 Goal: a 16:9 launch graphic of the sign-up page with the call to action spotlighted, an arrow pointing at it, a headline and a gradient background.
@@ -432,5 +451,6 @@ A ready-made prompt for a launch graphic is in [examples/agents/launch-graphic-p
 | `SNAPTERN_MODELS` | Extra folder with OCR, background-removal and speech models |
 | `ORT_DYLIB_PATH` | ONNX Runtime library (file or folder) |
 | `SNAPTERN_BROWSER` | Chrome, Chromium, Edge or Brave executable for web page capture |
+| `SNAPTERN_ELEVENLABS_API_KEY`, `ELEVENLABS_API_KEY` | ElevenLabs API key for `list_voices` and `replace_voice`, used before the key saved in Settings › Voice |
 
 The MCP server writes only protocol messages to stdout; logs go to stderr.

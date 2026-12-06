@@ -581,6 +581,20 @@ pub fn save_camera_offset(source: &Path, offset: f64) -> std::io::Result<()> {
     )
 }
 
+/// Names of the sound tracks of a recording with the microphone and the computer's sound:
+/// the first track is their mix (what players play), the others hold each source alone.
+pub const MIX_TRACK: &str = "Mix";
+pub const MIC_TRACK: &str = "Microphone";
+pub const SYSTEM_TRACK: &str = "System sound";
+
+/// Where the voice and the other sound are in a recording whose tracks are named
+/// `track_names` (audio stream order): `(voice, other)` indices of audio streams, or `None`
+/// when the sound is a single mix.
+pub fn separate_tracks(track_names: &[String]) -> Option<(usize, usize)> {
+    let find = |name: &str| track_names.iter().position(|n| n.trim() == name);
+    Some((find(MIC_TRACK)?, find(SYSTEM_TRACK)?))
+}
+
 /// `<stem>.snaptern-video.json` next to the source: where the editor saves the project.
 pub fn project_sidecar_path(source: &Path) -> PathBuf {
     source.with_extension("snaptern-video.json")
@@ -646,6 +660,14 @@ impl VideoProject {
             }
         }
         self.cuts = merged;
+    }
+
+    /// The file whose first sound track plays for this project: the new voice when it is
+    /// enabled, else the recording.
+    pub fn sound_path(&self) -> &Path {
+        self.soundtrack
+            .new_voice()
+            .map_or(self.source.as_path(), |v| v.track.as_path())
     }
 
     /// Kept segments of the source after trimming and cuts.

@@ -79,7 +79,7 @@ impl Track {
 }
 
 /// `2:31`, `1:02:03`: whole seconds.
-fn clock(seconds: f64) -> String {
+pub(super) fn clock(seconds: f64) -> String {
     let s = seconds.max(0.0).round() as u64;
     if s >= 3600 {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
@@ -334,6 +334,14 @@ pub fn audio_model(project: &VideoProject, status: &SoundStatus) -> VideoAudioMo
             .into(),
         voice_gain: s.voice_gain_db,
         denoise: s.denoise,
+        voice_replaced: s.voice.is_some(),
+        voice_enabled: s.new_voice().is_some(),
+        voice_detail: s
+            .voice
+            .as_ref()
+            .map(super::voice::detail)
+            .unwrap_or_default()
+            .into(),
         ducking: s.ducking,
         ducking_amount: s.ducking_db,
         speech_note: speech_note.into(),
@@ -457,7 +465,7 @@ impl Editor {
     }
 
     /// One undoable sound edit; continuous keys (sliders) coalesce into one step.
-    fn sound_edit(&self, key: &str, edit: impl FnOnce(&mut VideoProject) -> bool) {
+    pub(super) fn sound_edit(&self, key: &str, edit: impl FnOnce(&mut VideoProject) -> bool) {
         {
             let mut st = self.state.borrow_mut();
             if !st.loaded {
@@ -484,6 +492,10 @@ impl Editor {
             match key {
                 "voice-gain" => s.voice_gain_db = value.clamp(-12.0, 12.0),
                 "denoise" => s.denoise = value > 0.5,
+                "voice-enabled" => match s.voice.as_mut() {
+                    Some(v) if v.enabled != (value > 0.5) => v.enabled = value > 0.5,
+                    _ => return false,
+                },
                 "ducking" => s.ducking = value > 0.5,
                 "ducking-amount" => s.ducking_db = value.clamp(3.0, 30.0),
                 "loudness" => {
@@ -696,10 +708,11 @@ impl Editor {
         if self.sound.borrow().speech_busy {
             return;
         }
-        let (source, duration, has_audio) = {
+        let (source, track, duration, has_audio) = {
             let st = self.state.borrow();
             (
                 st.project.source.clone(),
+                st.info.voice_track(),
                 st.project.duration,
                 st.info.has_audio,
             )
@@ -712,15 +725,16 @@ impl Editor {
         let id = self.id;
         std::thread::spawn(move || {
             let rate = snaptern_ml::SPEECH_SAMPLE_RATE;
-            let speech = snaptern_media::AudioReader::open(&source, 0.0, None, rate, 1)
-                .map(|mut reader| {
-                    snaptern_ml::detect_speech(
-                        |buf| reader.read(buf).unwrap_or(0),
-                        duration,
-                        |_| true,
-                    )
-                })
-                .map_err(|e| e.to_string());
+            let speech =
+                snaptern_media::AudioReader::open_track(&source, track, 0.0, None, rate, 1)
+                    .map(|mut reader| {
+                        snaptern_ml::detect_speech(
+                            |buf| reader.read(buf).unwrap_or(0),
+                            duration,
+                            |_| true,
+                        )
+                    })
+                    .map_err(|e| e.to_string());
             super::post(id, move |e| {
                 e.sound.borrow_mut().speech_busy = false;
                 match speech {
@@ -734,6 +748,7 @@ impl Editor {
                     Err(err) => e.toast(&format!("Speech couldn't be found: {err}")),
                 }
                 e.sync_sound();
+                e.sync_voice();
             });
         });
     }

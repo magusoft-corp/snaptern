@@ -109,6 +109,18 @@ The music lane under the timeline shows each track; shaded parts are where the m
 **Normalize for YouTube** evens out the export at −14 LUFS, the level YouTube plays at.
 **Copy Credits** copies the credit lines that the licences ask for, ready to paste into the video description.
 
+### A new voice
+
+**Audio › New Voice › Replace Voice…** speaks your narration in another voice with your own ElevenLabs account.
+Add your API key first in **Settings › Voice**; Snaptern keeps it in the Keychain on macOS, Credential Manager on Windows or the system keyring on Linux, never in its settings or projects.
+Create the key on elevenlabs.io with access to Voice Changer and Voices, and give it a credit limit.
+Pick a voice from your account, check the estimate of speech and credits, and confirm that you have the rights to the voice and the speech.
+**Play Sample** converts about ten seconds first; **Convert** does the rest.
+Only the speech is uploaded: pauses, clicks and the computer's sound keep their recorded sound, and recordings made on Linux keep the microphone on its own track so the computer's sound isn't sent at all.
+The original stays in the project: **Play the new voice** switches between the two, and cuts, speed, ducking and loudness apply to both.
+Pieces already converted are kept next to the recording, so changing a cut or trying again doesn't pay for them twice.
+ElevenLabs keeps uploaded speech under its own terms, and its free plan doesn't allow commercial use; Snaptern warns about that but doesn't add a credit for you.
+
 ## Nearby sharing
 
 Snaptern sends and receives files over your Wi-Fi network with Google's **Quick Share**, so it works with Android phones and tablets, Chromebooks and Windows PCs that have Quick Share.
@@ -166,7 +178,7 @@ From a terminal, `snaptern update` does the same (download, verify, install); `-
 
 Open Settings from the tray or Home; in Home, **Ctrl+,** (⌘,) opens it too.
 Type in its search field, or press **Ctrl+F** (⌘F), to find any option.
-Its pages are **General** (after capture, appearance, open at login, updates), **Capture** (delay, pointer, window shadow, area, editor), **Recording** (frame rate, pointer, clicks, camera, keyboard shortcuts, audio), **Saving** (folders, file names, image format), **Shortcuts**, **Text & Models** (OCR languages), **AI Agents** and **Sharing**.
+Its pages are **General** (after capture, appearance, open at login, updates), **Capture** (delay, pointer, window shadow, area, editor), **Recording** (frame rate, pointer, clicks, camera, keyboard shortcuts, audio), **Saving** (folders, file names, image format), **Shortcuts**, **Text & Models** (OCR languages), **AI Agents**, **Sharing** and **Voice** (the ElevenLabs API key).
 Extra recognition models go into the `models` folder shown in **Text & Models**.
 **AI Agents** sets up the AI agents on this computer to take screenshots, annotate images, read text and edit videos with Snaptern.
 Snaptern is free software under the GNU GPL v3.

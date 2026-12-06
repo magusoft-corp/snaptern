@@ -5,7 +5,7 @@ Fast, private screenshots and screen recordings with a built-in editor — on ma
 ![Snaptern image editor](docs/screenshots/editor-annotated.png)
 
 Snaptern combines Shottr-level image markup, a video editor for polished demos and tutorials, and OCR in one native app.
-Everything runs offline on your device: on its own, Snaptern only checks GitHub for updates, and the speech model and the free music search go online only when you ask.
+Everything runs offline on your device: on its own, Snaptern only checks GitHub for updates, and the speech model, the free music search and a new voice from your own ElevenLabs account go online only when you ask.
 It is free and open source under the GNU GPL v3.
 
 **[Download the latest release](https://github.com/magusoft-corp/snaptern/releases/latest)** · **[User guide](docs/USER_GUIDE.md)** ([PDF](docs/USER_GUIDE.pdf)) · **[Website and docs](website/)**
@@ -24,8 +24,8 @@ It is free and open source under the GNU GPL v3.
 - **Color tools**: picker with HEX/RGB/HSL/OKLCH, average and text color, WCAG and APCA contrast checker.
 - **Background removal** (U²-Netp, BiRefNet-lite).
 - **Pin** screenshots as floating always-on-top windows.
-- **Record** the screen, a window or an area with microphone, webcam and mouse clicks (system audio and keyboard shortcuts on Linux); pause, resume or delete.
-- **Edit video**: lossless trims, cuts, timed markups, zooms, speed sections, a styled cursor and a webcam bubble; offline captions in 25 European languages with step notes for the silent parts, SRT/VTT subtitles and YouTube chapters; free music you may use in monetized videos, with credits, ducking under speech and YouTube loudness; export to MP4, WebM or GIF.
+- **Record** the screen, a window or an area with microphone, webcam and mouse clicks (system audio and keyboard shortcuts on Linux, with the microphone and the computer's sound kept on tracks of their own); pause, resume or delete.
+- **Edit video**: lossless trims, cuts, timed markups, zooms, speed sections, a styled cursor and a webcam bubble; offline captions in 25 European languages with step notes for the silent parts, SRT/VTT subtitles and YouTube chapters; free music you may use in monetized videos, with credits, ducking under speech and YouTube loudness; your narration in another voice with your own ElevenLabs API key (only the speech is uploaded, the original stays one switch away); export to MP4, WebM or GIF.
 - **Modern formats**: open and save JPEG XL, HEIC/HEIF and AVIF next to PNG, JPEG and WebP; AVIF and HEIC screenshots are often 80–95% smaller than PNG.
 - **Nearby sharing**: send to and receive from Android phones, Chromebooks and Windows PCs with Quick Share over your Wi-Fi (nearby phones are woken over Bluetooth on Linux); any phone, iPhone or Mac by QR code; AirDrop on macOS.
 - **AI agents**: one click in Settings › AI Agents lets Claude Code, Claude Desktop, Codex, Gemini CLI, Grok CLI, Cursor, VS Code and more use Snaptern through its MCP server.
@@ -92,6 +92,7 @@ See [AGENTS.md](AGENTS.md) for the architecture, crate boundaries, test commands
 | `crates/tools` | `snaptern-cli` and `snaptern-mcp` for scripts and AI agents |
 | `crates/agents` | Registers `snaptern-mcp` in local AI agents' settings files |
 | `crates/share` | Nearby sharing: Quick Share on the local network, QR code pages, AirDrop hand-off |
+| `crates/voice` | A new voice for the narration with the user's ElevenLabs account; the API key in the system credential store |
 | `crates/bench` | `snaptern-bench`: time and memory of the window-free hot paths, each in its own process |
 
 ## License

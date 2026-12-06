@@ -27,6 +27,9 @@
 //!
 //! * [`probe`], [`audio_duration`], [`extract_frame`], [`thumbnails`], [`FrameReader`],
 //!   [`AudioReader`].
+//! * [`voice_track`]: pieces of a recording's voice for a voice service, and the new voice
+//!   assembled on the source timeline (`VideoProject::sound_path`, which both exports and
+//!   the preview read in place of the recording's sound).
 //! * [`export`] for unstyled projects (stream copy or one filter graph with markups).
 //! * [`export_composed`] for styled projects (`VideoProject::is_styled`): every output frame
 //!   is produced by a [`ComposeFn`] (the app passes `snaptern_render::Compositor`).
@@ -53,6 +56,7 @@ mod jxl_native;
 mod probe;
 pub mod process;
 mod subtitle_track;
+pub mod voice_track;
 
 pub use encoders::{H264Encoder, h264_encoder, webm_encoder};
 pub use export::{
@@ -93,6 +97,22 @@ pub struct MediaInfo {
     pub pix_fmt: String,
     /// Overall bit rate in bits per second.
     pub bit_rate: Option<u64>,
+    /// Name of each sound track in stream order (`handler_name`, empty when unnamed). A
+    /// recording with the microphone and the computer's sound has [`separate_tracks`]
+    /// (`snaptern_core::video::separate_tracks`).
+    pub audio_tracks: Vec<String>,
+}
+
+impl MediaInfo {
+    /// `(voice, other)` sound track indices when the voice is on a track of its own.
+    pub fn separate_tracks(&self) -> Option<(usize, usize)> {
+        snaptern_core::video::separate_tracks(&self.audio_tracks)
+    }
+
+    /// The sound track that holds the voice: the microphone's own track, else the first.
+    pub fn voice_track(&self) -> usize {
+        self.separate_tracks().map_or(0, |(voice, _)| voice)
+    }
 }
 
 /// Path of the ffmpeg binary: next to the executable, then `SNAPTERN_FFMPEG`, then PATH.

@@ -372,6 +372,19 @@ export component SettingsWindow inherits Window {
     callback agents-register-all();
     callback copy-agents-snippet();
 
+    // Voice: the ElevenLabs key. 0 checking, 1 none, 2 in the credential store, 3 for this
+    // session only, 4 from the environment.
+    in property <int> voice-key-state;
+    in property <string> voice-key-masked;
+    in property <string> voice-store;
+    // "Creator plan · 81,200 credits left", or what went wrong.
+    in property <string> voice-account;
+    in property <bool> voice-account-error;
+    in property <bool> voice-busy;
+    callback voice-save-key(key: string);
+    callback voice-test-key();
+    callback voice-remove-key();
+
     // Search
     in-out property <string> search-text;
     in property <[SearchResult]> search-results;
@@ -405,6 +418,7 @@ export component SettingsWindow inherits Window {
         { title: "Text & Models", icon: @image-url("icons/scan-text.svg") },
         { title: "AI Agents", icon: @image-url("icons/bot.svg") },
         { title: "Sharing", icon: @image-url("icons/radio.svg") },
+        { title: "Voice", icon: @image-url("icons/mic.svg") },
     ];
     property <[image]> shortcut-icons: [
         @image-url("icons/square-dashed.svg"),
@@ -909,7 +923,7 @@ export component SettingsWindow inherits Window {
                                 SwitchRow {
                                     key: "record-system-audio";
                                     label: "System audio";
-                                    hint: root.system-audio-supported ? "Records the sound played by this computer." : root.system-audio-note;
+                                    hint: root.system-audio-supported ? "Records the sound played by this computer. The microphone and this sound also get tracks of their own, so the editor can replace your voice without touching the rest." : root.system-audio-note;
                                     enabled: root.system-audio-supported;
                                     checked <=> root.record-system-audio;
                                     toggled(on) => { root.set-bool("record-system-audio", on); }
@@ -1218,6 +1232,102 @@ export component SettingsWindow inherits Window {
 
                             if root.section == 5: Footnote {
                                 text: "To add a language or a better background model, put its model files into the models folder and reopen Snaptern.";
+                            }
+
+                            // Voice
+                            if root.section == 8: Note {
+                                text: "In the video editor (Audio), your narration can be spoken in another voice with your own ElevenLabs account. Speech is uploaded to ElevenLabs only when you convert it, and only the speech: everything else stays on this computer.";
+                                icon: @image-url("icons/audio-lines.svg");
+                                tint: Theme.purple;
+                            }
+
+                            if root.section == 8: Group {
+                                title: "ElevenLabs";
+                                if root.voice-key-state == 0: Row {
+                                    label: "Looking for your key…";
+                                }
+                                if root.voice-key-state == 1: VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 8px;
+                                    Text {
+                                        text: "API key";
+                                        font-size: 13px;
+                                        color: SettingsTheme.text;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        key-field := TextField {
+                                            horizontal-stretch: 1;
+                                            secret: true;
+                                            placeholder: "Paste your ElevenLabs API key";
+                                            accessible-name: "ElevenLabs API key";
+                                            accepted(text) => {
+                                                root.voice-save-key(text);
+                                                self.text = "";
+                                            }
+                                        }
+                                        PushButton {
+                                            text: "Save";
+                                            enabled: !root.voice-busy && key-field.text != "";
+                                            clicked => {
+                                                root.voice-save-key(key-field.text);
+                                                key-field.text = "";
+                                            }
+                                        }
+                                    }
+                                    SecondaryText {
+                                        text: "Create a key with access to Voice Changer and Voices (and User, to see your credits), and give it a credit limit.";
+                                    }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        LinkButton {
+                                            text: "Create a key on elevenlabs.io";
+                                            font-size: 12px;
+                                            clicked => { root.open-link("elevenlabs-keys"); }
+                                        }
+                                    }
+                                }
+                                if root.voice-key-state >= 2: Row {
+                                    key: "voice-key";
+                                    label: "API key  " + root.voice-key-masked;
+                                    hint: root.voice-key-state == 2 ? "Saved in the " + root.voice-store + "." : root.voice-key-state == 3 ? "Kept until Snaptern quits: the " + root.voice-store + " isn't available." : "Set by SNAPTERN_ELEVENLABS_API_KEY or ELEVENLABS_API_KEY.";
+                                    has-icon: true;
+                                    icon: @image-url("icons/key-round.svg");
+                                    PushButton {
+                                        text: "Test";
+                                        enabled: !root.voice-busy;
+                                        clicked => { root.voice-test-key(); }
+                                    }
+                                    if root.voice-key-state != 4: PushButton {
+                                        text: "Remove";
+                                        enabled: !root.voice-busy;
+                                        clicked => { root.voice-remove-key(); }
+                                    }
+                                }
+                                if root.voice-account != "": Sep { }
+                                if root.voice-account != "": Row {
+                                    key: "voice-account";
+                                    label: root.voice-account;
+                                    hint-color: Theme.orange;
+                                    StatusBadge {
+                                        ok: !root.voice-account-error;
+                                        text: root.voice-busy ? "Checking…" : root.voice-account-error ? "Problem" : "Connected";
+                                    }
+                                }
+                            }
+
+                            if root.section == 8: Footnote {
+                                text: "Your key stays in the " + root.voice-store + ", never in Snaptern's settings, projects or logs. ElevenLabs keeps uploaded speech under its own terms, and its free plan doesn't allow commercial use.";
+                            }
+
+                            if root.section == 8: HorizontalLayout {
+                                padding-left: 12px;
+                                alignment: start;
+                                LinkButton {
+                                    text: "ElevenLabs privacy and terms";
+                                    font-size: 12px;
+                                    clicked => { root.open-link("elevenlabs-terms"); }
+                                }
                             }
 
                             // AI Agents

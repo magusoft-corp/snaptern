@@ -63,7 +63,7 @@ const SHORTCUT_LABELS: [&str; 7] = [
 ];
 
 /// Sidebar pages, in the order of `sections` in settings.slint.
-const PAGES: [&str; 8] = [
+const PAGES: [&str; 9] = [
     "General",
     "Capture",
     "Recording",
@@ -72,6 +72,7 @@ const PAGES: [&str; 8] = [
     "Text & Models",
     "AI Agents",
     "Sharing",
+    "Voice",
 ];
 
 /// What the sidebar search finds: (label, page, row key, other words people search for).
@@ -156,6 +157,12 @@ const SEARCH_INDEX: &[(&str, usize, &str, &str)] = &[
     ("Open received images and videos", 7, "open-received", ""),
     ("Receive with a QR code", 7, "receive-qr", "phone"),
     ("AirDrop", 7, "airdrop", ""),
+    (
+        "ElevenLabs API key",
+        8,
+        "voice-key",
+        "voice elevenlabs token narration replace keychain",
+    ),
 ];
 
 /// The macOS titlebar is transparent so the sidebar runs under the traffic lights.
@@ -229,7 +236,19 @@ pub fn open(app: &Rc<App>) {
     crate::hotkeys::bind_now();
     crate::shortcut_conflicts::check(app);
     crate::agents::refresh_settings(&ui.window);
+    crate::voice_key::refresh_settings(&ui.window);
 }
+
+/// Shows the settings window on `page` (an index into `PAGES`).
+pub fn open_page(app: &Rc<App>, page: usize) {
+    open(app);
+    if let Some(ui) = SETTINGS.with(|s| s.borrow().clone()) {
+        ui.window.set_section(page.min(PAGES.len() - 1) as i32);
+    }
+}
+
+/// The Voice page (the ElevenLabs key).
+pub const VOICE_PAGE: usize = 8;
 
 /// Shows the result of an update check under the version in Settings › General (if open).
 pub fn set_update_status(text: &str) {
@@ -592,6 +611,7 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
     let w = &ui.window;
     crate::agents::connect_settings(app, w);
     crate::nearby::connect_settings(app, w);
+    crate::voice_key::connect_settings(w);
 
     w.on_set_bool({
         let app = app.clone();
@@ -918,6 +938,8 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
 
     w.on_open_link(|id| match id.as_str() {
         "licenses" => open_license_texts(),
+        "elevenlabs-keys" => open_url("https://elevenlabs.io/app/settings/api-keys"),
+        "elevenlabs-terms" => open_url("https://elevenlabs.io/privacy-policy"),
         _ => open_url(REPOSITORY_URL),
     });
 
@@ -1828,6 +1850,7 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     w.set_update_status("Snaptern is up to date".into());
     w.set_update(Default::default());
     crate::agents::demo_settings(w);
+    crate::voice_key::demo_settings(w);
 
     const W: u32 = 720;
     const H: u32 = 540;
@@ -1840,6 +1863,7 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
         "settings-text",
         "settings-agents",
         "settings-sharing",
+        "settings-voice",
     ];
     for (section, name) in names.iter().enumerate() {
         w.set_section(section as i32);
@@ -1849,6 +1873,10 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     w.set_agents_manual_open(true);
     shot("settings-agents-full", w.window(), W, 900);
     w.set_agents_manual_open(false);
+    w.set_section(8);
+    crate::voice_key::demo_no_key(w);
+    shot("settings-voice-no-key", w.window(), W, H);
+    crate::voice_key::demo_settings(w);
 
     w.set_section(0);
     w.set_about_open(true);
