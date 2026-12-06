@@ -212,8 +212,8 @@ fn begin(
         None
     };
     // E.g. a Wayland compositor without cursor metadata (the cursor goes into the video).
-    if let Some(w) = recorder.warnings().first() {
-        crate::toast::show(&format!("Recording: {w}"));
+    if !recorder.warnings().is_empty() {
+        crate::toast::show(&format!("Recording: {}", recorder.warnings().join(". ")));
     }
     app.settings.borrow_mut().counter = settings.counter + 1;
     app.save_settings();
@@ -221,8 +221,11 @@ fn begin(
     let Ok(hud) = with_flags(Flags::HUD, RecordingHud::new) else {
         return;
     };
-    let audio_failed = recorder.warnings().iter().any(|w| w.contains("audio"));
-    hud.set_mic(settings.record_microphone && !audio_failed);
+    let mic_warning = recorder
+        .warnings()
+        .iter()
+        .any(|w| w.starts_with("microphone audio"));
+    hud.set_mic(settings.record_microphone && !mic_warning);
     let spot = hud_spot(&target);
     {
         let app = app.clone();

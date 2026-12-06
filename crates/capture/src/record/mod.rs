@@ -12,13 +12,17 @@ pub(crate) mod keys;
 #[allow(dead_code)]
 mod devices;
 mod encoder;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod native_audio;
+#[cfg(target_os = "linux")]
+mod pulse;
 #[cfg(target_os = "linux")]
 mod wayland_cast;
 
 use crate::{CaptureError, RecordConfig, RecordCursor, RecordTarget};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use args::Crop;
-use args::{AudioInput, VideoInput};
+use args::{AudioDevice, AudioInput, AudioKind, VideoInput};
 use cursor::{CursorFeed, CursorMapping, Tracker};
 use snaptern_media::MediaError;
 use snaptern_media::process::FfmpegProcess;
@@ -75,9 +79,13 @@ fn input_queues_supported() -> bool {
     })
 }
 
-/// System audio capture is only possible through ffmpeg on Linux (PulseAudio/PipeWire monitor).
+/// Whether the platform provides a system audio capture backend.
 pub fn system_audio_supported() -> bool {
-    cfg!(target_os = "linux")
+    cfg!(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    ))
 }
 
 /// Whether recordings get a cursor track (pointer and clicks). Wayland doesn't let apps read
@@ -176,7 +184,7 @@ fn media_err(e: MediaError) -> CaptureError {
 struct Plan {
     video: VideoInput,
     fallback: Option<VideoInput>,
-    audio: Vec<AudioInput>,
+    audio: Vec<AudioSource>,
     cursor: Option<CursorMapping>,
     /// Wayland: cursor positions come from the stream metadata instead of the system.
     cursor_feed: Option<CursorFeed>,
@@ -185,6 +193,13 @@ struct Plan {
     warnings: Vec<String>,
     #[cfg(target_os = "linux")]
     cast: Option<wayland_cast::Cast>,
+}
+
+#[derive(Clone)]
+struct AudioSource {
+    kind: AudioKind,
+    /// `None` selects the native platform capture API.
+    device: Option<AudioDevice>,
 }
 
 impl Plan {
@@ -208,7 +223,9 @@ pub struct Recorder {
     output: PathBuf,
     fps: u32,
     video: VideoInput,
-    audio: Vec<AudioInput>,
+    audio: Vec<AudioSource>,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    native_audio: Vec<native_audio::NativeAudio>,
     encoder: &'static encoder::VideoEncoder,
     process: SharedProcess,
     segments: Vec<PathBuf>,
@@ -246,6 +263,8 @@ impl Recorder {
             fps: config.fps,
             video: plan.video.clone(),
             audio: plan.audio.clone(),
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            native_audio: Vec::new(),
             encoder,
             process,
             segments: Vec::new(),
@@ -258,17 +277,20 @@ impl Recorder {
             cast: plan.cast,
         };
 
-        // Try the preferred input, then the fallback input, then both without audio.
-        let mut attempts = vec![(plan.video.clone(), plan.audio.clone())];
-        if let Some(f) = &plan.fallback {
-            attempts.push((f.clone(), plan.audio.clone()));
+        // Keep the other source if one fails to start. Try the fallback video grabber before
+        // dropping audio, and keep the first successful track layout for every segment.
+        let mut audio_options = vec![plan.audio.clone()];
+        if plan.audio.len() == 2 {
+            audio_options.extend(plan.audio.iter().map(|source| vec![source.clone()]));
         }
         if !plan.audio.is_empty() {
-            attempts.push((plan.video.clone(), Vec::new()));
-            if let Some(f) = &plan.fallback {
-                attempts.push((f.clone(), Vec::new()));
-            }
+            audio_options.push(Vec::new());
         }
+        let attempts = audio_options.into_iter().flat_map(|audio| {
+            std::iter::once(&plan.video)
+                .chain(plan.fallback.iter())
+                .map(move |video| (video.clone(), audio.clone()))
+        });
         let mut last_err = None;
         for (video, audio) in attempts {
             rec.video = video;
@@ -288,9 +310,11 @@ impl Recorder {
         if let Some(e) = last_err {
             return Err(e);
         }
-        if rec.audio.len() < plan.audio.len() {
-            rec.warnings
-                .push("audio capture failed to start; recording video only".into());
+        for source in &plan.audio {
+            if !rec.audio.iter().any(|a| a.kind == source.kind) {
+                rec.warnings
+                    .push(format!("{} failed to start", source.kind.label()));
+            }
         }
         if rec.video != plan.video {
             rec.warnings
@@ -352,14 +376,40 @@ impl Recorder {
     fn start_segment(&mut self) -> Result<Option<Instant>, CaptureError> {
         let path = self.segment_path(self.next_segment);
         self.next_segment += 1;
+        let mut audio = Vec::new();
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let mut native = Vec::new();
+        for source in &self.audio {
+            let device = if let Some(device) = &source.device {
+                device.clone()
+            } else {
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                {
+                    let (capture, device) =
+                        native_audio::NativeAudio::start(source.kind).map_err(|e| {
+                            CaptureError::Other(format!("{}: {e}", source.kind.label()))
+                        })?;
+                    native.push(capture);
+                    device
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                return Err(CaptureError::Other(
+                    "native audio capture is unavailable".into(),
+                ));
+            };
+            audio.push(AudioInput {
+                kind: source.kind,
+                device,
+            });
+        }
         let args = for_this_ffmpeg(args::segment_args(
             &self.video,
-            &self.audio,
+            &audio,
             self.encoder,
             self.fps,
             &path,
         ));
-        log::debug!("ffmpeg {}", args.join(" "));
+        log::debug!("ffmpeg -hide_banner -nostats {args:?}");
         let p = FfmpegProcess::spawn(&args, true).map_err(media_err)?;
         *self.lock_process() = Some(p);
         let spawned = Instant::now();
@@ -394,6 +444,10 @@ impl Recorder {
             }
             std::thread::sleep(Duration::from_millis(15));
         }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            self.native_audio = native;
+        }
         self.segments.push(path);
         Ok(began)
     }
@@ -420,6 +474,8 @@ impl Recorder {
         } else {
             p.quit()
         };
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        self.native_audio.clear();
         if let Err(e) = result {
             log::warn!("recording segment ended with an error: {e}");
             self.warnings.push(format!("segment error: {e}"));
@@ -562,42 +618,34 @@ fn outside() -> CaptureError {
     CaptureError::Other("the recording area is outside the display".into())
 }
 
-#[allow(unused_variables)]
-fn audio_inputs(config: &RecordConfig, warnings: &mut Vec<String>) -> Vec<AudioInput> {
-    if config.system_audio && !system_audio_supported() {
-        warnings.push("system audio recording is not available on this platform".into());
+fn resolve_audio(config: &RecordConfig, plan: &mut Plan) {
+    if config.microphone {
+        #[cfg(target_os = "linux")]
+        if let Some(source) = pulse::microphone(&mut plan.warnings) {
+            plan.audio.push(AudioSource {
+                kind: AudioKind::Microphone,
+                device: Some(AudioDevice::Pulse(source)),
+            });
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        plan.audio.push(AudioSource {
+            kind: AudioKind::Microphone,
+            device: if cfg!(target_os = "macos") {
+                Some(AudioDevice::AvFoundation)
+            } else {
+                None
+            },
+        });
     }
-    #[cfg(target_os = "linux")]
-    {
-        let mut out = Vec::new();
-        if config.microphone {
-            out.push(AudioInput::Pulse("default".into()));
-        }
-        if config.system_audio {
-            out.push(AudioInput::Pulse("@DEFAULT_MONITOR@".into()));
-        }
-        out
-    }
-    #[cfg(target_os = "windows")]
-    {
-        if !config.microphone {
-            return Vec::new();
-        }
-        match devices::parse_dshow_audio(&devices::list_devices("dshow"))
-            .into_iter()
-            .next()
-        {
-            Some(name) => vec![AudioInput::Dshow(name)],
-            None => {
-                warnings.push("no microphone found".into());
-                Vec::new()
-            }
-        }
-    }
-    // macOS: the microphone is part of the avfoundation input itself.
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    {
-        Vec::new()
+    if config.system_audio && system_audio_supported() {
+        plan.audio.push(AudioSource {
+            kind: AudioKind::System,
+            device: if cfg!(target_os = "linux") {
+                Some(AudioDevice::Pulse("@DEFAULT_MONITOR@".into()))
+            } else {
+                None
+            },
+        });
     }
 }
 
@@ -691,7 +739,7 @@ fn resolve_x11_with(
         cursor: baked,
     });
     plan.cursor_in_video = baked;
-    plan.audio = audio_inputs(config, &mut plan.warnings);
+    resolve_audio(config, &mut plan);
     plan.cursor = Some(CursorMapping {
         origin_x: cx as f64,
         origin_y: cy as f64,
@@ -772,7 +820,7 @@ fn resolve_wayland(config: &RecordConfig, process: &SharedProcess) -> Result<Pla
         plan.cursor_feed = Some(Arc::clone(feed));
     }
     plan.cast = Some(cast);
-    plan.audio = audio_inputs(config, &mut plan.warnings);
+    resolve_audio(config, &mut plan);
     Ok(plan)
 }
 
@@ -813,16 +861,6 @@ fn resolve_macos(config: &RecordConfig) -> Result<Plan, CaptureError> {
             "\"Capture screen {index}\" is not an avfoundation device"
         ))
     })?;
-    let mut plan_warnings = Vec::new();
-    let audio = if config.microphone {
-        let a = devs.audio.first().map(|(i, _)| *i);
-        if a.is_none() {
-            plan_warnings.push("no microphone found".into());
-        }
-        a
-    } else {
-        None
-    };
     let (pw, ph) = (
         (info.width as f32 * scale).round() as u32,
         (info.height as f32 * scale).round() as u32,
@@ -855,15 +893,13 @@ fn resolve_macos(config: &RecordConfig) -> Result<Plan, CaptureError> {
     let baked = record_cursor(config) == RecordCursor::Baked;
     let mut plan = Plan::new(VideoInput::AvFoundation {
         screen,
-        audio,
         cursor: baked,
         width: pw,
         height: ph,
         crop,
     });
-    plan.warnings = plan_warnings;
     plan.cursor_in_video = baked;
-    plan.audio = audio_inputs(config, &mut plan.warnings);
+    resolve_audio(config, &mut plan);
     plan.cursor = Some(CursorMapping {
         origin_x: origin.0,
         origin_y: origin.1,
@@ -951,7 +987,7 @@ fn resolve_windows(config: &RecordConfig) -> Result<Plan, CaptureError> {
         height: h,
         cursor: baked,
     });
-    plan.audio = audio_inputs(config, &mut plan.warnings);
+    resolve_audio(config, &mut plan);
     plan.cursor = Some(CursorMapping {
         origin_x: (mx + cx as i32) as f64,
         origin_y: (my + cy as i32) as f64,

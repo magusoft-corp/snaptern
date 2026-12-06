@@ -1523,12 +1523,10 @@ fn background_model_name() -> &'static str {
 
 /// Whether the recorder can capture what the computer plays, or why not.
 pub(crate) fn system_audio_support() -> Result<(), &'static str> {
-    if cfg!(target_os = "linux") {
+    if snaptern_capture::system_audio_supported() {
         Ok(())
-    } else if cfg!(target_os = "macos") {
-        Err("Not available on macOS yet. Record the microphone instead.")
     } else {
-        Err("Not available on Windows yet. Record the microphone instead.")
+        Err("System audio recording is unavailable on this platform.")
     }
 }
 
