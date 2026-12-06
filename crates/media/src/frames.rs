@@ -1,12 +1,14 @@
 //! Decoding frames to RGBA: single frames, filmstrip thumbnails and a streaming reader for playback.
 //! Frames travel over a stdout pipe as PAM images (self-describing size, no temp files).
 
-use crate::process::{FfmpegProcess, SpawnOptions};
+use crate::process::{FfmpegProcess, KillHandle, SpawnOptions};
 use crate::{MediaError, probe};
 use image::RgbaImage;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::ChildStdout;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 fn s(v: impl ToString) -> String {
     v.to_string()
@@ -326,6 +328,40 @@ pub struct FrameReader {
     error: Option<MediaError>,
     /// Hardware decoding: how to start again in software if it fails before a frame.
     retry: Option<(PathBuf, FrameReaderOptions)>,
+    /// Stops this reader from another thread, whichever ffmpeg it runs by then.
+    stopper: ReaderStopper,
+}
+
+/// Stops a [`FrameReader`] from another thread: its ffmpeg is killed (a blocked read then
+/// ends) and it never starts another one.
+#[derive(Clone, Default)]
+pub struct ReaderStopper(Arc<ReaderStopperState>);
+
+#[derive(Default)]
+struct ReaderStopperState {
+    stopped: AtomicBool,
+    process: Mutex<Option<KillHandle>>,
+}
+
+impl ReaderStopper {
+    pub fn stop(&self) {
+        self.0.stopped.store(true, Ordering::SeqCst);
+        if let Some(process) = &*self.0.process.lock().unwrap() {
+            process.kill();
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.0.stopped.load(Ordering::SeqCst)
+    }
+
+    fn follow(&self, process: &FfmpegProcess) {
+        *self.0.process.lock().unwrap() = Some(process.kill_handle());
+        // Stopped while the new process started.
+        if self.stopped() {
+            process.kill_handle().kill();
+        }
+    }
 }
 
 impl FrameReader {
@@ -380,7 +416,10 @@ impl FrameReader {
             },
         )?;
         let stdout = BufReader::with_capacity(1 << 20, process.take_stdout().expect("stdout"));
+        let stopper = ReaderStopper::default();
+        stopper.follow(&process);
         Ok(FrameReader {
+            stopper,
             process: Some(process),
             stdout,
             start,
@@ -396,9 +435,9 @@ impl FrameReader {
         self.start + self.index as f64 / self.fps
     }
 
-    /// Stops this reader's ffmpeg from another thread; a blocked read then ends.
-    pub fn kill_handle(&self) -> Option<crate::process::KillHandle> {
-        self.process.as_ref().map(FfmpegProcess::kill_handle)
+    /// Stops this reader from another thread; a blocked read then ends.
+    pub fn stopper(&self) -> ReaderStopper {
+        self.stopper.clone()
     }
 
     /// The error that ended iteration early, if any.
@@ -462,9 +501,17 @@ impl FrameReader {
             return false;
         };
         self.stop();
+        // Killed on purpose, not a failing decoder.
+        if self.stopper.stopped() {
+            return false;
+        }
         options.start = self.next_timestamp();
         match Self::spawn(&path, &options, None) {
-            Ok(software) => {
+            Ok(mut software) => {
+                if let Some(process) = &software.process {
+                    self.stopper.follow(process);
+                }
+                software.stopper = self.stopper.clone();
                 *self = software;
                 true
             }
@@ -698,5 +745,42 @@ impl CameraFeed {
                 self.reader = None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stopped_reader_does_not_restart_in_software() {
+        let Some(ffmpeg) = crate::ffmpeg_path() else {
+            eprintln!("skipped: ffmpeg not found");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("clip.mp4");
+        let made = std::process::Command::new(ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("testsrc=duration=20:size=64x64:rate=30")
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(&clip)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let options = FrameReaderOptions {
+            fps: 30.0,
+            preview: true,
+            ..Default::default()
+        };
+        // A hardware decoder that ffmpeg falls back from on its own: frames still flow,
+        // and the reader keeps its software retry.
+        let mut reader = FrameReader::spawn(&clip, &options, Some("auto".into())).unwrap();
+        assert!(reader.next().is_some());
+        assert!(reader.retry.is_some());
+        reader.stopper().stop();
+        let rest = reader.by_ref().count();
+        assert!(rest < 300, "{rest} frames after stopping");
+        assert!(reader.process.is_none(), "no software restart");
     }
 }

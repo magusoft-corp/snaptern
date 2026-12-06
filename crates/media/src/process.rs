@@ -52,11 +52,13 @@ pub struct FfmpegProcess {
 pub struct KillHandle(Arc<Mutex<Child>>);
 
 impl KillHandle {
-    /// Kills the process unless it is being waited for (it is exiting then).
+    /// Kills the process (a no-op once it has exited and was waited for).
     pub fn kill(&self) {
-        if let Ok(mut child) = self.0.try_lock() {
-            let _ = child.kill();
-        }
+        let mut child = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = child.kill();
     }
 }
 

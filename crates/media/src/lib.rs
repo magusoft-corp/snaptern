@@ -63,7 +63,8 @@ pub use export::{
     ExportMethod, GIF_DEFAULT_FPS, GIF_DEFAULT_MAX_WIDTH, click_ripple, export_method,
 };
 pub use frames::{
-    AudioReader, CameraFeed, FrameReader, FrameReaderOptions, extract_keyframe, preview_hwaccel,
+    AudioReader, CameraFeed, FrameReader, FrameReaderOptions, ReaderStopper, extract_keyframe,
+    preview_hwaccel,
 };
 pub use probe::keyframes;
 

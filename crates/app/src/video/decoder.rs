@@ -4,8 +4,7 @@
 //! preview thread, which drops the ones it has no time to draw.
 
 use image::RgbaImage;
-use snaptern_media::process::KillHandle;
-use snaptern_media::{FrameReader, FrameReaderOptions, MediaError};
+use snaptern_media::{FrameReader, FrameReaderOptions, MediaError, ReaderStopper};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -60,13 +59,13 @@ struct Shared {
     wake: Condvar,
     /// The ffmpegs of the playback in progress, stopped when it is replaced or the window
     /// closes: a read from a stalled one would otherwise keep the thread and them alive.
-    readers: Mutex<Vec<KillHandle>>,
+    readers: Mutex<Vec<ReaderStopper>>,
 }
 
 impl Shared {
     fn stop_readers(&self) {
         for reader in self.readers.lock().unwrap().drain(..) {
-            reader.kill();
+            reader.stop();
         }
     }
 }
@@ -102,14 +101,14 @@ impl Decoder {
     }
 
     fn replace(&self, job: Option<Job>) -> u64 {
+        // Before the new job is published, so only readers of the old one are stopped (its
+        // loop drops any it opens later when it sees the newer serial).
+        self.shared.stop_readers();
         let mut slot = self.shared.slot.lock().unwrap();
         slot.serial += 1;
         slot.job = job;
         self.shared.wake.notify_all();
-        let serial = slot.serial;
-        drop(slot);
-        self.shared.stop_readers();
-        serial
+        slot.serial
     }
 }
 
@@ -238,13 +237,12 @@ fn play(
                 preview: true,
             },
         )?;
-        if let Some(handle) = reader.kill_handle() {
-            let mut readers = shared.readers.lock().unwrap();
-            readers.push(handle);
-            // The current and the next range; older ones have ended.
-            let excess = readers.len().saturating_sub(2);
-            readers.drain(..excess);
-        }
+        let mut readers = shared.readers.lock().unwrap();
+        readers.push(reader.stopper());
+        // The current and the next range; older ones have ended.
+        let excess = readers.len().saturating_sub(2);
+        readers.drain(..excess);
+        drop(readers);
         Ok::<_, MediaError>(reader)
     };
     // Playback seconds (at speed 1) before the current segment.
