@@ -7,6 +7,9 @@ mod decoder;
 mod demo;
 mod model;
 mod online;
+#[cfg(test)]
+mod perf;
+mod preview;
 mod soundtrack;
 mod speed;
 mod style;
@@ -202,6 +205,10 @@ struct Editor {
     mix: audio::SharedMix,
     /// The click effect the toolbar's Show Clicks button turns back on.
     last_click_effect: Cell<ClickEffect>,
+    /// Draws preview frames on its own thread when decoding (inline for screenshots/tests).
+    preview: Preview,
+    /// The scene the preview thread draws, to skip handing over unchanged ones.
+    scene: RefCell<Option<Arc<preview::Scene>>>,
     decoder: Option<Decoder>,
     /// Opened on the first play with sound.
     audio: RefCell<Option<audio::Output>>,
@@ -212,6 +219,12 @@ struct Editor {
     /// while the export started by "Save…" runs.
     close_pending: RefCell<Option<crate::app::CloseDecision>>,
     tips: Rc<Tooltips<VideoWindow>>,
+}
+
+enum Preview {
+    /// Rendered on the UI thread from `State::frame` (screenshots, tests).
+    Inline(Box<RefCell<preview::Renderer>>),
+    Thread(preview::Worker),
 }
 
 thread_local! {
@@ -361,11 +374,22 @@ impl Editor {
             }
         });
 
-        let decoder = decode.then(|| {
-            Decoder::spawn(path.to_path_buf(), move |event| {
-                post(id, move |editor| editor.decoded(event));
-            })
-        });
+        let (preview, decoder) = if decode {
+            let worker = preview::Worker::spawn(move || post(id, |editor| editor.frame_ready()));
+            let sink = worker.sink();
+            // Frames go straight to the preview thread; the window hears about the rest.
+            let decoder = Decoder::spawn(path.to_path_buf(), move |event| match event {
+                Event::Frame {
+                    serial,
+                    time,
+                    image,
+                } => sink.submit(serial, time, image),
+                other => post(id, move |editor| editor.decoded(other)),
+            });
+            (Preview::Thread(worker), Some(decoder))
+        } else {
+            (Preview::Inline(Box::default()), None)
+        };
         Rc::new(Self {
             id,
             app: app.clone(),
@@ -384,6 +408,8 @@ impl Editor {
             music_rows,
             mix: audio::SharedMix::default(),
             last_click_effect: Cell::new(ClickEffect::Ripple),
+            preview,
+            scene: RefCell::new(None),
             decoder,
             audio: RefCell::new(None),
             reverse_timer: slint::Timer::default(),
@@ -425,6 +451,7 @@ impl Editor {
         self.show_project_info();
         self.window.set_loading(false);
         self.sync_all();
+        self.render_preview();
         self.request_still();
 
         self.app.add_recent(source.clone());
@@ -486,7 +513,13 @@ impl Editor {
         if fps > 1.0 { fps } else { 30.0 }
     }
 
+    /// Decodes the frame at the playhead; `exact: false` (scrubbing) shows the nearest
+    /// keyframe first and the exact frame once the playhead rests.
     fn request_still(&self) {
+        self.request_still_with(true);
+    }
+
+    fn request_still_with(&self, exact: bool) {
         let Some(decoder) = &self.decoder else { return };
         let mut st = self.state.borrow_mut();
         if !st.loaded {
@@ -496,32 +529,22 @@ impl Editor {
         let last = (st.project.duration - 0.5 / st.info.fps.max(1.0)).max(0.0);
         st.serial = decoder.request(Job::Still {
             time: st.position.min(last),
+            exact,
         });
+        self.accept_frames_from(st.serial);
+    }
+
+    /// The preview thread drops frames of older decoder requests from now on.
+    fn accept_frames_from(&self, serial: u64) {
+        if let Preview::Thread(worker) = &self.preview {
+            worker.accept_from(serial);
+        }
     }
 
     fn decoded(self: &Rc<Self>, event: Event) {
         match event {
-            Event::Frame {
-                serial,
-                time,
-                image,
-            } => {
-                if let Some(decoder) = &self.decoder {
-                    decoder.frame_shown();
-                }
-                {
-                    let mut st = self.state.borrow_mut();
-                    if serial != st.serial {
-                        return;
-                    }
-                    st.frame = Some(image);
-                    if st.playing && st.speed > 0.0 {
-                        st.position = time;
-                    }
-                }
-                self.render_preview();
-                self.sync_position();
-            }
+            // Frames go to the preview thread (see `new`).
+            Event::Frame { .. } => {}
             Event::Ended { serial } => {
                 {
                     let mut st = self.state.borrow_mut();
@@ -562,6 +585,7 @@ impl Editor {
             && let Some(decoder) = &self.decoder
         {
             st.serial = decoder.stop();
+            self.accept_frames_from(st.serial);
         }
         st.playing = false;
         st.speed = 1.0;
@@ -596,6 +620,7 @@ impl Editor {
                     speed,
                     start_at,
                 });
+                self.accept_frames_from(st.serial);
             }
         }
         self.sync_position();
@@ -708,6 +733,7 @@ impl Editor {
                 && let Some(decoder) = &self.decoder
             {
                 st.serial = decoder.stop();
+                self.accept_frames_from(st.serial);
             }
             st.playing = true;
             st.speed = -speed;
@@ -749,15 +775,23 @@ impl Editor {
         }
     }
 
+    /// Moves the playhead; `exact: false` while scrubbing (see `request_still_with`).
     fn seek(&self, time: f64) {
+        self.seek_with(time, true);
+    }
+
+    fn seek_with(&self, time: f64, exact: bool) {
         self.pause();
         {
             let mut st = self.state.borrow_mut();
             st.position = time.clamp(0.0, st.project.duration);
         }
-        self.request_still();
+        self.request_still_with(exact);
         self.sync_position();
-        self.render_preview();
+        // With a decoder, the new frame is drawn when it arrives.
+        if self.decoder.is_none() {
+            self.render_preview();
+        }
     }
 
     fn step(&self, frames: i32, seconds: bool) {
@@ -772,33 +806,64 @@ impl Editor {
 
     // ----- preview -----------------------------------------------------------------------
 
-    /// Shows the current frame with the markups visible at the playhead drawn on top.
+    /// Redraws the preview after an edit: the frame with the markups, styling and captions
+    /// at the playhead. Drawn on the preview thread when decoding.
     fn render_preview(&self) {
-        if self.render_styled_preview() {
-            // The selection follows the zoomed view of this frame.
-            self.sync_selection();
-            return;
-        }
-        let st = self.state.borrow();
-        let Some(frame) = &st.frame else { return };
-        let scale = frame.width() as f32 / st.project.width.max(1) as f32;
-        let visible: Vec<Annotation> = st
-            .project
-            .markups
-            .iter()
-            .filter(|m| m.is_visible_at(Some(st.position)))
-            .map(|m| model::scaled(m, scale))
-            .collect();
-        let image = if visible.is_empty() {
-            crate::imaging::to_slint(frame)
-        } else {
-            let mut composed = frame.clone();
-            let overlay =
-                snaptern_render::render_overlay(&visible, frame.width(), frame.height(), None);
-            model::blend_over(&mut composed, &overlay);
-            crate::imaging::to_slint(&composed)
+        let scene = {
+            let st = self.state.borrow();
+            let sty = self.style.borrow();
+            preview::Scene {
+                project: st.project.clone(),
+                track: sty.track.clone(),
+                overview: self.window.get_zoom_dot_visible(),
+            }
         };
-        self.window.set_frame(image);
+        match &self.preview {
+            Preview::Thread(worker) => {
+                let mut last = self.scene.borrow_mut();
+                if last.as_deref() == Some(&scene) {
+                    return;
+                }
+                let scene = Arc::new(scene);
+                *last = Some(scene.clone());
+                worker.set_scene(scene);
+            }
+            Preview::Inline(renderer) => {
+                let rendered = {
+                    let st = self.state.borrow();
+                    let Some(frame) = &st.frame else { return };
+                    renderer.borrow_mut().render(&scene, frame, st.position)
+                };
+                self.show_rendered(rendered);
+                self.sync_selection();
+            }
+        }
+    }
+
+    /// A frame finished on the preview thread: put it on screen (playback moves the
+    /// playhead with it).
+    fn frame_ready(&self) {
+        let Preview::Thread(worker) = &self.preview else {
+            return;
+        };
+        let Some(shown) = worker.take() else { return };
+        let playing = {
+            let mut st = self.state.borrow_mut();
+            if shown.generation != st.serial {
+                return;
+            }
+            let playing = st.playing && st.speed > 0.0;
+            if playing && shown.serial == st.serial {
+                st.position = shown.time;
+            }
+            playing
+        };
+        self.show_rendered(shown.rendered);
+        if playing {
+            self.sync_position();
+        } else {
+            self.sync_selection();
+        }
     }
 
     // ----- window state ------------------------------------------------------------------
@@ -911,6 +976,10 @@ impl Editor {
             st.project.width.max(1) as f32,
             st.project.height.max(1) as f32,
         );
+        // Hidden during playback: nothing to update on every frame.
+        if st.playing && !w.get_selection_visible() {
+            return;
+        }
         let selected = st
             .selected
             .and_then(|id| st.project.markups.iter().find(|m| m.id == id))
@@ -1045,7 +1114,8 @@ impl Editor {
             self.sync_history();
         }
         if moved {
-            self.request_still();
+            // Keyframes while dragging; the exact frame follows once the handle rests.
+            self.request_still_with(done);
         }
         self.sync_timeline();
         self.sync_position();
@@ -2192,7 +2262,7 @@ fn connect(editor: &Rc<Editor>) {
     on!(on_toggle_play, |e| e.toggle_play());
     on!(on_step, |e, frames| e.step(frames, false));
     on!(on_jump, |e, to_end| e.jump(to_end));
-    on!(on_seek, |e, time, _final| e.seek(f64::from(time)));
+    on!(on_seek, |e, time, done| e.seek_with(f64::from(time), done));
     on!(on_trim, |e, start, end, done| e.trim(
         f64::from(start),
         f64::from(end),

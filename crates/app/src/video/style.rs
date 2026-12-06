@@ -9,7 +9,7 @@ use super::{Editor, State};
 use crate::backdrop_ui;
 use crate::{BackdropTile, VideoCameraModel, VideoCursorModel, VideoZoomModel, VideoZoomRow};
 use image::RgbaImage;
-use slint::{ModelRc, SharedString};
+use slint::{ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString};
 use snaptern_core::cursor::{CursorTrack, cursor_track_path};
 use snaptern_core::motion::{self, Camera, CameraTrack, CursorPath, CursorState};
 use snaptern_core::video::{
@@ -713,23 +713,20 @@ fn output_time(project: &VideoProject, t: f64) -> f64 {
 
 // ----- timelines, preview and export --- ------------------------------------------------
 
+/// What the output timeline depends on: size, crop, trim, cuts and speed changes.
 #[derive(Debug, Clone, PartialEq)]
-struct TimelineKey {
-    zooms: Vec<ZoomSegment>,
-    motion: MotionStyle,
-    cursor: CursorStyle,
+struct PiecesKey {
+    size: (u32, u32),
     trim: (f64, f64),
     cuts: Vec<(f64, f64)>,
     speeds: Vec<SpeedSegment>,
     crop: Option<Rect>,
 }
 
-impl TimelineKey {
+impl PiecesKey {
     fn of(p: &VideoProject) -> Self {
         Self {
-            zooms: p.zooms.clone(),
-            motion: p.motion,
-            cursor: p.cursor,
+            size: (p.width, p.height),
             trim: (p.trim_start, p.trim_end),
             cuts: p.cuts.clone(),
             speeds: p.speeds.clone(),
@@ -738,19 +735,66 @@ impl TimelineKey {
     }
 }
 
-/// Camera and cursor timelines of one project state.
+/// Inputs of [`CameraTrack::build`]: zoom edits leave the cursor path alone.
+#[derive(Debug, Clone, PartialEq)]
+struct CameraKey {
+    pieces: PiecesKey,
+    zooms: Vec<ZoomSegment>,
+    motion: MotionStyle,
+}
+
+/// Inputs of [`CursorPath::for_project`]: cursor edits leave the camera alone.
+#[derive(Debug, Clone, PartialEq)]
+struct CursorKey {
+    pieces: PiecesKey,
+    cursor: CursorStyle,
+}
+
+/// Camera and cursor timelines of one project state, each rebuilt only when its own inputs
+/// change (both are simulated over the whole video, which takes long on long recordings).
 struct Timelines {
-    key: TimelineKey,
+    camera_key: CameraKey,
     camera: CameraTrack,
+    cursor_key: CursorKey,
     cursor: Option<CursorPath>,
 }
 
 impl Timelines {
+    fn keys(project: &VideoProject) -> (CameraKey, CursorKey) {
+        let pieces = PiecesKey::of(project);
+        (
+            CameraKey {
+                pieces: pieces.clone(),
+                zooms: project.zooms.clone(),
+                motion: project.motion,
+            },
+            CursorKey {
+                pieces,
+                cursor: project.cursor,
+            },
+        )
+    }
+
     fn build(project: &VideoProject, track: Option<&CursorTrack>) -> Self {
+        let (camera_key, cursor_key) = Self::keys(project);
         Self {
-            key: TimelineKey::of(project),
+            camera_key,
             camera: CameraTrack::build(project, track),
+            cursor_key,
             cursor: CursorPath::for_project(project, track),
+        }
+    }
+
+    /// Rebuilds the parts whose inputs changed.
+    fn update(&mut self, project: &VideoProject, track: Option<&CursorTrack>) {
+        let (camera_key, cursor_key) = Self::keys(project);
+        if camera_key != self.camera_key {
+            self.camera = CameraTrack::build(project, track);
+            self.camera_key = camera_key;
+        }
+        if cursor_key != self.cursor_key {
+            self.cursor = CursorPath::for_project(project, track);
+            self.cursor_key = cursor_key;
         }
     }
 
@@ -834,9 +878,9 @@ impl Styler {
 
 impl Styler {
     fn timelines(&mut self, project: &VideoProject, track: Option<&CursorTrack>) -> &Timelines {
-        let key = TimelineKey::of(project);
-        if self.timelines.as_ref().is_none_or(|t| t.key != key) {
-            self.timelines = Some(Timelines::build(project, track));
+        match &mut self.timelines {
+            Some(timelines) => timelines.update(project, track),
+            None => self.timelines = Some(Timelines::build(project, track)),
         }
         self.timelines.as_ref().expect("built above")
     }
@@ -858,14 +902,15 @@ impl Styler {
     /// The styled preview of `frame` (a decoded preview frame) at source time `position`,
     /// and how it maps to the source. `None` = show the plain frame (unstyled project or
     /// engines not available). `overview` keeps the camera at rest (editing a zoom focus).
-    fn preview(
+    /// Composed straight into the pixel buffer the window shows (no copies).
+    pub(super) fn preview(
         &mut self,
         project: &VideoProject,
         track: Option<&CursorTrack>,
         frame: &RgbaImage,
         position: f64,
         overview: bool,
-    ) -> Option<(RgbaImage, ViewMap)> {
+    ) -> Option<(SharedPixelBuffer<Rgba8Pixel>, ViewMap)> {
         if !project.is_styled() {
             return None;
         }
@@ -912,13 +957,22 @@ impl Styler {
             });
             (camera, cursor)
         };
-        let mut source = frame.clone();
+        // Only the markups on screen are scaled, and the frame is copied only to draw them.
         let markups: Vec<Annotation> = project
             .markups
             .iter()
+            .filter(|m| m.is_visible_at(Some(position)))
             .map(|m| super::model::scaled(m, k))
             .collect();
-        snaptern_render::apply_markups(&mut source, &markups, position);
+        let marked;
+        let source = if markups.is_empty() {
+            frame
+        } else {
+            let mut copy = frame.clone();
+            snaptern_render::apply_markups(&mut copy, &markups, position);
+            marked = copy;
+            &marked
+        };
         let state = FrameState {
             camera,
             prev_camera: None,
@@ -927,16 +981,16 @@ impl Styler {
             blur: project.motion,
             fast: true,
         };
-        let (mut image, content) = {
+        let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(output.0, output.1);
+        let image = buffer.make_mut_bytes();
+        let content = {
             let (_, compositor) = self.compositor.as_mut().expect("created above");
-            (
-                compositor.frame(&source, &state).clone(),
-                compositor.content_in_output(camera, project.motion.scope),
-            )
+            compositor.frame_into(source, &state, image);
+            compositor.content_in_output(camera, project.motion.scope)
         };
+        let (w, h) = output;
         let overlay = project.camera;
         if let Some(frame) = Self::camera_frame(&mut self.camera, project, position) {
-            let (w, h) = image.dimensions();
             let look = self
                 .person
                 .get_or_insert_with(snaptern_ml::PersonStage::for_preview)
@@ -958,16 +1012,15 @@ impl Styler {
                 self.scene = Some((key, scene));
             }
             let scene = self.scene.as_ref().and_then(|(_, s)| s.as_ref());
-            draw_camera(&mut image, (w, h), frame, &overlay, &look, scene);
+            draw_camera(image, (w, h), frame, &overlay, &look, scene);
         }
-        let (w, h) = image.dimensions();
-        snaptern_render::draw_text_overlays(&mut image, w, h, project, position);
+        snaptern_render::draw_text_overlays(image, w, h, project, position);
         let view = ViewMap {
             content,
             visible: ViewMap::IDENTITY.visible,
             crop: crop_fraction(project),
         };
-        Some((image, view))
+        Some((buffer, view))
     }
 }
 
@@ -1127,13 +1180,13 @@ pub struct Styling {
     /// The saved project when the window opened (`Some(None)`: there was none), so
     /// "Don't Save" can put it back.
     opened: Option<Option<VideoProject>>,
-    track: Option<CursorTrack>,
+    /// Shared with the preview renderer, which may run on its own thread.
+    pub(super) track: Option<Arc<CursorTrack>>,
     selected_zoom: Option<u64>,
     coalesce: Coalesce,
-    styler: Styler,
-    view: Option<ViewMap>,
+    pub(super) view: Option<ViewMap>,
     /// Size of the styled preview image last shown, to restore the plain aspect.
-    styled_size: Option<(u32, u32)>,
+    pub(super) styled_size: Option<(u32, u32)>,
 }
 
 impl Styling {
@@ -1194,7 +1247,7 @@ impl Editor {
                 }
             }
         }
-        sty.track = track;
+        sty.track = track.map(Arc::new);
     }
 
     /// "Don't Save": the saved project goes back to how it was when the window opened
@@ -1233,44 +1286,23 @@ impl Editor {
         }
     }
 
-    /// Shows the composed frame when the project is styled; false = draw the plain frame.
-    pub(super) fn render_styled_preview(&self) -> bool {
-        let overview = self.window.get_zoom_dot_visible();
-        let result = {
-            let st = self.state.borrow();
-            let Some(frame) = &st.frame else { return false };
-            let mut sty = self.style.borrow_mut();
-            let sty = &mut *sty;
-            sty.styler.preview(
-                &st.project,
-                sty.track.as_ref(),
-                frame,
-                st.position,
-                overview,
-            )
-        };
+    /// Shows a rendered preview frame; a styled one also sets how it maps to the source.
+    pub(super) fn show_rendered(&self, rendered: super::preview::Rendered) {
         let w = &self.window;
-        match result {
-            Some((image, view)) => {
-                w.set_frame_width(image.width() as i32);
-                w.set_frame_height(image.height() as i32);
-                w.set_frame(crate::imaging::to_slint(&image));
-                let mut sty = self.style.borrow_mut();
-                sty.view = Some(view);
-                sty.styled_size = Some(image.dimensions());
-                true
-            }
-            None => {
-                let mut sty = self.style.borrow_mut();
-                sty.view = None;
-                if sty.styled_size.take().is_some() {
-                    let st = self.state.borrow();
-                    w.set_frame_width(st.project.width.max(1) as i32);
-                    w.set_frame_height(st.project.height.max(1) as i32);
-                }
-                false
-            }
+        let (width, height) = (rendered.buffer.width(), rendered.buffer.height());
+        let mut sty = self.style.borrow_mut();
+        sty.view = rendered.view;
+        if rendered.view.is_some() {
+            w.set_frame_width(width as i32);
+            w.set_frame_height(height as i32);
+            sty.styled_size = Some((width, height));
+        } else if sty.styled_size.take().is_some() {
+            let st = self.state.borrow();
+            w.set_frame_width(st.project.width.max(1) as i32);
+            w.set_frame_height(st.project.height.max(1) as i32);
         }
+        drop(sty);
+        w.set_frame(slint::Image::from_rgba8(rendered.buffer));
     }
 
     fn view(&self) -> ViewMap {
@@ -1306,7 +1338,7 @@ impl Editor {
             sty.selected_zoom = None;
         }
         let w = &self.window;
-        let track = sty.track.as_ref();
+        let track = sty.track.as_deref();
         let rows = zoom_rows(&st.project, sty.selected_zoom);
         super::update_model(&self.zoom_rows, rows, |a, b| a.id == b.id);
         w.set_zoom(zoom_model(&st.project, sty.selected_zoom, track));
@@ -1551,7 +1583,7 @@ impl Editor {
     }
 
     fn cursor_edit(&self, key: &str, value: f32) {
-        let can_style = can_style_cursor(self.style.borrow().track.as_ref());
+        let can_style = can_style_cursor(self.style.borrow().track.as_deref());
         self.style_edit(key, |st| {
             apply_cursor_edit(&mut st.project.cursor, key, value, can_style)
         });
@@ -1670,7 +1702,7 @@ impl Editor {
         }
     }
 
-    fn zoom_time(&self, id: u64, start: f64, end: f64, mode: i32, done: bool) {
+    pub(super) fn zoom_time(&self, id: u64, start: f64, end: f64, mode: i32, done: bool) {
         self.pause();
         self.begin_gesture();
         {
@@ -1899,7 +1931,7 @@ pub(super) fn demo(editor: &Editor) {
         }];
     }
     let mut sty = editor.style.borrow_mut();
-    sty.track = Some(CursorTrack {
+    sty.track = Some(Arc::new(CursorTrack {
         version: snaptern_core::cursor::CURSOR_TRACK_VERSION,
         width: 1920,
         height: 1080,
@@ -1911,7 +1943,7 @@ pub(super) fn demo(editor: &Editor) {
             shape: 0,
         }],
         cursor_in_video: false,
-    });
+    }));
 }
 
 pub(super) fn demo_select_zoom(editor: &Editor, id: Option<u64>) {

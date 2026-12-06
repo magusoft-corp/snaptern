@@ -1,23 +1,24 @@
 //! Background frame decoding for the video editor: one worker thread per window.
 //! Requests replace each other (latest wins), playback streams frames from ffmpeg paced to
-//! the wall clock, and nothing but the frame in flight is kept in memory.
+//! the wall clock, and nothing but the frame in flight is kept in memory. Frames go to the
+//! preview thread, which drops the ones it has no time to draw.
 
 use image::RgbaImage;
 use snaptern_media::{FrameReader, FrameReaderOptions, MediaError};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// Largest preview frame; bigger videos are scaled down while decoding.
 pub const PREVIEW_MAX: (u32, u32) = (1280, 800);
-/// Frames waiting for the UI thread before playback starts dropping frames.
-const MAX_PENDING: usize = 2;
+/// How long the playhead rests while scrubbing before the exact frame replaces the keyframe.
+const SCRUB_SETTLE: Duration = Duration::from_millis(120);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Job {
-    /// The exact frame at `time`.
-    Still { time: f64 },
+    /// The exact frame at `time`; with `exact: false` (scrubbing) the keyframe before it
+    /// first, which decodes much faster, then the exact one unless a newer request came.
+    Still { time: f64, exact: bool },
     /// Plays the kept segments in order, `speed` times faster than real time; the first frame
     /// is due at `start_at` (shared with the audio, so both follow one clock).
     /// `(start, end, rate)`: each kept range plays `rate` times faster than `speed`.
@@ -56,7 +57,6 @@ struct Slot {
 struct Shared {
     slot: Mutex<Slot>,
     wake: Condvar,
-    pending: AtomicUsize,
 }
 
 pub struct Decoder {
@@ -69,7 +69,6 @@ impl Decoder {
         let shared = Arc::new(Shared {
             slot: Mutex::new(Slot::default()),
             wake: Condvar::new(),
-            pending: AtomicUsize::new(0),
         });
         let worker = shared.clone();
         std::thread::Builder::new()
@@ -87,18 +86,6 @@ impl Decoder {
     /// Stops playback or a pending request; events of older serials are stale from now on.
     pub fn stop(&self) -> u64 {
         self.replace(None)
-    }
-
-    /// Call for every received [`Event::Frame`], so the worker knows the UI keeps up.
-    pub fn frame_shown(&self) {
-        let pending = &self.shared.pending;
-        let mut n = pending.load(Ordering::Relaxed);
-        while n > 0 {
-            match pending.compare_exchange_weak(n, n - 1, Ordering::Relaxed, Ordering::Relaxed) {
-                Ok(_) => break,
-                Err(current) => n = current,
-            }
-        }
     }
 
     fn replace(&self, job: Option<Job>) -> u64 {
@@ -135,16 +122,7 @@ fn run(shared: &Shared, path: &Path, post: &dyn Fn(Event)) {
             }
         };
         let result = match job {
-            Job::Still { time } => {
-                snaptern_media::extract_frame(path, time, PREVIEW_MAX.0).map(|image| {
-                    shared.pending.fetch_add(1, Ordering::Relaxed);
-                    post(Event::Frame {
-                        serial,
-                        time,
-                        image,
-                    });
-                })
-            }
+            Job::Still { time, exact } => still(shared, path, serial, time, exact, post),
             Job::Play {
                 segments,
                 fps,
@@ -161,6 +139,39 @@ fn run(shared: &Shared, path: &Path, post: &dyn Fn(Event)) {
             });
         }
     }
+}
+
+fn still(
+    shared: &Shared,
+    path: &Path,
+    serial: u64,
+    time: f64,
+    exact: bool,
+    post: &dyn Fn(Event),
+) -> Result<(), MediaError> {
+    if !exact {
+        let image = snaptern_media::extract_keyframe(path, time, PREVIEW_MAX.0)?;
+        if !current(shared, serial) {
+            return Ok(());
+        }
+        post(Event::Frame {
+            serial,
+            time,
+            image,
+        });
+        if !wait_until(shared, serial, Instant::now() + SCRUB_SETTLE) {
+            return Ok(());
+        }
+    }
+    let image = snaptern_media::extract_frame(path, time, PREVIEW_MAX.0)?;
+    if current(shared, serial) {
+        post(Event::Frame {
+            serial,
+            time,
+            image,
+        });
+    }
+    Ok(())
 }
 
 fn current(shared: &Shared, serial: u64) -> bool {
@@ -196,37 +207,43 @@ fn play(
 ) -> Result<(), MediaError> {
     let fps = if fps > 1.0 { fps.min(60.0) } else { 30.0 };
     let speed = speed.max(0.1);
-    // Playback seconds (at speed 1) before the current segment.
-    let mut played = 0.0;
-    for &(start, end, rate) in segments {
-        let rate = rate.max(0.1);
-        let frame = Duration::from_secs_f64(1.0 / fps / speed);
-        let mut reader = FrameReader::open(
+    let open = |&(start, end, rate): &(f64, f64, f64)| {
+        FrameReader::open(
             path,
             &FrameReaderOptions {
                 start,
                 end: Some(end),
                 // Sped-up ranges need fewer source frames for the same display rate.
-                fps: fps / rate.max(1.0),
+                fps: fps / rate.max(0.1).max(1.0),
                 max_width: PREVIEW_MAX.0,
                 max_height: PREVIEW_MAX.1,
+                preview: true,
             },
-        )?;
+        )
+    };
+    // Playback seconds (at speed 1) before the current segment.
+    let mut played = 0.0;
+    let mut next = segments.first().map(open).transpose()?;
+    for (i, &(start, end, rate)) in segments.iter().enumerate() {
+        let rate = rate.max(0.1);
+        let frame = Duration::from_secs_f64(1.0 / fps / speed);
+        let mut reader = next.take().expect("opened ahead");
+        // The next kept range starts decoding now, so playback runs on across a cut or a
+        // speed change instead of waiting for ffmpeg to start and seek.
+        next = segments.get(i + 1).map(open).transpose()?;
         let mut shown_any = false;
         for (time, image) in reader.by_ref() {
             let due = started + Duration::from_secs_f64((played + (time - start) / rate) / speed);
             if !wait_until(shared, serial, due) {
                 return Ok(());
             }
-            // Running late (slow decode or a busy UI): drop this frame and catch up, but
-            // show at least one frame of every segment.
+            // Running late (slow decode): drop this frame and catch up, but show at least
+            // one frame of every segment.
             let late = Instant::now().saturating_duration_since(due) > frame * 2;
-            let busy = shared.pending.load(Ordering::Relaxed) >= MAX_PENDING;
-            if shown_any && (late || busy) {
+            if shown_any && late {
                 continue;
             }
             shown_any = true;
-            shared.pending.fetch_add(1, Ordering::Relaxed);
             post(Event::Frame {
                 serial,
                 time,
@@ -277,7 +294,10 @@ pub(crate) mod tests {
         });
         let wait = Duration::from_secs(20);
 
-        let serial = decoder.request(Job::Still { time: 1.0 });
+        let serial = decoder.request(Job::Still {
+            time: 1.0,
+            exact: true,
+        });
         match rx.recv_timeout(wait).unwrap() {
             Event::Frame {
                 serial: s,
@@ -287,7 +307,6 @@ pub(crate) mod tests {
                 assert_eq!(s, serial);
                 assert_eq!(time, 1.0);
                 assert_eq!(image.dimensions(), (320, 180));
-                decoder.frame_shown();
             }
             other => panic!("unexpected {other:?}"),
         }
@@ -308,7 +327,6 @@ pub(crate) mod tests {
                 } => {
                     assert_eq!(s, serial);
                     times.push(time);
-                    decoder.frame_shown();
                 }
                 Event::Ended { serial: s } => {
                     assert_eq!(s, serial);
@@ -349,7 +367,10 @@ pub(crate) mod tests {
             rx.recv_timeout(wait).unwrap(),
             Event::Frame { .. }
         ));
-        let still = decoder.request(Job::Still { time: 0.5 });
+        let still = decoder.request(Job::Still {
+            time: 0.5,
+            exact: true,
+        });
         // Frames of the interrupted playback may still be queued; the still follows them.
         loop {
             match rx.recv_timeout(wait).unwrap() {
