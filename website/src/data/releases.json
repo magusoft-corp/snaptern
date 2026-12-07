@@ -1,5 +1,32 @@
 [
   {
+    "version": "0.11.0",
+    "tag": "v0.11.0",
+    "date": "2026-12-07T09:02:16+01:00",
+    "changes": [
+      {
+        "kind": "Fixed",
+        "text": "Recording your voice on Linux records the microphone again, not the computer's sound, and Snaptern warns when the microphone is muted"
+      },
+      {
+        "kind": "New",
+        "text": "System sound recording on macOS and Windows, with the microphone and the computer's sound on tracks of their own"
+      },
+      {
+        "kind": "Faster",
+        "text": "The video editor stays smooth on long recordings with zooms, captions, cursor effects and markups: the preview is drawn off the main thread and edits, seeking and scrubbing are several times faster"
+      },
+      {
+        "kind": "Faster",
+        "text": "Preview playback decodes video on the GPU on macOS and Windows, and no longer stalls at cuts and speed changes"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Recordings with sound stop cleanly on Wayland"
+      }
+    ]
+  },
+  {
     "version": "0.10.0",
     "tag": "v0.10.0",
     "date": "2026-12-06T12:44:19+01:00",
