@@ -277,25 +277,6 @@ pub fn next_counter(markups: &[Annotation]) -> u32 {
         + 1
 }
 
-/// Draws `overlay` (straight alpha) over the opaque `frame`.
-pub fn blend_over(frame: &mut RgbaImage, overlay: &RgbaImage) {
-    if frame.dimensions() != overlay.dimensions() {
-        return;
-    }
-    let (dst, _) = frame.as_chunks_mut::<4>();
-    let (src, _) = overlay.as_chunks::<4>();
-    for (dst, src) in dst.iter_mut().zip(src) {
-        let a = u32::from(src[3]);
-        if a == 0 {
-            continue;
-        }
-        for c in 0..3 {
-            dst[c] = ((u32::from(src[c]) * a + u32::from(dst[c]) * (255 - a) + 127) / 255) as u8;
-        }
-        dst[3] = 255;
-    }
-}
-
 /// Seamless diagonal stripes that mark removed ranges on the filmstrip.
 pub fn hatch_tile() -> RgbaImage {
     RgbaImage::from_fn(16, 16, |x, y| {
@@ -471,17 +452,6 @@ mod tests {
         assert_eq!(format_size(4_240_000.0), "4.2 MB");
         assert_eq!(format_size(123_400_000.0), "123 MB");
         assert_eq!(format_size(1_400_000_000.0), "1.4 GB");
-    }
-
-    #[test]
-    fn blending_respects_alpha() {
-        let mut frame = RgbaImage::from_pixel(2, 1, image::Rgba([0, 0, 0, 255]));
-        let mut overlay = RgbaImage::new(2, 1);
-        overlay.put_pixel(0, 0, image::Rgba([255, 255, 255, 255]));
-        overlay.put_pixel(1, 0, image::Rgba([255, 255, 255, 0]));
-        blend_over(&mut frame, &overlay);
-        assert_eq!(frame.get_pixel(0, 0).0, [255, 255, 255, 255]);
-        assert_eq!(frame.get_pixel(1, 0).0, [0, 0, 0, 255]);
     }
 
     #[test]

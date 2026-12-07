@@ -232,7 +232,11 @@ impl Pill<'_> {
                 ..Style::default()
             },
         );
-        let pill = crate::render_overlay(&[text], cw, ch, None);
+        thread_local! {
+            static PAINTER: RefCell<crate::vector::Painter> = RefCell::default();
+        }
+        let pill =
+            PAINTER.with_borrow_mut(|p| crate::render_overlay_with(p, &[text], cw, ch, None));
         let (mut bx0, mut by0, mut bx1, mut by1) = (cw, ch, 0, 0);
         for (x, y, p) in pill.enumerate_pixels() {
             if p.0[3] > 0 {

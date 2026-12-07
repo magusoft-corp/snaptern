@@ -1,12 +1,14 @@
 //! Decoding frames to RGBA: single frames, filmstrip thumbnails and a streaming reader for playback.
 //! Frames travel over a stdout pipe as PAM images (self-describing size, no temp files).
 
-use crate::process::{FfmpegProcess, SpawnOptions};
+use crate::process::{FfmpegProcess, KillHandle, SpawnOptions};
 use crate::{MediaError, probe};
 use image::RgbaImage;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::ChildStdout;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 fn s(v: impl ToString) -> String {
     v.to_string()
@@ -36,6 +38,12 @@ fn pam_out() -> [String; 8] {
 
 /// Scale filter fitting the frame into `max_w` x `max_h` (0 = unbounded), never upscaling.
 fn fit_filter(max_w: u32, max_h: u32) -> Option<String> {
+    fit_filter_with(max_w, max_h, "area")
+}
+
+/// [`fit_filter`] with another swscale algorithm (`bilinear` is several times cheaper than
+/// `area` when shrinking, and looks the same in a moving preview).
+fn fit_filter_with(max_w: u32, max_h: u32, flags: &str) -> Option<String> {
     let w = if max_w > 0 {
         format!("min(iw\\,{max_w})")
     } else {
@@ -47,7 +55,9 @@ fn fit_filter(max_w: u32, max_h: u32) -> Option<String> {
         s("ih")
     };
     (max_w > 0 || max_h > 0).then(|| {
-        format!("scale=w='{w}':h='{h}':force_original_aspect_ratio=decrease:flags=area,format=rgba")
+        format!(
+            "scale=w='{w}':h='{h}':force_original_aspect_ratio=decrease:flags={flags},format=rgba"
+        )
     })
 }
 
@@ -271,6 +281,26 @@ pub struct FrameReaderOptions {
     /// Fit frames into this box (0 = unbounded); never upscales.
     pub max_width: u32,
     pub max_height: u32,
+    /// Interactive playback: decode on the GPU where that is dependable (see
+    /// [`preview_hwaccel`]) and scale with a cheaper filter. Export keeps exact software
+    /// decoding.
+    pub preview: bool,
+}
+
+/// The hardware decoder preview playback asks ffmpeg for: VideoToolbox on macOS and
+/// Direct3D 11 on Windows (present on every supported system; ffmpeg decodes in software
+/// when a stream is not supported). On Linux the drivers vary too much, so it is opt-in:
+/// `SNAPTERN_HWACCEL=<ffmpeg -hwaccel name>` (e.g. `vaapi`, `cuda`, `auto`).
+/// `SNAPTERN_HWACCEL=none` turns it off everywhere.
+pub fn preview_hwaccel() -> Option<String> {
+    let chosen = std::env::var("SNAPTERN_HWACCEL").ok();
+    match chosen.as_deref().map(str::trim) {
+        Some("" | "none" | "off" | "0") => None,
+        Some(name) => Some(name.to_owned()),
+        None if cfg!(target_os = "macos") => Some(s("videotoolbox")),
+        None if cfg!(windows) => Some(s("d3d11va")),
+        None => None,
+    }
 }
 
 impl Default for FrameReaderOptions {
@@ -281,6 +311,7 @@ impl Default for FrameReaderOptions {
             fps: 30.0,
             max_width: 0,
             max_height: 0,
+            preview: false,
         }
     }
 }
@@ -295,10 +326,62 @@ pub struct FrameReader {
     fps: f64,
     index: u64,
     error: Option<MediaError>,
+    /// Hardware decoding: how to start again in software if it fails before a frame.
+    retry: Option<(PathBuf, FrameReaderOptions)>,
+    /// Stops this reader from another thread, whichever ffmpeg it runs by then.
+    stopper: ReaderStopper,
+}
+
+/// Stops a [`FrameReader`] from another thread: its ffmpeg is killed (a blocked read then
+/// ends) and it never starts another one.
+#[derive(Clone, Default)]
+pub struct ReaderStopper(Arc<ReaderStopperState>);
+
+#[derive(Default)]
+struct ReaderStopperState {
+    stopped: AtomicBool,
+    process: Mutex<Option<KillHandle>>,
+}
+
+impl ReaderStopper {
+    pub fn stop(&self) {
+        self.0.stopped.store(true, Ordering::SeqCst);
+        if let Some(process) = &*self.0.process.lock().unwrap() {
+            process.kill();
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.0.stopped.load(Ordering::SeqCst)
+    }
+
+    fn follow(&self, process: &FfmpegProcess) {
+        *self.0.process.lock().unwrap() = Some(process.kill_handle());
+        // Stopped while the new process started.
+        if self.stopped() {
+            process.kill_handle().kill();
+        }
+    }
 }
 
 impl FrameReader {
+    /// Starts ffmpeg. With `options.preview` and a hardware decoder, a decoder that fails
+    /// before the first frame is retried in software, so the first [`Iterator::next`] may
+    /// take a little longer then.
     pub fn open(path: &Path, options: &FrameReaderOptions) -> Result<FrameReader, MediaError> {
+        let hwaccel = if options.preview {
+            preview_hwaccel()
+        } else {
+            None
+        };
+        Self::spawn(path, options, hwaccel)
+    }
+
+    fn spawn(
+        path: &Path,
+        options: &FrameReaderOptions,
+        hwaccel: Option<String>,
+    ) -> Result<FrameReader, MediaError> {
         if !path.is_file() {
             return Err(MediaError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -307,13 +390,21 @@ impl FrameReader {
         }
         let fps = if options.fps > 0.0 { options.fps } else { 30.0 };
         let start = options.start.max(0.0);
-        let mut a = input_args(path, start);
+        let mut a = Vec::new();
+        if let Some(hw) = &hwaccel {
+            a.extend([s("-hwaccel"), hw.clone()]);
+        }
+        a.extend(input_args(path, start));
         if let Some(end) = options.end {
             a.extend([s("-t"), format!("{:.6}", (end - start).max(0.0))]);
         }
         let mut vf = format!("fps={fps}");
         vf.push(',');
-        vf.push_str(&fit_filter(options.max_width, options.max_height).unwrap_or(s("format=rgba")));
+        let flags = if options.preview { "bilinear" } else { "area" };
+        vf.push_str(
+            &fit_filter_with(options.max_width, options.max_height, flags)
+                .unwrap_or(s("format=rgba")),
+        );
         a.extend([s("-vf"), vf]);
         a.extend(pam_out());
         let mut process = FfmpegProcess::spawn_with(
@@ -325,19 +416,28 @@ impl FrameReader {
             },
         )?;
         let stdout = BufReader::with_capacity(1 << 20, process.take_stdout().expect("stdout"));
+        let stopper = ReaderStopper::default();
+        stopper.follow(&process);
         Ok(FrameReader {
+            stopper,
             process: Some(process),
             stdout,
             start,
             fps,
             index: 0,
             error: None,
+            retry: hwaccel.map(|_| (path.to_path_buf(), options.clone())),
         })
     }
 
     /// Source timestamp of the next frame.
     pub fn next_timestamp(&self) -> f64 {
         self.start + self.index as f64 / self.fps
+    }
+
+    /// Stops this reader from another thread; a blocked read then ends.
+    pub fn stopper(&self) -> ReaderStopper {
+        self.stopper.clone()
     }
 
     /// The error that ended iteration early, if any.
@@ -374,12 +474,50 @@ impl Iterator for FrameReader {
             }
             Ok(None) => {
                 self.finish();
+                // Nothing at all, or an error: a hardware decoder may have given up.
+                let failed = self.index == 0 || self.error.is_some();
+                if failed && self.software() {
+                    return self.next();
+                }
                 None
             }
             Err(e) => {
-                self.error = Some(e);
                 self.stop();
+                if self.software() {
+                    return self.next();
+                }
+                self.error = Some(e);
                 None
+            }
+        }
+    }
+}
+
+impl FrameReader {
+    /// After hardware decoding failed: goes on in software from the next frame. `false`
+    /// when this reader already decodes in software (or ffmpeg can't start again).
+    fn software(&mut self) -> bool {
+        let Some((path, mut options)) = self.retry.take() else {
+            return false;
+        };
+        self.stop();
+        // Killed on purpose, not a failing decoder.
+        if self.stopper.stopped() {
+            return false;
+        }
+        options.start = self.next_timestamp();
+        match Self::spawn(&path, &options, None) {
+            Ok(mut software) => {
+                if let Some(process) = &software.process {
+                    self.stopper.follow(process);
+                }
+                software.stopper = self.stopper.clone();
+                *self = software;
+                true
+            }
+            Err(e) => {
+                self.error = Some(e);
+                false
             }
         }
     }
@@ -588,6 +726,7 @@ impl CameraFeed {
             fps: self.fps,
             max_width: self.max_side,
             max_height: self.max_side,
+            preview: false,
         };
         match FrameReader::open(&self.path, &options) {
             Ok(mut reader) => {
@@ -606,5 +745,42 @@ impl CameraFeed {
                 self.reader = None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stopped_reader_does_not_restart_in_software() {
+        let Some(ffmpeg) = crate::ffmpeg_path() else {
+            eprintln!("skipped: ffmpeg not found");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("clip.mp4");
+        let made = std::process::Command::new(ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("testsrc=duration=20:size=64x64:rate=30")
+            .args(["-pix_fmt", "yuv420p"])
+            .arg(&clip)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let options = FrameReaderOptions {
+            fps: 30.0,
+            preview: true,
+            ..Default::default()
+        };
+        let mut reader = FrameReader::spawn(&clip, &options, Some("auto".into())).unwrap();
+        assert!(reader.next().is_some());
+        // Where the hardware decoder failed at once, the reader already went to software;
+        // arm the retry again so stopping is tested on every machine.
+        reader.retry = Some((clip.clone(), options.clone()));
+        reader.stopper().stop();
+        let rest = reader.by_ref().count();
+        assert!(rest < 300, "{rest} frames after stopping");
+        assert!(reader.process.is_none(), "no software restart");
     }
 }

@@ -26,7 +26,7 @@ It is free and open source under the GNU GPL v3, and runs on macOS, Windows and 
 - **Pick colors** with a [contrast check](../docs/image-editor/#color-tools), and **remove the background** of an image.
 - **Pin** a screenshot [above other windows](../docs/capture/#pin).
 - **Backdrops** frame screenshots and recordings with [wallpapers, gradients, colors or pictures](../docs/backdrops/).
-- **Record** the screen, a window or an area with microphone, system audio (on Linux) and an optional webcam.
+- **Record** the screen, a window or an area with microphone, system audio and an optional webcam.
 - **Edit video**: trim, cut, timed markups, zooms, a smooth cursor, speed sections, captions from speech, step notes, music and subtitles, and export to MP4, WebM or GIF.
 - **Share** with [nearby phones and computers](../docs/sharing/) over Wi-Fi with Quick Share, a QR code or AirDrop.
 - **Automate** everything with [`snaptern-cli`](../docs/cli/) and the [MCP server](../docs/mcp-server/) for AI agents.

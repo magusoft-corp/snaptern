@@ -318,6 +318,55 @@ struct RawTrack<'a> {
     presses: Vec<(f64, u8)>,
     /// Source times at which the button state changes.
     transitions: Vec<f64>,
+    /// Where the last lookups landed: timelines query times in order, so the next answer
+    /// is usually at or just after the previous one (see [`Hint`]).
+    pos_hint: Hint,
+    sample_hint: Hint,
+    press_hint: Hint,
+    transition_hint: Hint,
+}
+
+/// Remembers the last index found in a sorted list, so lookups for increasing times step
+/// forward instead of searching the whole list; other lookups fall back to a binary search.
+/// Gives the same answer as `partition_point`; a hint made with `ordered: false` (a track
+/// whose times go back somewhere) always searches, as before.
+struct Hint {
+    last: std::cell::Cell<usize>,
+    ordered: bool,
+}
+
+impl Hint {
+    fn new(ordered: bool) -> Self {
+        Self {
+            last: std::cell::Cell::new(0),
+            ordered,
+        }
+    }
+
+    /// `list.partition_point(pred)`.
+    fn partition_point<T>(&self, list: &[T], pred: impl Fn(&T) -> bool) -> usize {
+        const STEPS: usize = 16;
+        if !self.ordered {
+            return list.partition_point(pred);
+        }
+        let mut i = self.last.get().min(list.len());
+        // The answer is at or after `i` only when everything before `i` matches.
+        if i == 0 || pred(&list[i - 1]) {
+            let mut steps = 0;
+            while i < list.len() && pred(&list[i]) {
+                i += 1;
+                steps += 1;
+                if steps == STEPS {
+                    i += list[i..].partition_point(&pred);
+                    break;
+                }
+            }
+        } else {
+            i = list[..i].partition_point(&pred);
+        }
+        self.last.set(i);
+        i
+    }
 }
 
 impl<'a> RawTrack<'a> {
@@ -332,6 +381,7 @@ impl<'a> RawTrack<'a> {
         } else {
             1.0
         };
+        let ordered = track.samples.windows(2).all(|w| w[0].t <= w[1].t);
         let mut presses = Vec::new();
         let mut transitions = Vec::new();
         let mut prev = 0u8;
@@ -351,22 +401,27 @@ impl<'a> RawTrack<'a> {
             sy,
             presses,
             transitions,
+            pos_hint: Hint::new(ordered),
+            sample_hint: Hint::new(ordered),
+            press_hint: Hint::new(ordered),
+            transition_hint: Hint::new(ordered),
         }
     }
 
     /// Index of the last sample at or before `t` (0 when `t` precedes every sample).
-    fn index(&self, t: f64) -> usize {
-        self.samples.partition_point(|s| s.t <= t).saturating_sub(1)
+    fn index(&self, hint: &Hint, t: f64) -> usize {
+        hint.partition_point(self.samples, |s| s.t <= t)
+            .saturating_sub(1)
     }
 
     fn sample(&self, t: f64) -> &CursorSample {
-        &self.samples[self.index(t)]
+        &self.samples[self.index(&self.sample_hint, t)]
     }
 
     /// Position at source time `t`. Samples are stored only on change, so the cursor holds
     /// still between samples and moves over at most the last 1/30 s before the next one.
     fn pos(&self, t: f64) -> (f32, f32) {
-        let i = self.index(t);
+        let i = self.index(&self.pos_hint, t);
         let a = &self.samples[i];
         let (mut x, mut y) = (a.x, a.y);
         if let Some(b) = self.samples.get(i + 1)
@@ -393,18 +448,18 @@ impl<'a> RawTrack<'a> {
 
     /// Distance in seconds from `t` to the nearest button transition.
     fn transition_distance(&self, t: f64) -> f64 {
-        nearest_distance(&self.transitions, t)
+        nearest_distance(&self.transitions, t, &self.transition_hint)
     }
 
     /// Latest press at or before `t`.
     fn last_press(&self, t: f64) -> Option<(f64, u8)> {
-        let i = self.presses.partition_point(|p| p.0 <= t);
+        let i = self.press_hint.partition_point(&self.presses, |p| p.0 <= t);
         i.checked_sub(1).map(|i| self.presses[i])
     }
 }
 
-fn nearest_distance(times: &[f64], t: f64) -> f64 {
-    let i = times.partition_point(|&x| x < t);
+fn nearest_distance(times: &[f64], t: f64, hint: &Hint) -> f64 {
+    let i = hint.partition_point(times, |&x| x < t);
     let mut d = f64::INFINITY;
     if let Some(&x) = times.get(i) {
         d = d.min(x - t);
@@ -557,10 +612,19 @@ impl CameraTrack {
         };
         let mut cy = cx;
         let mut prev_instant = false;
+        // Source time only grows with `k`: zooms that ended can be skipped for good, and
+        // only those already started are candidates (the first match wins, as before).
+        let (mut ended, mut started) = (0, 0);
         for k in 0..n {
             let t = k as f64 / MOTION_HZ;
             let s = piece_output_to_source(&pieces, project.trim_start, t);
-            let active = zooms.iter().position(|z| s >= z.start && s < z.end);
+            while ended < zooms.len() && zooms[ended].end <= s {
+                ended += 1;
+            }
+            while started < zooms.len() && zooms[started].start <= s {
+                started += 1;
+            }
+            let active = (ended..started).find(|&i| s >= zooms[i].start && s < zooms[i].end);
             let (target_scale, fx, fy, instant) = match active {
                 None => (1.0, 0.5, 0.5, false),
                 Some(i) => {
@@ -845,8 +909,11 @@ impl CursorPath {
             return CursorPath::default();
         }
         let filtered = CursorTrack {
+            version: track.version,
+            width: track.width,
+            height: track.height,
             samples: remove_shakes(track),
-            ..track.clone()
+            cursor_in_video: track.cursor_in_video,
         };
         let raw = RawTrack::new(&filtered, project);
         let exact = RawTrack::new(track, project);
@@ -1029,6 +1096,27 @@ mod tests {
     use super::*;
     use crate::cursor::CURSOR_TRACK_VERSION;
     use crate::video::{CursorMode, SpeedSegment};
+
+    #[test]
+    fn hinted_lookups_match_a_binary_search() {
+        let sorted: Vec<f64> = (0..200).map(|i| f64::from(i / 3)).collect();
+        let shuffled = [0.0, 2.0, 1.0, 3.0];
+        for (list, ordered) in [(&sorted[..], true), (&shuffled[..], false)] {
+            let hint = Hint::new(ordered);
+            let queries = (0..400).map(|i| f64::from(i) * 0.2 - 3.0);
+            for t in queries
+                .clone()
+                .chain(queries.rev())
+                .chain([1.0, 70.0, 0.5, 1.0])
+            {
+                assert_eq!(
+                    hint.partition_point(list, |&x| x <= t),
+                    list.partition_point(|&x| x <= t),
+                    "t = {t}"
+                );
+            }
+        }
+    }
 
     fn project(duration: f64) -> VideoProject {
         VideoProject::new("a.mp4".into(), duration, 1920, 1080)
