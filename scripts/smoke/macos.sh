@@ -33,6 +33,10 @@ PY
 # --- 1. Bundle declares image documents.
 /usr/libexec/PlistBuddy -c 'Print :CFBundleDocumentTypes:0:LSItemContentTypes' "$app/Contents/Info.plist" | grep -q public.png
 check $? "Info.plist registers PNG documents"
+for key in NSCameraUsageDescription NSMicrophoneUsageDescription NSScreenCaptureUsageDescription; do
+    /usr/libexec/PlistBuddy -c "Print :$key" "$app/Contents/Info.plist" >/dev/null 2>&1
+    check $? "Info.plist has $key"
+done
 
 # --- 2. First launch: welcome window; Get Started registers the launch agent.
 rm -f ~/Library/LaunchAgents/Snaptern.plist

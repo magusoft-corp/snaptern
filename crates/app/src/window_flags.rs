@@ -16,6 +16,9 @@ pub struct Flags {
     pub tool_window: bool,
     /// Draw the content under a transparent titlebar, traffic lights over it (macOS).
     pub transparent_titlebar: bool,
+    /// A transparent window that draws its own drop shadow. macOS would otherwise add its
+    /// window shadow around every visible pixel, which outlines the faint shadow edge.
+    pub draws_own_shadow: bool,
 }
 
 impl Flags {
@@ -24,12 +27,14 @@ impl Flags {
         hidden_from_capture: true,
         tool_window: true,
         transparent_titlebar: false,
+        draws_own_shadow: true,
     };
     pub const TOAST: Flags = Flags {
         inactive: true,
         hidden_from_capture: true,
         tool_window: true,
         transparent_titlebar: false,
+        draws_own_shadow: true,
     };
 }
 
@@ -40,6 +45,7 @@ thread_local! {
             hidden_from_capture: false,
             tool_window: false,
             transparent_titlebar: false,
+            draws_own_shadow: false,
         })
     };
 }
@@ -87,6 +93,11 @@ pub fn install_backend() {
                     .with_titlebar_transparent(true)
                     .with_fullsize_content_view(true)
                     .with_title_hidden(true);
+            }
+            #[cfg(target_os = "macos")]
+            if flags.draws_own_shadow {
+                use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
+                attrs = attrs.with_has_shadow(false);
             }
             attrs
         })

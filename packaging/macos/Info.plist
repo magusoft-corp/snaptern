@@ -24,6 +24,8 @@
     <string>public.app-category.graphics-design</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Snaptern uses your camera when you enable the webcam in a screen recording.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Snaptern uses your microphone when you enable narration in a screen recording.</string>
     <key>NSScreenCaptureUsageDescription</key>
