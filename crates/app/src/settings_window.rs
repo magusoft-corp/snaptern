@@ -171,6 +171,7 @@ const WINDOW_FLAGS: Flags = Flags {
     hidden_from_capture: false,
     tool_window: false,
     transparent_titlebar: true,
+    draws_own_shadow: false,
 };
 
 const LICENSES: [(&str, &str); 21] = [
