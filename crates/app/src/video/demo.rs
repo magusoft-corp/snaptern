@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Controls hovered for the tooltip shots (logical px in the 1200 × 760 window).
-pub(super) const TOOL_ARROW: (f32, f32) = (365.0, 26.0);
+pub(super) const TOOL_ARROW: (f32, f32) = (349.0, 26.0);
 pub(super) const PLAY: (f32, f32) = (579.0, 535.0);
 pub(super) const RESTORE: (f32, f32) = (521.0, 618.0);
 pub(super) const EXPORT: (f32, f32) = (1143.0, 26.0);
@@ -176,6 +176,23 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     editor.sync_all();
     editor.render_preview();
     shot("video", w.window(), 1200, 760);
+
+    // Moving the rectangle onto the centre line with the grid on.
+    {
+        editor.state.borrow_mut().grid = true;
+        w.set_show_grid(true);
+        let snap = Some(14.0);
+        editor.canvas_press(Point::new(290.0, 250.0), 19.0, snap);
+        editor.canvas_drag(Point::new(580.0, 255.0), snap);
+        editor.render_preview();
+        shot("video-guides", w.window(), 1200, 760);
+        editor.canvas_release(Point::new(580.0, 255.0), 19.0);
+        editor.undo(false);
+        editor.state.borrow_mut().grid = false;
+        w.set_show_grid(false);
+        editor.sync_all();
+        editor.render_preview();
+    }
 
     // Tooltips, hovered with real pointer events: they draw above the canvas and the
     // timeline and stay inside the window.

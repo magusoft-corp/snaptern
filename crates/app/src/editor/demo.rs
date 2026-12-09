@@ -178,6 +178,31 @@ pub fn shots(app: &Rc<App>, shot: crate::shots::Shot) {
     prepare(&win);
     shot("editor-annotated", win.window.window(), W, H);
 
+    // Smart guides while moving the rectangle onto the centre, then with the grid on
+    // while lining its left edge up with the ellipse.
+    for (name, grid, to) in [
+        ("editor-guides", false, Point::new(613.0, 500.0)),
+        ("editor-grid", true, Point::new(523.0, 575.0)),
+    ] {
+        let from = Point::new(860.0, 375.0);
+        {
+            let mut ed = win.ed.borrow_mut();
+            ed.set_tool(Tool::Select);
+            ed.grid = grid;
+            ed.snap_tol = win.view.borrow().canvas_len(super::SNAP_DISTANCE);
+            let m = Mods::default();
+            ed.pointer_down(from, 4.0, m);
+            ed.pointer_move(to, m);
+        }
+        prepare(&win);
+        shot(name, win.window.window(), W, H);
+        let mut ed = win.ed.borrow_mut();
+        ed.pointer_up(to, Mods::default());
+        ed.undo();
+        ed.grid = false;
+        ed.set_tool(Tool::Rect);
+    }
+
     // Inline text editing.
     {
         let mut ed = win.ed.borrow_mut();

@@ -23,13 +23,14 @@ use crate::settings_window::{
     display_path, existing_ancestor, reveal_in_folder, reveal_label, track_appearance,
 };
 use crate::tooltip::Tooltips;
-use crate::{VideoCut, VideoHandle, VideoMarkup, VideoTick, VideoWindow, VideoZoomRow};
+use crate::{VideoCut, VideoHandle, VideoLine, VideoMarkup, VideoTick, VideoWindow, VideoZoomRow};
 use decoder::{Decoder, Event, Job};
 use image::RgbaImage;
 use slint::platform::Key;
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use snaptern_core::cursor::{self, Click, CursorTrack};
+use snaptern_core::snap::{Axis, Guide, Snapper, grid_lines, grid_spacing};
 use snaptern_core::video::{ClickEffect, ExportOptions, VideoFormat, VideoProject};
 use snaptern_core::{Annotation, AnnotationId, Color, Point, Rect, Shape, Style, TimeRange};
 use snaptern_media::{ExportMethod, MediaError, MediaInfo};
@@ -89,9 +90,20 @@ impl Tool {
 
 #[derive(Debug, Clone, Copy)]
 enum Drag {
-    Create { id: AnnotationId, origin: Point },
-    Move { id: AnnotationId, last: Point },
-    Handle { id: AnnotationId, index: usize },
+    Create {
+        id: AnnotationId,
+        origin: Point,
+    },
+    /// `moved` is how far the markup has moved since the press at `start`, after snapping.
+    Move {
+        id: AnnotationId,
+        start: Point,
+        moved: Point,
+    },
+    Handle {
+        id: AnnotationId,
+        index: usize,
+    },
 }
 
 struct ExportJob {
@@ -124,6 +136,10 @@ struct State {
     color: Color,
     selected: Option<AnnotationId>,
     drag: Option<Drag>,
+    /// Smart guides the markup being dragged lines up with (project pixels).
+    guides: Vec<Guide>,
+    /// Show the grid and snap markups to it.
+    grid: bool,
     lanes: HashMap<AnnotationId, i32>,
     mark_in: Option<f64>,
     mark_out: Option<f64>,
@@ -138,6 +154,23 @@ struct State {
     exported: Option<PathBuf>,
     /// The project as loaded or last exported (None until the video is loaded).
     saved: Option<VideoProject>,
+}
+
+/// What a dragged markup snaps to: the frame, the other markups showing now and the grid.
+fn snapper(st: &State, exclude: Option<AnnotationId>) -> Snapper {
+    let canvas = Rect::new(
+        0.0,
+        0.0,
+        st.project.width.max(1) as f32,
+        st.project.height.max(1) as f32,
+    );
+    let others = st
+        .project
+        .markups
+        .iter()
+        .filter(|m| Some(m.id) != exclude && m.is_visible_at(Some(st.position)))
+        .map(model::snap_bounds);
+    Snapper::new(canvas, others, st.grid.then(|| grid_spacing(canvas)))
 }
 
 impl State {
@@ -160,6 +193,8 @@ impl State {
             color: COLORS[0],
             selected: None,
             drag: None,
+            guides: Vec::new(),
+            grid: false,
             lanes: HashMap::new(),
             mark_in: None,
             mark_out: None,
@@ -362,6 +397,8 @@ impl Editor {
         window.set_mac(cfg!(target_os = "macos"));
         window.set_rate_text(model::format_rate(1.0).into());
         window.set_loading(true);
+        let grid = app.settings.borrow().show_grid;
+        window.set_show_grid(grid);
         let tips = Tooltips::new(&window);
         window.on_tip_hover({
             let weak = Rc::downgrade(&tips);
@@ -396,7 +433,10 @@ impl Editor {
             window,
             markups,
             cuts,
-            state: RefCell::new(State::new(path.to_path_buf())),
+            state: RefCell::new(State {
+                grid,
+                ..State::new(path.to_path_buf())
+            }),
             style: RefCell::new(style::Styling::new(decode)),
             zoom_rows,
             speed_rows,
@@ -981,6 +1021,7 @@ impl Editor {
 
     /// Selection frame and handles over the player (hidden while the markup isn't on screen).
     fn sync_selection(&self) {
+        self.sync_guides();
         let st = self.state.borrow();
         let w = &self.window;
         let (pw, ph) = (
@@ -1224,6 +1265,56 @@ impl Editor {
     }
 
     /// Click ripples on or off (undoable, like any other edit).
+    fn toggle_grid(&self) {
+        let on = {
+            let mut st = self.state.borrow_mut();
+            st.grid = !st.grid;
+            st.grid
+        };
+        self.app.settings.borrow_mut().show_grid = on;
+        self.app.save_settings();
+        self.window.set_show_grid(on);
+        self.sync_selection();
+    }
+
+    /// Pushes the grid and the smart guides of the markup being dragged to the preview.
+    fn sync_guides(&self) {
+        let st = self.state.borrow();
+        let w = &self.window;
+        let (pw, ph) = (
+            st.project.width.max(1) as f32,
+            st.project.height.max(1) as f32,
+        );
+        let line = |a: Point, b: Point| {
+            let (x1, y1) = self.source_to_view(a.x / pw, a.y / ph);
+            let (x2, y2) = self.source_to_view(b.x / pw, b.y / ph);
+            let (x1, x2) = (x1.min(x2).max(0.0), x1.max(x2).min(1.0));
+            let (y1, y2) = (y1.min(y2).max(0.0), y1.max(y2).min(1.0));
+            (x1 <= x2 && y1 <= y2).then_some(VideoLine { x1, y1, x2, y2 })
+        };
+        let mut grid = Vec::new();
+        if st.grid && st.loaded && !st.playing {
+            let canvas = Rect::new(0.0, 0.0, pw, ph);
+            let spacing = grid_spacing(canvas);
+            for x in grid_lines(0.0, pw, spacing) {
+                grid.extend(line(Point::new(x, 0.0), Point::new(x, ph)));
+            }
+            for y in grid_lines(0.0, ph, spacing) {
+                grid.extend(line(Point::new(0.0, y), Point::new(pw, y)));
+            }
+        }
+        let guides: Vec<VideoLine> = st
+            .guides
+            .iter()
+            .filter_map(|g| match g.axis {
+                Axis::Vertical => line(Point::new(g.at, g.from), Point::new(g.at, g.to)),
+                Axis::Horizontal => line(Point::new(g.from, g.at), Point::new(g.to, g.at)),
+            })
+            .collect();
+        w.set_grid_lines(ModelRc::from(grid.as_slice()));
+        w.set_guide_lines(ModelRc::from(guides.as_slice()));
+    }
+
     fn toggle_clicks(&self) {
         {
             let mut st = self.state.borrow_mut();
@@ -1286,7 +1377,7 @@ impl Editor {
         id
     }
 
-    fn canvas_pointer(&self, kind: i32, x: f32, y: f32, display_width: f32) {
+    fn canvas_pointer(&self, kind: i32, x: f32, y: f32, display_width: f32, free: bool) {
         let (x, y) = self.view_to_source(x, y);
         let (point, tolerance) = {
             let st = self.state.borrow();
@@ -1300,14 +1391,16 @@ impl Editor {
                 8.0 * w / display_width.max(1.0),
             )
         };
+        // Six points on screen, unless Alt places it freely.
+        let snap = (!free).then_some(tolerance * 0.75);
         match kind {
-            0 => self.canvas_press(point, tolerance),
-            1 => self.canvas_drag(point),
+            0 => self.canvas_press(point, tolerance, snap),
+            1 => self.canvas_drag(point, snap),
             _ => self.canvas_release(point, tolerance),
         }
     }
 
-    fn canvas_press(&self, p: Point, tolerance: f32) {
+    fn canvas_press(&self, p: Point, tolerance: f32, snap: Option<f32>) {
         self.pause();
         if self.state.borrow().text_at.is_some() {
             self.cancel_text();
@@ -1335,7 +1428,11 @@ impl Editor {
                             .find(|m| {
                                 m.is_visible_at(Some(st.position)) && m.hit_test(p, tolerance)
                             })
-                            .map(|m| Drag::Move { id: m.id, last: p })
+                            .map(|m| Drag::Move {
+                                id: m.id,
+                                start: p,
+                                moved: Point::default(),
+                            })
                     })
                 };
                 // A second press on the same text markup reopens it for editing.
@@ -1415,6 +1512,14 @@ impl Editor {
             Tool::Arrow | Tool::Rect | Tool::Highlight | Tool::Blur => {
                 self.begin_gesture();
                 let mut st = self.state.borrow_mut();
+                let p = match snap.filter(|_| tool != Tool::Highlight) {
+                    Some(tol) => {
+                        let s = snapper(&st, None).snap_point(p, tol);
+                        st.guides = s.guides;
+                        p.offset(s.dx, s.dy)
+                    }
+                    None => p,
+                };
                 let (shape, style) = match tool {
                     Tool::Arrow => (
                         Shape::Arrow {
@@ -1452,11 +1557,38 @@ impl Editor {
         self.render_preview();
     }
 
-    fn canvas_drag(&self, p: Point) {
+    fn canvas_drag(&self, p: Point, snap: Option<f32>) {
         {
             let mut st = self.state.borrow_mut();
             let Some(drag) = st.drag else { return };
             let (Drag::Create { id, .. } | Drag::Move { id, .. } | Drag::Handle { id, .. }) = drag;
+            let Some(markup) = st.project.markups.iter().find(|m| m.id == id) else {
+                return;
+            };
+            let freehand = matches!(markup.shape, Shape::Highlighter { .. });
+            let bounds = model::snap_bounds(markup);
+            let (p, delta) = match (snap, drag) {
+                (Some(tol), Drag::Move { start, moved, .. }) => {
+                    let want = Point::new(p.x - start.x, p.y - start.y);
+                    let r = bounds.translate(want.x - moved.x, want.y - moved.y);
+                    let s = snapper(&st, Some(id)).snap_rect(r, tol);
+                    st.guides = s.guides;
+                    (p, Some(want.offset(s.dx, s.dy)))
+                }
+                (None, Drag::Move { start, .. }) => {
+                    st.guides.clear();
+                    (p, Some(Point::new(p.x - start.x, p.y - start.y)))
+                }
+                (Some(tol), _) if !freehand => {
+                    let s = snapper(&st, Some(id)).snap_point(p, tol);
+                    st.guides = s.guides;
+                    (p.offset(s.dx, s.dy), None)
+                }
+                _ => {
+                    st.guides.clear();
+                    (p, None)
+                }
+            };
             let Some(markup) = st.project.markups.iter_mut().find(|m| m.id == id) else {
                 return;
             };
@@ -1473,9 +1605,14 @@ impl Editor {
                     }
                     _ => {}
                 },
-                Drag::Move { last, .. } => {
-                    markup.translate(p.x - last.x, p.y - last.y);
-                    st.drag = Some(Drag::Move { id, last: p });
+                Drag::Move { start, moved, .. } => {
+                    let total = delta.unwrap_or(moved);
+                    markup.translate(total.x - moved.x, total.y - moved.y);
+                    st.drag = Some(Drag::Move {
+                        id,
+                        start,
+                        moved: total,
+                    });
                 }
                 Drag::Handle { index, .. } => {
                     let index = markup.move_handle(index, p);
@@ -1490,6 +1627,7 @@ impl Editor {
     fn canvas_release(&self, p: Point, tolerance: f32) {
         let created = {
             let mut st = self.state.borrow_mut();
+            st.guides.clear();
             let Some(drag) = st.drag.take() else { return };
             match drag {
                 // A click without a drag draws nothing.
@@ -1736,6 +1874,7 @@ impl Editor {
                 "z" => self.undo(false),
                 "y" => self.undo(true),
                 "e" => self.open_export(),
+                "'" => self.toggle_grid(),
                 "w" => self.close(),
                 "q" => self.app.quit(),
                 _ => return false,
@@ -2297,8 +2436,9 @@ fn connect(editor: &Rc<Editor>) {
         done
     ));
     on!(on_cut_selection, |e| e.cut_selection());
-    on!(on_canvas_pointer, |e, kind, x, y, display_width| e
-        .canvas_pointer(kind, x, y, display_width));
+    on!(on_canvas_pointer, |e, kind, x, y, display_width, free| e
+        .canvas_pointer(kind, x, y, display_width, free));
+    on!(on_toggle_grid, |e| e.toggle_grid());
     on!(on_text_committed, |e, text| e.commit_text(&text));
     on!(on_text_cancelled, |e| e.cancel_text());
     on!(on_export_options_changed, |e| e.open_export());
@@ -2459,6 +2599,40 @@ mod tests {
         assert_eq!((key.as_str(), on), ("tool:1", true));
         assert!(x <= px && px <= x + width && y <= py && py <= y + height);
         assert_eq!((events[1].0.as_str(), events[1].1), ("tool:1", false));
+    }
+
+    #[test]
+    fn markups_snap_to_the_frame_and_to_markups_showing_now() {
+        let mut st = State::new(PathBuf::from("clip.mp4"));
+        st.project.width = 1920;
+        st.project.height = 1080;
+        let rect = |x, y| Shape::Rect {
+            rect: Rect::new(x, y, 200.0, 100.0),
+            corner_radius: 0.0,
+        };
+        let mut showing = Annotation::new(1, rect(100.0, 100.0), Style::default());
+        showing.time = Some(TimeRange {
+            start: 0.0,
+            end: 5.0,
+        });
+        let mut later = Annotation::new(2, rect(600.0, 600.0), Style::default());
+        later.time = Some(TimeRange {
+            start: 8.0,
+            end: 9.0,
+        });
+        st.project.markups = vec![showing, later];
+        st.position = 2.0;
+        let snapper = snapper(&st, None);
+        // Onto the frame's centre line.
+        assert_eq!(
+            snapper
+                .snap_rect(Rect::new(855.0, 400.0, 200.0, 50.0), 8.0)
+                .dx,
+            5.0
+        );
+        // Onto the left edge of the markup showing now, not the one shown later.
+        assert_eq!(snapper.snap_point(Point::new(104.0, 900.0), 8.0).dx, -4.0);
+        assert_eq!(snapper.snap_point(Point::new(604.0, 900.0), 8.0).dx, 0.0);
     }
 
     #[test]

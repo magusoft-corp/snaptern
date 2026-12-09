@@ -27,6 +27,14 @@ export struct VideoHandle {
     y: float,
 }
 
+// A horizontal or vertical line, 0–1 inside the preview frame.
+export struct VideoLine {
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+}
+
 component SheetRow inherits Rectangle {
     in property <string> label;
     height: 32px;
@@ -99,6 +107,9 @@ export component VideoWindow inherits Window {
     in property <float> selection-width;
     in property <float> selection-height;
     in property <[VideoHandle]> handles;
+    in property <[VideoLine]> grid-lines;
+    in property <[VideoLine]> guide-lines;
+    in property <bool> show-grid;
     in property <bool> text-edit-visible;
     in property <float> text-edit-x;
     in property <float> text-edit-y;
@@ -308,8 +319,9 @@ export component VideoWindow inherits Window {
     callback cut-time(index: int, start: float, end: float, final: bool);
     callback mark(out: bool);
     callback cut-selection();
-    // kind: 0 = press, 1 = drag, 2 = release; x/y are 0–1 inside the frame.
-    callback canvas-pointer(kind: int, x: float, y: float, display-width: float);
+    // kind: 0 = press, 1 = drag, 2 = release; x/y are 0–1 inside the frame; `free` (Alt
+    // held) places without snapping.
+    callback canvas-pointer(kind: int, x: float, y: float, display-width: float, free: bool);
     callback text-committed(text: string);
     callback text-cancelled();
     // Returns true when the key was handled.
@@ -326,6 +338,7 @@ export component VideoWindow inherits Window {
     callback toggle-mute();
     callback cycle-rate();
     callback toggle-clicks();
+    callback toggle-grid();
     // A click on empty timeline space: clear the markup selection.
     callback deselect();
     callback close-requested();
@@ -476,6 +489,19 @@ export component VideoWindow inherits Window {
                             }
                         }
 
+                        VerticalLayout {
+                            alignment: center;
+                            ToolButton {
+                                icon: @image-url("icons/grid-3x3.svg");
+                                tooltip: "Show Grid";
+                                external-tip: true;
+                                hover-changed(h) => { root.tip-hover("grid", h, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                                checked: root.show-grid;
+                                enabled: root.ready;
+                                clicked => { root.toggle-grid(); }
+                            }
+                        }
+
                         if root.has-clicks: Rectangle {
                             width: 6px;
                         }
@@ -595,17 +621,16 @@ export component VideoWindow inherits Window {
                         TouchArea {
                             mouse-cursor: root.tool == 0 ? default : crosshair;
                             pointer-event(event) => {
-                                if (event.button == PointerEventButton.left) {
-                                    if (event.kind == PointerEventKind.down) {
-                                        root.canvas-pointer(0, self.mouse-x / self.width, self.mouse-y / self.height, self.width / 1px);
-                                    } else if (event.kind == PointerEventKind.up) {
-                                        root.canvas-pointer(2, self.mouse-x / self.width, self.mouse-y / self.height, self.width / 1px);
+                                if (event.kind == PointerEventKind.move) {
+                                    if (self.pressed) {
+                                        root.canvas-pointer(1, self.mouse-x / self.width, self.mouse-y / self.height, self.width / 1px, event.modifiers.alt);
                                     }
-                                }
-                            }
-                            moved => {
-                                if (self.pressed) {
-                                    root.canvas-pointer(1, self.mouse-x / self.width, self.mouse-y / self.height, self.width / 1px);
+                                } else if (event.button == PointerEventButton.left) {
+                                    if (event.kind == PointerEventKind.down) {
+                                        root.canvas-pointer(0, self.mouse-x / self.width, self.mouse-y / self.height, self.width / 1px, event.modifiers.alt);
+                                    } else if (event.kind == PointerEventKind.up) {
+                                        root.canvas-pointer(2, self.mouse-x / self.width, self.mouse-y / self.height, self.width / 1px, event.modifiers.alt);
+                                    }
                                 }
                             }
                         }
@@ -620,6 +645,22 @@ export component VideoWindow inherits Window {
                             frame-width: root.zoom-frame-width;
                             frame-height: root.zoom-frame-height;
                             moved(x, y, final) => { root.zoom-point(x, y, final); }
+                        }
+
+                        for line in root.grid-lines: Rectangle {
+                            x: line.x1 * parent.width;
+                            y: line.y1 * parent.height;
+                            width: max(1px, (line.x2 - line.x1) * parent.width);
+                            height: max(1px, (line.y2 - line.y1) * parent.height);
+                            background: #ffffff38;
+                        }
+
+                        for line in root.guide-lines: Rectangle {
+                            x: line.x1 * parent.width;
+                            y: line.y1 * parent.height;
+                            width: max(1px, (line.x2 - line.x1) * parent.width);
+                            height: max(1px, (line.y2 - line.y1) * parent.height);
+                            background: #ff2d92;
                         }
 
                         if root.selection-visible: Rectangle {
@@ -1463,6 +1504,8 @@ export component VideoWindow inherits Window {
                     { keys: "Return", what: "Open the selected zoom's settings" },
                     { keys: root.mac ? "⌘Z  ⇧⌘Z" : "Ctrl+Z  Ctrl+Shift+Z", what: "Undo, redo" },
                     { keys: root.mac ? "⌘E" : "Ctrl+E", what: "Export" },
+                    { keys: root.mac ? "⌘'" : "Ctrl+'", what: "Show or hide the grid" },
+                    { keys: root.mac ? "⌥ + drag" : "Alt + drag", what: "Move a markup without snapping to guides" },
                 ]: HorizontalLayout {
                     spacing: 12px;
                     height: 24px;

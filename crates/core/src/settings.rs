@@ -280,6 +280,8 @@ pub struct Settings {
     pub ocr_join_lines: bool,
     pub ocr_languages: Vec<String>,
     pub use_physical_pixels: bool,
+    /// Show the grid in the image and video editors and snap shapes to it.
+    pub show_grid: bool,
     pub launch_at_login: bool,
     pub counter: u32,
     pub default_stroke_width: f32,
@@ -365,6 +367,7 @@ impl Default for Settings {
             ocr_join_lines: false,
             ocr_languages: vec!["en".into(), "latin".into()],
             use_physical_pixels: false,
+            show_grid: false,
             launch_at_login: true,
             counter: 0,
             default_stroke_width: 8.0,

@@ -57,6 +57,8 @@ During a countdown or a scrolling capture, Esc cancels; Return finishes a scroll
 | Shortcut | Action |
 |---|---|
 | Shift (while drawing) | Lines at 45°, square shapes |
+| Alt (while dragging) | Place without snapping to guides or the grid |
+| Cmd+' | Show or hide the grid |
 | Cmd+Z / Shift+Cmd+Z | Undo / redo |
 | Cmd+C | Copy the selected text, the selected markup or the image |
 | Cmd+A | Select all recognized text (Select tool) |
@@ -97,6 +99,8 @@ During a countdown or a scrolling capture, Esc cancels; Return finishes a scroll
 | ? | Show the keyboard shortcuts |
 | Cmd+Z / Shift+Cmd+Z | Undo, redo |
 | Cmd+E | Export |
+| Cmd+' | Show or hide the grid |
+| Alt (while dragging) | Place a markup without snapping |
 
 ## Pinned screenshots
 

@@ -54,6 +54,8 @@ Snaptern is also an image viewer: open an image (**Open…** in Home, or drop it
 | C | Crop | I | Color picker |
 
 Shift keeps lines at 45° and shapes square.
+Moving, drawing or resizing a shape snaps it to the centre and edges of the image and to the edges and centres of other shapes; a pink guide line shows what it lines up with, and Alt places it freely.
+**Show Grid** (**Cmd+'**, also in **More** and the right-click menu) adds a grid laid out from the centre that shapes snap to; it is never exported.
 Drag the handles just outside a selected shape to resize it; a corner dragged past the opposite edge flips the shape.
 Pen, highlighter and step always draw, even over a selected shape.
 The inspector on the right sets color, width, fill, opacity, line style, hand-drawn style and shadow.
@@ -74,6 +76,7 @@ When a recording stops, it opens in the video editor; **Keyboard Shortcuts** in 
 Drag the yellow handles to trim it.
 Mark a range with **I** and **O**, then press **X** to cut it out.
 Add arrows, boxes, text, highlights, blur or steps and drag their timeline bars to set when they show.
+Markups snap to the centre and edges of the video and to the other markups showing at that moment; Alt places one freely, and the grid button in the toolbar (**Cmd+'**) adds a grid to snap to.
 Click the zoom lane under the timeline to zoom in at that moment, or the speed lane to speed up a stretch (double-click the section to change its speed).
 The inspector's tabs set the **Backdrop**, **Zoom** (including **Add Zooms from Clicks**), a smooth **Cursor** with click effects, **Overlays** and **Audio**.
 Zooms magnify only the video and keep the backdrop still; set **Zoom into** to **Whole frame** to zoom both.

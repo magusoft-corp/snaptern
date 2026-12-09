@@ -52,6 +52,11 @@ export component EditorWindow inherits Window {
     in property <bool> has-color-area;
     in property <EdRect> color-area;
     in property <EdTextEdit> text-edit;
+    // SVG path commands in canvas-widget pixels: grid lines, and the smart guides the shape
+    // being dragged lines up with.
+    in property <string> grid-path;
+    in property <string> guide-path;
+    in property <bool> show-grid;
     in-out property <string> edit-text;
 
     // ----- toolbar / status -----
@@ -517,6 +522,13 @@ export component EditorWindow inherits Window {
                                 icon: @image-url("icons/crop.svg");
                                 activated => { root.tool-clicked(15); }
                             }
+                            MenuItem {
+                                title: "Show Grid";
+                                icon: @image-url("icons/grid-3x3.svg");
+                                checkable: true;
+                                checked: root.show-grid;
+                                activated => { root.action("toggle-grid"); }
+                            }
                             MenuSeparator { }
                             MenuItem {
                                 title: "Open Containing Folder";
@@ -591,6 +603,26 @@ export component EditorWindow inherits Window {
                             height: root.backdrop-view.cap-rect.h;
                             source: root.backdrop-view.cap;
                             image-fit: fill;
+                        }
+
+                        // Grid and smart guides.
+                        if root.grid-path != "": Path {
+                            width: parent.width;
+                            height: parent.height;
+                            viewbox-width: self.width / 1px;
+                            viewbox-height: self.height / 1px;
+                            commands: root.grid-path;
+                            stroke: Theme.dark ? #ffffff3d : #0000003d;
+                            stroke-width: 1px;
+                        }
+                        if root.guide-path != "": Path {
+                            width: parent.width;
+                            height: parent.height;
+                            viewbox-width: self.width / 1px;
+                            viewbox-height: self.height / 1px;
+                            commands: root.guide-path;
+                            stroke: #ff2d92;
+                            stroke-width: 1px;
                         }
 
                         // OCR search matches.
@@ -832,6 +864,12 @@ export component EditorWindow inherits Window {
                                     title: "Send to Back";
                                     enabled: root.has-selection;
                                     activated => { root.action("send-to-back"); }
+                                }
+                                MenuItem {
+                                    title: "Show Grid";
+                                    checkable: true;
+                                    checked: root.show-grid;
+                                    activated => { root.action("toggle-grid"); }
                                 }
                                 MenuSeparator { }
                                 MenuItem {

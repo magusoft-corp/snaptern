@@ -193,9 +193,9 @@ fn video_perf() {
     });
     editor.markup_time(34, 99.0, 104.0, true);
     time("markup move drag step", 30, |i| {
-        editor.canvas_pointer(0, 0.3, 0.3, 800.0);
-        editor.canvas_pointer(1, 0.3 + i as f32 * 0.001, 0.3, 800.0);
-        editor.canvas_pointer(2, 0.3 + i as f32 * 0.001, 0.3, 800.0);
+        editor.canvas_pointer(0, 0.3, 0.3, 800.0, false);
+        editor.canvas_pointer(1, 0.3 + i as f32 * 0.001, 0.3, 800.0, false);
+        editor.canvas_pointer(2, 0.3 + i as f32 * 0.001, 0.3, 800.0, false);
     });
     time("undo", 10, |_| editor.undo(false));
     time("window render", 10, |_| {
