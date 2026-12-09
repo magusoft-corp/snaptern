@@ -14,7 +14,7 @@ It is free and open source under the GNU GPL v3.
 
 - **Capture** an area, a freeform shape, a window, the full screen or a scrolling page, with a delay timer, repeat-last-area, magnifier loupe and pixel-precise selection.
 - **Quick markup** right on the frozen screen, then copy, save, pin, OCR or record that area.
-- **Annotate** with arrows (straight or curved), lines, shapes, pen with shape recognition, highlighter, text, numbered steps, blur, pixelate, redact, spotlight, magnifier and ruler; hand-drawn style, shadows and line styles.
+- **Annotate** with arrows (straight or curved), lines, shapes, pen with shape recognition, highlighter, text, numbered steps, blur, pixelate, redact, spotlight, magnifier and ruler; hand-drawn style, shadows and line styles; smart guides and an optional grid line shapes up with the centre and with each other.
 - **Backdrops** with wallpapers, gradients, colors or your own pictures, padding, rounded corners, shadow and aspect ratios; combine several screenshots on one canvas.
 - **Notify, don't interrupt**: captures go to the clipboard and a notification; click it to edit.
 - **Live Text**: text in every screenshot is selectable and copyable; double-click a line to edit it.
@@ -25,7 +25,7 @@ It is free and open source under the GNU GPL v3.
 - **Background removal** (U²-Netp, BiRefNet-lite).
 - **Pin** screenshots as floating always-on-top windows.
 - **Record** the screen, a window or an area with microphone, system audio, webcam and mouse clicks (keyboard shortcuts on Linux). Pause, resume or delete recordings. With both audio sources enabled, the recording keeps a mix and a track for each source.
-- **Edit video**: lossless trims, cuts, timed markups, zooms, speed sections, a styled cursor and a webcam bubble; offline captions in 25 European languages with step notes for the silent parts, SRT/VTT subtitles and YouTube chapters; free music you may use in monetized videos, with credits, ducking under speech and YouTube loudness; your narration in another voice with your own ElevenLabs API key (only the speech is uploaded, the original stays one switch away); export to MP4, WebM or GIF.
+- **Edit video**: lossless trims, cuts, timed markups that snap to guides and a grid, zooms, speed sections, a styled cursor and a webcam bubble; offline captions in 25 European languages with step notes for the silent parts, SRT/VTT subtitles and YouTube chapters; free music you may use in monetized videos, with credits, ducking under speech and YouTube loudness; your narration in another voice with your own ElevenLabs API key (only the speech is uploaded, the original stays one switch away); export to MP4, WebM or GIF.
 - **Modern formats**: open and save JPEG XL, HEIC/HEIF and AVIF next to PNG, JPEG and WebP; AVIF and HEIC screenshots are often 80–95% smaller than PNG.
 - **Nearby sharing**: send to and receive from Android phones, Chromebooks and Windows PCs with Quick Share over your Wi-Fi (nearby phones are woken over Bluetooth on Linux); any phone, iPhone or Mac by QR code; AirDrop on macOS.
 - **AI agents**: one click in Settings › AI Agents lets Claude Code, Claude Desktop, Codex, Gemini CLI, Grok CLI, Cursor, VS Code and more use Snaptern through its MCP server.

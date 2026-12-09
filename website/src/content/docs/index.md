@@ -20,7 +20,7 @@ It is free and open source under the GNU GPL v3, and runs on macOS, Windows and 
 ## What's in the box
 
 - **Capture** an area, a freeform shape, a window, the full screen or a scrolling page, with a delay timer, repeat-last-area and a pixel magnifier.
-- **Annotate** with arrows, lines, shapes, pen, highlighter, text, numbered steps, blur, pixelate, redact, spotlight, magnifier and ruler.
+- **Annotate** with arrows, lines, shapes, pen, highlighter, text, numbered steps, blur, pixelate, redact, spotlight, magnifier and ruler, with smart guides and a grid to line them up.
 - **View images**: open a picture and [step through its folder](../docs/image-editor/#image-viewer); Snaptern opens and saves PNG, JPEG, WebP, AVIF, HEIC and JPEG XL.
 - **Read text** with Live Text and [offline OCR](../docs/text-recognition/), decode QR codes and black out emails, phone and card numbers.
 - **Pick colors** with a [contrast check](../docs/image-editor/#color-tools), and **remove the background** of an image.

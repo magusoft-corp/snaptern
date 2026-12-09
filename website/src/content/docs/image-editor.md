@@ -34,6 +34,9 @@ With **Select**, drag across text in the image to copy it; see [Text recognition
 
 While you move, draw or resize a shape, it snaps to the centre and the edges of the image and to the edges and centres of the other shapes, and a pink guide line shows what it lines up with.
 Hold **Alt** while dragging to place it freely.
+
+![A rectangle snapped to the centre of the image, with pink guide lines](../../assets/screens/editor-guides.png)
+
 **Show Grid** in the **More** menu or the right-click menu (**Cmd+'**) draws a grid laid out from the centre of the image and snaps shapes to it; it is only a guide and never ends up in the exported image.
 
 ## Inspector
