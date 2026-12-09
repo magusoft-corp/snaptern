@@ -218,6 +218,18 @@ impl Annotation {
         r.inflate(pad)
     }
 
+    /// The shape's own box, without the stroke, that lines up with others when snapping:
+    /// an arrow's ends, a rectangle's edges, a step's circle.
+    pub fn snap_bounds(&self) -> Rect {
+        match &self.shape {
+            Shape::Arrow { from, to, .. }
+            | Shape::Line { from, to }
+            | Shape::Measure { from, to } => Rect::bounding(&[*from, *to]),
+            Shape::Freehand { points } | Shape::Highlighter { points } => Rect::bounding(points),
+            _ => self.bounds().inflate(-(self.style.width / 2.0 + 1.0)),
+        }
+    }
+
     /// Whether a click at `p` (canvas coordinates) selects this annotation.
     pub fn hit_test(&self, p: Point, tolerance: f32) -> bool {
         let tol = tolerance + self.style.width / 2.0;

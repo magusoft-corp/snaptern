@@ -119,6 +119,11 @@ pub fn content(key: &str) -> Option<TipContent> {
             "",
             "Draws a ripple wherever the mouse was clicked while recording.",
         ),
+        "grid" => (
+            "Show Grid",
+            "cmd+'",
+            "Shows a grid over the video and snaps markups to it. Markups always line up with the centre and with each other; hold Option (Alt) to place them freely.",
+        ),
         "shortcuts" => (
             "Keyboard Shortcuts",
             "?",
@@ -197,6 +202,7 @@ mod tests {
             "unmute",
             "rate",
             "clicks",
+            "grid",
             "shortcuts",
             "inspector",
             "auto-zoom",

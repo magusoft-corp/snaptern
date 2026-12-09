@@ -203,6 +203,24 @@ pub fn selection_bounds(annotation: &Annotation) -> Rect {
     }
 }
 
+/// The box a markup lines up with others by when snapping; text is measured with the
+/// real font.
+pub fn snap_bounds(annotation: &Annotation) -> Rect {
+    match &annotation.shape {
+        Shape::Text {
+            origin,
+            text,
+            font_size,
+            bold,
+            ..
+        } => {
+            let (w, h) = snaptern_render::text_size(text, *font_size, *bold);
+            Rect::new(origin.x, origin.y, w, h)
+        }
+        _ => annotation.snap_bounds(),
+    }
+}
+
 /// Name of a markup on its timeline bar, and the icon index used by the UI.
 pub fn markup_label(shape: &Shape) -> (String, i32) {
     match shape {

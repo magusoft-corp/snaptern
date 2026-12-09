@@ -30,6 +30,12 @@ Handles sit just outside the selected shape; drag a corner past the opposite edg
 With a drawing tool, dragging the selected shape of that kind moves it, while the pen, highlighter and step tools always draw.
 With **Select**, drag across text in the image to copy it; see [Text recognition](../../docs/text-recognition/).
 
+## Smart guides and grid
+
+While you move, draw or resize a shape, it snaps to the centre and the edges of the image and to the edges and centres of the other shapes, and a pink guide line shows what it lines up with.
+Hold **Alt** while dragging to place it freely.
+**Show Grid** in the **More** menu or the right-click menu (**Cmd+'**) draws a grid laid out from the centre of the image and snaps shapes to it; it is only a guide and never ends up in the exported image.
+
 ## Inspector
 
 The inspector on the right styles the selected tool or annotation: color (a swatch or a **Custom** hex value), **Width**, **Opacity**, **Line** (solid, dashed, dotted), **Fill**, **Hand-drawn** and **Shadow**.

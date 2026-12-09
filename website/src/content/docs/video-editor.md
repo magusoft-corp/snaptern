@@ -19,6 +19,8 @@ When a recording stops, it opens in the video editor.
 ## Timed markups
 
 Add arrows, rectangles, text, highlights, blur and numbered steps, then drag their bars on the timeline to set when they show.
+Markups snap to the centre and edges of the video and to the other markups showing at that moment, with a guide line while you drag; hold **Alt** to place one freely.
+The **Show Grid** button in the toolbar (**Cmd+'**) adds a grid to snap to, which is never exported.
 
 ## Styling
 

@@ -28,6 +28,7 @@ use crate::{
 use model::{Capabilities, Editor, HANDLE_GAP, Mods, Outcome, SaveTarget, Tool, handle_points};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use snaptern_core::settings::ImageFormat;
+use snaptern_core::snap::Axis;
 use snaptern_core::{Annotation, Color, Document, Point, Rect, Shape};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -268,6 +269,18 @@ fn sc(c: Color) -> slint::Color {
     slint::Color::from_argb_u8(c.a, c.r, c.g, c.b)
 }
 
+/// How close, in screen pixels, a dragged shape must come to a guide to snap to it.
+const SNAP_DISTANCE: f32 = 6.0;
+
+/// Appends a line from `a` to `b` (canvas pixels) to SVG path commands in screen pixels,
+/// on the pixel centre so the hairline stays sharp.
+fn push_segment(path: &mut String, view: &View, a: Point, b: Point) {
+    use std::fmt::Write;
+    let (a, b) = (view.screen_point(a), view.screen_point(b));
+    let px = |v: f32| v.round() + 0.5;
+    let _ = write!(path, "M {} {} L {} {} ", px(a.x), px(a.y), px(b.x), px(b.y));
+}
+
 fn er(r: Rect) -> EdRect {
     EdRect {
         x: r.x,
@@ -370,6 +383,7 @@ fn new_editor(app: &App, doc: Document, path: Option<PathBuf>) -> Editor {
     {
         let s = app.settings.borrow();
         ed.apply_defaults(s.default_stroke_width, Color::from_hex(&s.default_color));
+        ed.grid = s.show_grid;
     }
     ed.path = path;
     ed
@@ -845,6 +859,40 @@ impl EditorWin {
             }
         }
         w.set_handles(ModelRc::new(VecModel::from(handles)));
+
+        // Grid and smart guides.
+        w.set_show_grid(ed.grid);
+        let canvas = ed.doc.canvas_rect();
+        let mut grid = String::new();
+        if ed.grid && !cropping {
+            let spacing = snaptern_core::snap::grid_spacing(canvas);
+            for x in snaptern_core::snap::grid_lines(canvas.x, canvas.width, spacing) {
+                push_segment(
+                    &mut grid,
+                    &view,
+                    Point::new(x, canvas.y),
+                    Point::new(x, canvas.bottom()),
+                );
+            }
+            for y in snaptern_core::snap::grid_lines(canvas.y, canvas.height, spacing) {
+                push_segment(
+                    &mut grid,
+                    &view,
+                    Point::new(canvas.x, y),
+                    Point::new(canvas.right(), y),
+                );
+            }
+        }
+        w.set_grid_path(grid.into());
+        let mut guides = String::new();
+        for g in &ed.guides {
+            let (a, b) = match g.axis {
+                Axis::Vertical => (Point::new(g.at, g.from), Point::new(g.at, g.to)),
+                Axis::Horizontal => (Point::new(g.from, g.at), Point::new(g.to, g.at)),
+            };
+            push_segment(&mut guides, &view, a, b);
+        }
+        w.set_guide_path(guides.into());
 
         // Crop.
         let crop = ed.crop_draft.filter(|_| cropping);
@@ -1324,9 +1372,11 @@ impl EditorWin {
                     return;
                 }
                 let gap = self.view.borrow().canvas_len(HANDLE_GAP);
+                let snap = self.view.borrow().canvas_len(SNAP_DISTANCE);
                 let outcome = {
                     let mut ed = self.ed.borrow_mut();
                     ed.handle_gap = gap;
+                    ed.snap_tol = snap;
                     ed.pointer_down(p, tol, mods)
                 };
                 self.handle_outcome(outcome);
@@ -1685,6 +1735,7 @@ impl EditorWin {
                 '=' | '+' => self.action("zoom-in"),
                 '-' | '_' => self.action("zoom-out"),
                 '0' => self.action("zoom-actual"),
+                '\'' => self.action("toggle-grid"),
                 '9' => self.action("zoom-fit"),
                 'i' | 'ˆ' if alt => self.action("toggle-inspector"),
                 't' if shift => self.action("ocr"),
@@ -1961,6 +2012,12 @@ impl EditorWin {
                 self.change_background(BackgroundChange::Replace(all[index.min(all.len() - 1)]));
             }
             "rotate-cw" => self.ed.borrow_mut().rotate(true),
+            "toggle-grid" => {
+                let on = !self.ed.borrow().grid;
+                self.ed.borrow_mut().grid = on;
+                self.app.settings.borrow_mut().show_grid = on;
+                self.app.save_settings();
+            }
             "rotate-ccw" => self.ed.borrow_mut().rotate(false),
             "open-folder" => {
                 if let Some(p) = self.ed.borrow().path.clone() {

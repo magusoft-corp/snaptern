@@ -19,6 +19,7 @@
 //!   soundtrack), the pieces of speech to convert ([`voice::plan_chunks`]) and the cost.
 //! * [`framing`]: where the person is in a webcam matte ([`framing::person_view`]) and a
 //!   calm follow of it ([`framing::ViewTracker`]) for the auto-centred camera bubble.
+//! * [`snap::Snapper`]: smart guides and grid snapping for shapes being placed.
 //! * Old `.snaptern` documents, video sidecars and cursor tracks always deserialize.
 
 pub mod annotation;
@@ -33,6 +34,7 @@ pub mod motion;
 pub mod project;
 pub mod settings;
 pub mod sharing;
+pub mod snap;
 pub mod soundtrack;
 pub mod subtitles;
 pub mod template;

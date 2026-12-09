@@ -4,6 +4,7 @@
 use image::RgbaImage;
 use snaptern_core::annotation::recognize_shape;
 use snaptern_core::color::{average_color, darkest_color};
+use snaptern_core::snap::{Guide, Snapper, grid_spacing};
 use snaptern_core::{
     Annotation, AnnotationId, Color, DocState, Document, History, LineStyle, Point, Rect, Shape,
     Style, TextAlign,
@@ -124,7 +125,8 @@ impl Tool {
         let shift = super::tips::key("shift");
         match self {
             Tool::Select => format!(
-                "Click to select · drag to move · {} deletes",
+                "Click to select · drag to move · {} moves freely · {} deletes",
+                super::tips::key("alt"),
                 super::tips::key("backspace")
             ),
             Tool::Arrow => {
@@ -255,9 +257,11 @@ enum Drag {
     },
     /// Freehand stroke that was turned into a clean shape; ignore further motion.
     Recognized,
+    /// `moved` is how far the shape has moved since the press at `start`, after snapping.
     Move {
         id: AnnotationId,
-        last: Point,
+        start: Point,
+        moved: Point,
     },
     Handle {
         id: AnnotationId,
@@ -319,6 +323,12 @@ pub struct Editor {
     pub selected: Option<AnnotationId>,
     /// Gap between a shape and its handles in canvas pixels ([`HANDLE_GAP`] screen pixels).
     pub handle_gap: f32,
+    /// How close, in canvas pixels, a dragged shape must come to a guide to snap to it.
+    pub snap_tol: f32,
+    /// Show the grid and snap shapes to it.
+    pub grid: bool,
+    /// Smart guides the shape being dragged lines up with.
+    pub guides: Vec<Guide>,
     styles: HashMap<Tool, Style>,
     amounts: HashMap<Tool, f32>,
     pub text: TextDefaults,
@@ -679,6 +689,9 @@ impl Editor {
             tool: Tool::Arrow,
             selected: None,
             handle_gap: HANDLE_GAP,
+            snap_tol: 0.0,
+            grid: false,
+            guides: Vec::new(),
             styles,
             amounts,
             text: TextDefaults {
@@ -1381,7 +1394,7 @@ impl Editor {
     }
 
     /// `tol` is the hit tolerance in canvas pixels (a few screen pixels / zoom).
-    pub fn pointer_down(&mut self, p: Point, tol: f32, _mods: Mods) -> Outcome {
+    pub fn pointer_down(&mut self, p: Point, tol: f32, mods: Mods) -> Outcome {
         if self.editing.is_some() {
             self.commit_text();
             if self.tool == Tool::Text {
@@ -1389,6 +1402,7 @@ impl Editor {
             }
         }
         self.drag = None;
+        self.guides.clear();
         match self.tool {
             Tool::Crop => {
                 self.pointer_down_crop(p, tol);
@@ -1419,7 +1433,11 @@ impl Editor {
                 self.selected = hit;
                 if let Some(id) = hit {
                     self.begin_gesture();
-                    self.drag = Some(Drag::Move { id, last: p });
+                    self.drag = Some(Drag::Move {
+                        id,
+                        start: p,
+                        moved: Point::default(),
+                    });
                 }
                 self.touch_view();
                 Outcome::None
@@ -1468,19 +1486,32 @@ impl Editor {
                 );
                 self.selected = Some(id);
                 // Dragging right after placing moves the new counter.
-                self.drag = Some(Drag::Move { id, last: p });
+                self.drag = Some(Drag::Move {
+                    id,
+                    start: p,
+                    moved: Point::default(),
+                });
                 self.touch();
                 Outcome::None
             }
             tool => {
                 if let Some(id) = self.grabbable(hit) {
                     self.begin_gesture();
-                    self.drag = Some(Drag::Move { id, last: p });
+                    self.drag = Some(Drag::Move {
+                        id,
+                        start: p,
+                        moved: Point::default(),
+                    });
                     return Outcome::None;
                 }
                 self.begin_gesture();
                 let style = self.styles[&tool].clone();
                 let amount = self.amounts[&tool];
+                let p = if matches!(tool, Tool::Pen | Tool::Highlighter) {
+                    p
+                } else {
+                    self.snap_point(p, None, mods)
+                };
                 let shape = match tool {
                     Tool::Pen => Shape::Freehand { points: vec![p] },
                     Tool::Highlighter => Shape::Highlighter { points: vec![p] },
@@ -1582,6 +1613,12 @@ impl Editor {
                     .get(id)
                     .map(|a| Tool::for_shape(&a.shape))
                     .unwrap_or(self.tool);
+                let p = if mods.shift {
+                    self.guides.clear();
+                    p
+                } else {
+                    self.snap_point(p, Some(id), mods)
+                };
                 let amount = self.amounts[&tool];
                 let shape = self.shape_for(tool, start, p, mods.shift, amount);
                 if let Some(a) = self.doc.get_mut(id) {
@@ -1609,15 +1646,30 @@ impl Editor {
                 self.drag = Some(Drag::Freehand { id, anchor, since });
             }
             Drag::Recognized => return,
-            Drag::Move { id, last } => {
-                if let Some(a) = self.doc.get_mut(id) {
-                    a.translate(p.x - last.x, p.y - last.y);
+            Drag::Move { id, start, moved } => {
+                let mut total = Point::new(p.x - start.x, p.y - start.y);
+                self.guides.clear();
+                if let Some(r) = self.doc.get(id).map(|a| a.snap_bounds())
+                    && !mods.alt
+                {
+                    let r = r.translate(total.x - moved.x, total.y - moved.y);
+                    let snap = self.snapper(Some(id)).snap_rect(r, self.snap_tol);
+                    total = total.offset(snap.dx, snap.dy);
+                    self.guides = snap.guides;
                 }
-                self.drag = Some(Drag::Move { id, last: p });
+                if let Some(a) = self.doc.get_mut(id) {
+                    a.translate(total.x - moved.x, total.y - moved.y);
+                }
+                self.drag = Some(Drag::Move {
+                    id,
+                    start,
+                    moved: total,
+                });
             }
             Drag::Handle { id, index, offset } => {
                 if let Some(rect) = self.doc.get(id).and_then(|a| corner_rect(&a.shape)) {
                     let (corner, flipped, offset) = flip_corner(rect, index, p, offset);
+                    let corner = self.snap_point(corner, Some(id), mods);
                     // Still relative to the old corner, whose opposite is the fixed one.
                     if let Some(a) = self.doc.get_mut(id) {
                         a.move_handle(index, corner);
@@ -1627,17 +1679,29 @@ impl Editor {
                         index: flipped,
                         offset,
                     });
-                } else if let Some(a) = self.doc.get_mut(id) {
+                } else {
                     let p = Point::new(p.x - offset.x, p.y - offset.y);
-                    let target = match (&a.shape, mods.shift, index) {
+                    let angled = match (self.doc.get(id).map(|a| &a.shape), mods.shift, index) {
                         (
-                            Shape::Arrow { from, to, .. }
-                            | Shape::Line { from, to }
-                            | Shape::Measure { from, to },
+                            Some(
+                                Shape::Arrow { from, to, .. }
+                                | Shape::Line { from, to }
+                                | Shape::Measure { from, to },
+                            ),
                             true,
                             0 | 1,
-                        ) => snap_45(if index == 0 { *to } else { *from }, p),
-                        _ => p,
+                        ) => Some(snap_45(if index == 0 { *to } else { *from }, p)),
+                        _ => None,
+                    };
+                    let target = match angled {
+                        Some(q) => {
+                            self.guides.clear();
+                            q
+                        }
+                        None => self.snap_point(p, Some(id), mods),
+                    };
+                    let Some(a) = self.doc.get_mut(id) else {
+                        return;
                     };
                     a.move_handle(index, target);
                     if let Shape::Measure { from, to } = a.shape {
@@ -1685,6 +1749,7 @@ impl Editor {
 
     pub fn pointer_up(&mut self, p: Point, mods: Mods) -> Outcome {
         self.pointer_move(p, mods);
+        self.guides.clear();
         let Some(drag) = self.drag.take() else {
             return Outcome::None;
         };
@@ -1747,6 +1812,31 @@ impl Editor {
         }
         self.touch_view();
         outcome
+    }
+
+    /// What a dragged shape snaps to: the canvas, the other visible shapes and the grid.
+    fn snapper(&self, exclude: Option<AnnotationId>) -> Snapper {
+        let canvas = self.doc.canvas_rect();
+        let others = self
+            .doc
+            .state
+            .annotations
+            .iter()
+            .filter(|a| Some(a.id) != exclude && !a.hidden)
+            .map(|a| a.snap_bounds());
+        Snapper::new(canvas, others, self.grid.then(|| grid_spacing(canvas)))
+    }
+
+    /// Snaps a point being placed (a corner, an arrow's end) and shows its guides.
+    /// Holding Option (Alt) places it freely.
+    fn snap_point(&mut self, p: Point, exclude: Option<AnnotationId>, mods: Mods) -> Point {
+        self.guides.clear();
+        if mods.alt {
+            return p;
+        }
+        let snap = self.snapper(exclude).snap_point(p, self.snap_tol);
+        self.guides = snap.guides;
+        p.offset(snap.dx, snap.dy)
     }
 
     pub fn double_click(&mut self, p: Point, tol: f32) -> Outcome {
@@ -2144,6 +2234,86 @@ mod tests {
             Shape::Rect { rect, .. } => assert_eq!(rect.width, rect.height),
             s => panic!("{s:?}"),
         }
+    }
+
+    fn rect_of(e: &Editor, id: AnnotationId) -> Rect {
+        match e.doc.get(id).map(|a| &a.shape) {
+            Some(Shape::Rect { rect, .. }) => *rect,
+            _ => panic!("not a rectangle"),
+        }
+    }
+
+    #[test]
+    fn moving_snaps_to_the_centre_and_shows_guides() {
+        let mut e = editor();
+        e.snap_tol = 6.0;
+        let id = e.doc.add(
+            Shape::Rect {
+                rect: Rect::new(20.0, 20.0, 100.0, 60.0),
+                corner_radius: 0.0,
+            },
+            Style::default(),
+        );
+        e.set_tool(Tool::Select);
+        e.pointer_down(Point::new(20.0, 50.0), 4.0, M);
+        // Centre lands 4px left and 3px above the canvas centre (200, 150).
+        e.pointer_move(Point::new(146.0, 147.0), M);
+        assert_eq!(rect_of(&e, id), Rect::new(150.0, 120.0, 100.0, 60.0));
+        assert_eq!(e.guides.len(), 2);
+        // Moving on keeps following the pointer instead of sticking.
+        e.pointer_move(Point::new(176.0, 187.0), M);
+        assert_eq!(rect_of(&e, id), Rect::new(176.0, 157.0, 100.0, 60.0));
+        assert!(e.guides.is_empty());
+        e.pointer_up(Point::new(176.0, 187.0), M);
+        assert!(e.guides.is_empty());
+        assert!(e.undo());
+        assert_eq!(rect_of(&e, id), Rect::new(20.0, 20.0, 100.0, 60.0));
+    }
+
+    #[test]
+    fn alt_moves_freely_and_edges_line_up_with_other_shapes() {
+        let mut e = editor();
+        e.snap_tol = 6.0;
+        e.doc.add(
+            Shape::Rect {
+                rect: Rect::new(30.0, 200.0, 80.0, 40.0),
+                corner_radius: 0.0,
+            },
+            Style::default(),
+        );
+        let id = e.doc.add(
+            Shape::Rect {
+                rect: Rect::new(250.0, 30.0, 50.0, 50.0),
+                corner_radius: 0.0,
+            },
+            Style::default(),
+        );
+        e.set_tool(Tool::Select);
+        let alt = Mods { alt: true, ..M };
+        e.pointer_down(Point::new(250.0, 55.0), 4.0, alt);
+        e.pointer_move(Point::new(34.0, 55.0), alt);
+        assert_eq!(rect_of(&e, id).x, 34.0);
+        assert!(e.guides.is_empty());
+        e.pointer_move(Point::new(34.0, 55.0), M);
+        assert_eq!(rect_of(&e, id).x, 30.0);
+        assert!(e.guides.iter().any(|g| g.at == 30.0 && g.to >= 240.0));
+    }
+
+    #[test]
+    fn drawing_and_resizing_snap_to_the_grid() {
+        let mut e = editor();
+        e.snap_tol = 2.0;
+        e.grid = true;
+        e.set_tool(Tool::Rect);
+        // Grid of 16px from the centre (200, 150): lines at 8, 24, … and 6, 22, ….
+        drag(&mut e, (9.0, 21.0), (70.0, 51.0), M);
+        let id = e.selected.unwrap();
+        assert_eq!(rect_of(&e, id), Rect::new(8.0, 22.0, 64.0, 32.0));
+        e.set_tool(Tool::Select);
+        // The bottom-right handle sits just outside the corner; drag it a little.
+        let h = handle_points(e.doc.get(id).unwrap(), e.handle_gap)[2];
+        drag(&mut e, (h.x, h.y), (h.x + 13.0, h.y + 15.0), M);
+        assert_eq!(rect_of(&e, id), Rect::new(8.0, 22.0, 80.0, 48.0));
     }
 
     #[test]
