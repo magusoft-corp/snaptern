@@ -93,7 +93,6 @@ impl VideoInput {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum AudioDevice {
     Pulse(String),
-    AvFoundation,
     /// Keeps the established microphone track when no microphone is available on resume.
     Silence,
     /// Interleaved float PCM from a native audio capture stream.
@@ -135,7 +134,7 @@ fn even(v: u32) -> u32 {
     (v & !1).max(2)
 }
 
-fn input_args(video: &VideoInput, fps: u32, sync_avfoundation: bool) -> (Vec<String>, Vec<String>) {
+fn input_args(video: &VideoInput, fps: u32) -> (Vec<String>, Vec<String>) {
     let mut args = Vec::new();
     let mut filters = Vec::new();
     match video {
@@ -179,11 +178,9 @@ fn input_args(video: &VideoInput, fps: u32, sync_avfoundation: bool) -> (Vec<Str
                 s(*cursor as u8),
                 s("-capture_mouse_clicks"),
                 s(0),
+                s("-i"),
+                format!("{screen}:none"),
             ]);
-            if sync_avfoundation {
-                args.extend([s("-use_wallclock_as_timestamps"), s(1)]);
-            }
-            args.extend([s("-i"), format!("{screen}:none")]);
             if let Some(c) = crop {
                 filters.push(crop_filter(c));
             }
@@ -281,8 +278,7 @@ pub(crate) fn segment_args(
     // ffmpeg polls stdin for `q` once per stats period (0.5 s by default); keep stops prompt.
     let mut args = vec![s("-y"), s("-stats_period"), s("0.05")];
     args.extend(encoder.global_args.iter().cloned());
-    let sync_avfoundation = audio.iter().any(|a| a.device == AudioDevice::AvFoundation);
-    let (inputs, mut vfilters) = input_args(video, fps, sync_avfoundation);
+    let (inputs, mut vfilters) = input_args(video, fps);
     // Capture devices describe their stream up front; skipping stream probing starts the
     // recording sooner and keeps probe-time frames from preceding the "Input #0" report.
     args.extend([s("-probesize"), s(32), s("-analyzeduration"), s(0)]);
@@ -298,20 +294,6 @@ pub(crate) fn segment_args(
         ]);
         match &a.device {
             AudioDevice::Pulse(src) => args.extend([s("-f"), s("pulse"), s("-i"), src.clone()]),
-            AudioDevice::AvFoundation => {
-                // The screen and mic use separate AVFoundation sessions. Sync their input
-                // start times on FFmpeg's wall clock, independent of the device clocks.
-                args.extend([
-                    s("-use_wallclock_as_timestamps"),
-                    s(1),
-                    s("-isync"),
-                    s(0),
-                    s("-f"),
-                    s("avfoundation"),
-                    s("-i"),
-                    s("none:default"),
-                ]);
-            }
             AudioDevice::Silence => {
                 args.extend([
                     s("-re"),
@@ -355,19 +337,7 @@ pub(crate) fn segment_args(
         0 => None,
         1 => Some(s("1:a:0")),
         n => {
-            let ins: String = audio
-                .iter()
-                .enumerate()
-                .map(|(index, a)| {
-                    let input = index + 1;
-                    if a.device == AudioDevice::AvFoundation {
-                        graph.push_str(&format!(";[{input}:a:0]{ALIGN_AUDIO_START}[mic]"));
-                        s("[mic]")
-                    } else {
-                        format!("[{input}:a:0]")
-                    }
-                })
-                .collect();
+            let ins: String = (1..=n).map(|input| format!("[{input}:a:0]")).collect();
             let tail = if pad {
                 format!(",{PAD_AUDIO}")
             } else {
@@ -380,10 +350,8 @@ pub(crate) fn segment_args(
     args.extend([s("-filter_complex"), graph, s("-map"), s("[v]")]);
     if let Some(m) = audio_map {
         args.extend([s("-map"), m]);
-        if audio.len() == 1
-            && let Some(chain) = audio_filters(sync_avfoundation, pad)
-        {
-            args.extend([s("-af"), chain]);
+        if audio.len() == 1 && pad {
+            args.extend([s("-af"), s(PAD_AUDIO)]);
         }
         args.extend(separate_track_args(audio, pad));
         // Keep the stream format compatible across pause/resume if a device changes.
@@ -417,19 +385,7 @@ pub(crate) fn segment_args(
     args
 }
 
-// Fill the microphone's startup delay with silence so amix and the separate track both
-// start on the video timeline, like the native PCM stream.
-const ALIGN_AUDIO_START: &str = "aresample=async=1:first_pts=0";
-
 const PAD_AUDIO: &str = "apad,arealtime";
-
-fn audio_filters(align: bool, pad: bool) -> Option<String> {
-    let parts: Vec<&str> = [(align, ALIGN_AUDIO_START), (pad, PAD_AUDIO)]
-        .into_iter()
-        .filter_map(|(on, f)| on.then_some(f))
-        .collect();
-    (!parts.is_empty()).then(|| parts.join(","))
-}
 
 /// With a microphone and the computer's sound, each is also kept on a track of its own after
 /// the mix, so the voice can be edited without the other sound. Players play the mix (the
@@ -446,8 +402,8 @@ fn separate_track_args(audio: &[AudioInput], pad: bool) -> Vec<String> {
         .enumerate()
     {
         a.extend([s("-map"), format!("{}:a:0", input + 1)]);
-        if let Some(chain) = audio_filters(audio[input].device == AudioDevice::AvFoundation, pad) {
-            a.extend([format!("-filter:a:{}", track + 1), chain]);
+        if pad {
+            a.extend([format!("-filter:a:{}", track + 1), s(PAD_AUDIO)]);
         }
         a.extend([
             format!("-metadata:s:a:{}", track + 1),
@@ -607,7 +563,7 @@ mod tests {
     }
 
     #[test]
-    fn avfoundation_crop_and_mic() {
+    fn avfoundation_crop_with_native_audio() {
         let v = VideoInput::AvFoundation {
             screen: 2,
             cursor: false,
@@ -620,27 +576,20 @@ mod tests {
                 height: 600,
             }),
         };
-        let a = [AudioInput {
-            kind: AudioKind::Microphone,
-            device: AudioDevice::AvFoundation,
-        }];
+        let a = [
+            pcm(AudioKind::Microphone, 12345, 44_100, 1),
+            pcm(AudioKind::System, 12346, 48_000, 2),
+        ];
         let j = joined(&segment_args(&v, &a, &x264(), 60, Path::new("o.mp4")));
         assert!(j.contains(
-            "-f avfoundation -framerate 60 -capture_cursor 0 -capture_mouse_clicks 0 \
-             -use_wallclock_as_timestamps 1 -i 2:none"
+            "-f avfoundation -framerate 60 -capture_cursor 0 -capture_mouse_clicks 0 -i 2:none"
         ));
         assert!(j.contains("[0:v]crop=800:600:20:40,crop=trunc(iw/2)*2:trunc(ih/2)*2[v]"));
-        assert!(
-            j.contains("-use_wallclock_as_timestamps 1 -isync 0 -f avfoundation -i none:default")
-        );
-        assert!(j.contains("-map 1:a:0 -af aresample=async=1:first_pts=0"));
-
-        let both = [a[0].clone(), pcm(AudioKind::System, 12345, 48_000, 2)];
-        let j = joined(&segment_args(&v, &both, &x264(), 60, Path::new("o.mp4")));
-        assert!(j.contains(
-            "[1:a:0]aresample=async=1:first_pts=0[mic];[mic][2:a:0]amix=inputs=2:duration=longest"
-        ));
-        assert!(j.contains("-map 1:a:0 -filter:a:1 aresample=async=1:first_pts=0"));
+        // No AVFoundation audio input: it drops samples whenever amix waits on another input.
+        assert!(!j.contains("none:default"));
+        assert!(!j.contains("use_wallclock_as_timestamps"));
+        assert!(j.contains("-f f32le -ar 44100 -ac 1 -i tcp://127.0.0.1:12345"));
+        assert!(j.contains("[1:a:0][2:a:0]amix=inputs=2:duration=longest[a]"));
     }
 
     #[test]
