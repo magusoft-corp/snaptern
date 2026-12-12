@@ -148,18 +148,28 @@ pub(crate) fn draw(
                 .iter()
                 .map(|coord| coord.to_bits())
                 .collect();
+            // Draw directly to avoid a 64 MiB atlas page per painter. Preserve
+            // the atlas's four horizontal subpixel positions in device space.
+            let [sx, b, c, sy, tx, _] = ctx.transform().as_coeffs();
+            let position = |x: f32| {
+                if skew != 0.0 || b != 0.0 || c != 0.0 || sx != sy || sx <= 0.0 {
+                    return x;
+                }
+                let device = f64::from(x) * sx + tx;
+                let bucket = ((device - device.floor()) * 4.0).round().min(3.0);
+                ((device.floor() + bucket * 0.25 - tx) / sx) as f32
+            };
             let mut builder = ctx
                 .glyph_run(resources, run.font())
                 .font_size(run.font_size())
-                .normalized_coords(&coords)
-                .atlas_cache(true);
+                .normalized_coords(&coords);
             if skew != 0.0 {
                 builder = builder.glyph_transform(Affine::skew(skew, 0.0));
             }
             // A broken system glyph must not keep the rest of an annotation from rendering.
             let _ = builder.fill_glyphs(glyphs.positioned_glyphs().map(|glyph| Glyph {
                 id: glyph.id,
-                x: origin.x + glyph.x,
+                x: position(origin.x + glyph.x),
                 y: origin.y + glyph.y,
             }));
         }
