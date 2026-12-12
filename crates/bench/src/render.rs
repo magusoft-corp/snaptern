@@ -188,6 +188,18 @@ pub const BENCHES: &[BenchDef] = &[
         run: thumbnails,
     },
     BenchDef {
+        name: "render/video-markups/1080p/4",
+        group: GROUP,
+        about: "apply_markups on each 1080p video frame with 4 markups (arrow, rect, ellipse, text), as the styled export and the video preview do",
+        run: |r| video_markups(r, P1080, 600),
+    },
+    BenchDef {
+        name: "render/video-markups/4k/4",
+        group: GROUP,
+        about: "apply_markups on each 4K video frame with 4 markups (arrow, rect, ellipse, text)",
+        run: |r| video_markups(r, K4, 300),
+    },
+    BenchDef {
         name: "render/warm-up",
         group: GROUP,
         about: "snaptern_render::warm_up (font loading) followed by one text_size, cold only",
@@ -410,6 +422,19 @@ fn app_frame(r: &mut Runner, size: (u32, u32), iters: usize) {
         let slint = black_box(frame.as_raw().to_vec());
         assert_eq!(slint.len(), frame.len());
         digest(frame) ^ u64::from(slint[slint.len() / 2])
+    });
+}
+
+fn video_markups(r: &mut Runner, size: (u32, u32), iters: usize) {
+    let frame = screenshot(size);
+    let (doc, _) = mixed_doc(frame.clone(), 4);
+    let markups = doc.state.annotations.clone();
+    let mut out = frame.clone();
+    r.work(format!("{} frame, {} markups", label(size), markups.len()));
+    r.measure(10, iters, |i| {
+        out.copy_from_slice(&frame);
+        snaptern_render::apply_markups(&mut out, &markups, i as f64 / 60.0);
+        digest(&out)
     });
 }
 
