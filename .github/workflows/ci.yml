@@ -119,26 +119,27 @@ jobs:
             echo "ORT_DYLIB_PATH=$runtime/$ort"
           } >> "$GITHUB_ENV"
           echo "$runtime" >> "$GITHUB_PATH"
-      - name: Build app
-        id: app
-        run: cargo build --locked -p snaptern
+      - name: Test workspace (Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: env -u WAYLAND_DISPLAY xvfb-run -a cargo --config .github/ci.toml test --locked --workspace
+      - name: Test workspace (macOS and Windows)
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
+        run: cargo --config .github/ci.toml test --locked --workspace
+      # Rendered by the app's test binary the step above built, so the app crate (the slowest
+      # one to compile) is not compiled a second time as a plain binary. `--workspace` keeps
+      # the feature set of the test step, so nothing is rebuilt.
       - name: Render screenshots
-        if: ${{ !cancelled() && steps.app.outcome == 'success' }}
+        id: shots
+        if: ${{ !cancelled() }}
         run: |
-          target/debug/snaptern --screenshots out/
+          SNAPTERN_SHOTS_DIR=out cargo --config .github/ci.toml test --locked --workspace --bin snaptern -- --ignored --exact shots::tests::screenshots
           compgen -G 'out/*.png' >/dev/null
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() && steps.app.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.shots.outcome == 'success' }}
         with:
           name: screenshots-${{ matrix.target }}
           path: out/*.png
           if-no-files-found: error
-      - name: Test workspace (Linux)
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        run: env -u WAYLAND_DISPLAY xvfb-run -a cargo test --locked --workspace
-      - name: Test workspace (macOS and Windows)
-        if: ${{ !cancelled() && runner.os != 'Linux' }}
-        run: cargo test --locked --workspace
       - name: Build release app
         id: release
         if: ${{ !cancelled() && matrix.target == 'x86_64-unknown-linux-gnu' }}

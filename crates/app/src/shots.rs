@@ -10,17 +10,22 @@ use slint::Rgb8Pixel;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter, WindowEvent};
 use slint::{LogicalSize, PlatformError};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 pub type Shot<'a> = &'a mut dyn FnMut(&str, &slint::Window, u32, u32);
 
 thread_local! {
+    // Only --screenshots advances Slint's clock manually. Interactive headless
+    // tests use elapsed time for real timers and worker threads.
+    static SHOT_TIME: Cell<Option<Duration>> = const { Cell::new(None) };
     static WINDOWS: RefCell<Vec<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(Vec::new()) };
 }
 
 struct ShotsPlatform {
+    start: Instant,
     /// Slint keeps an event-loop proxy for the whole process, so a platform with one can be
     /// installed on one thread only. Tests install a platform per thread and go without.
     queue: bool,
@@ -46,6 +51,10 @@ impl slint::platform::EventLoopProxy for QueueProxy {
 }
 
 impl Platform for ShotsPlatform {
+    fn duration_since_start(&self) -> Duration {
+        SHOT_TIME.get().unwrap_or_else(|| self.start.elapsed())
+    }
+
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         let w = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         WINDOWS.with(|ws| ws.borrow_mut().push(w.clone()));
@@ -104,6 +113,16 @@ pub fn forget_closed_windows() {
 /// Device pixel ratio used for screenshots (crisp on Retina-class displays).
 const SCALE: f32 = 2.0;
 
+/// Advance the headless UI, including timers started by demo pointer events.
+pub fn advance(tick: Duration) {
+    if let Some(now) = SHOT_TIME.get() {
+        SHOT_TIME.set(Some(now + tick));
+    } else {
+        std::thread::sleep(tick);
+    }
+    slint::platform::update_timers_and_animations();
+}
+
 pub fn render_window(window: &slint::Window, width: u32, height: u32) -> Option<image::RgbImage> {
     let msw = WINDOWS.with(|ws| {
         ws.borrow()
@@ -117,21 +136,19 @@ pub fn render_window(window: &slint::Window, width: u32, height: u32) -> Option<
     msw.set_size(LogicalSize::new(width as f32, height as f32));
     window.show().ok()?;
     // Let layouts, timers and short animations settle.
+    slint::platform::update_timers_and_animations();
     for _ in 0..3 {
-        slint::platform::update_timers_and_animations();
-        std::thread::sleep(std::time::Duration::from_millis(120));
-        slint::platform::update_timers_and_animations();
+        advance(Duration::from_millis(120));
     }
     let pw = (width as f32 * SCALE) as u32;
     let ph = (height as f32 * SCALE) as u32;
-    let mut buffer = vec![Rgb8Pixel::default(); (pw * ph) as usize];
+    let mut buffer = slint::SharedPixelBuffer::<Rgb8Pixel>::new(pw, ph);
     msw.request_redraw();
     msw.draw_if_needed(|renderer| {
-        renderer.render(&mut buffer, pw as usize);
+        renderer.render(buffer.make_mut_slice(), pw as usize);
     });
     let _ = window.hide();
-    let raw: Vec<u8> = buffer.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
-    image::RgbImage::from_raw(pw, ph, raw)
+    image::RgbImage::from_raw(pw, ph, buffer.as_bytes().to_vec())
 }
 
 pub fn install_platform() -> anyhow::Result<()> {
@@ -145,16 +162,21 @@ pub fn install_pumped_platform() -> anyhow::Result<()> {
 }
 
 fn set_platform(queue: bool) -> anyhow::Result<()> {
-    slint::platform::set_platform(Box::new(ShotsPlatform { queue }))
-        .map_err(|e| anyhow::anyhow!("{e:?}"))
+    slint::platform::set_platform(Box::new(ShotsPlatform {
+        queue,
+        start: Instant::now(),
+    }))
+    .map_err(|e| anyhow::anyhow!("{e:?}"))
 }
 
 pub fn render_all(dir: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
     install_platform()?;
+    SHOT_TIME.set(Some(Duration::ZERO));
     // Keep the user's real settings untouched.
     let tmp = std::env::temp_dir().join(format!("snaptern-shots-{}", std::process::id()));
-    // SAFETY: single-threaded at this point; no other threads read the environment.
+    // SAFETY: no other thread reads the environment: `--screenshots` is single-threaded
+    // here, and the screenshot test runs on its own (`--exact`).
     unsafe {
         std::env::set_var("SNAPTERN_CONFIG_DIR", tmp.join("config"));
         std::env::set_var("SNAPTERN_DATA_DIR", tmp.join("data"));
@@ -247,4 +269,31 @@ pub fn demo_image(width: u32, height: u32) -> image::RgbaImage {
         }
     }
     img
+}
+
+#[cfg(test)]
+mod tests {
+    /// The screenshots CI uploads, rendered by the test binary that `cargo test` already
+    /// built, so CI does not compile the app a second time as a plain binary:
+    /// `SNAPTERN_SHOTS_DIR=out cargo test -p snaptern --bin snaptern -- --ignored --exact shots::tests::screenshots`
+    /// A relative directory is taken from the workspace root, not from `crates/app`, where
+    /// cargo runs the test.
+    #[test]
+    #[ignore = "renders every screen; CI runs it on its own with --ignored"]
+    fn screenshots() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dir = std::env::var_os("SNAPTERN_SHOTS_DIR")
+            .map(|d| root.join(d))
+            .unwrap_or_else(|| std::env::temp_dir().join("snaptern-shots"));
+        // What `main` installs before `--screenshots` renders.
+        snaptern_media::image_codec::register_image_hooks();
+        super::render_all(&dir).expect("rendering the screenshots");
+        assert!(
+            std::fs::read_dir(&dir)
+                .expect("screenshot dir")
+                .any(|e| e.is_ok_and(|e| e.path().extension().is_some_and(|x| x == "png"))),
+            "no screenshot rendered into {}",
+            dir.display()
+        );
+    }
 }

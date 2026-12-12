@@ -10,7 +10,7 @@ use snaptern_core::video::VideoProject;
 use snaptern_core::{Annotation, Color, Point, Rect, Shape, Style, TimeRange};
 use snaptern_media::{MediaError, MediaInfo};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Controls hovered for the tooltip shots (logical px in the 1200 × 760 window).
 pub(super) const TOOL_ARROW: (f32, f32) = (349.0, 26.0);
@@ -202,10 +202,8 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
         w.window().dispatch_event(WindowEvent::PointerMoved {
             position: LogicalPosition::new(x, y),
         });
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(wait_ms) {
-            std::thread::sleep(Duration::from_millis(40));
-            slint::platform::update_timers_and_animations();
+        for _ in (0..wait_ms).step_by(40) {
+            crate::shots::advance(Duration::from_millis(40));
         }
     };
     let wait_expand =

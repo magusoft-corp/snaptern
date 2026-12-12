@@ -30,10 +30,10 @@ sha256=25fe172f7fcdf34f2b5b02c8b997f6b88abc282956849d4af4335af23d0c4e4a
 download_verified "$url" "$tmp/ort.zip" "$sha256"
 
 for lib in "${libs[@]}"; do
-    unzip -p "$tmp/ort.zip" "runtimes/$rid/native/$lib" > "$tmp/$lib"
+    unzip_member "$tmp/ort.zip" "runtimes/$rid/native/$lib" "$tmp/$lib"
 done
-unzip -p "$tmp/ort.zip" LICENSE > "$tmp/LICENSE"
-unzip -p "$tmp/ort.zip" ThirdPartyNotices.txt > "$tmp/ThirdPartyNotices.txt"
+unzip_member "$tmp/ort.zip" LICENSE "$tmp/LICENSE"
+unzip_member "$tmp/ort.zip" ThirdPartyNotices.txt "$tmp/ThirdPartyNotices.txt"
 
 mkdir -p "$dest/licenses/onnxruntime"
 for lib in "${libs[@]}"; do

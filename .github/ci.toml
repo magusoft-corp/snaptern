@@ -1,0 +1,11 @@
+# The CI build and workspace tests can compile Slint twice with different
+# features. Skip optimizing its compiler and use lighter codegen for other
+# dependencies. This leaves local development and release profiles alone.
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.dev.package]
+"*" = { opt-level = 1 }
+i-slint-compiler = { opt-level = 0 }
+write-fonts = { opt-level = 0 }

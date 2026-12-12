@@ -84,6 +84,12 @@ pub const BENCHES: &[BenchDef] = &[
         run: export_composed,
     },
     BenchDef {
+        name: "media/compose-frames/600",
+        group: GROUP,
+        about: "Compositor::frame_into for the 600 output frames of media/export-composed/mp4 (backdrop, one 3 s zoom with motion blur) from one decoded-size frame, without ffmpeg",
+        run: compose_frames,
+    },
+    BenchDef {
         name: "media/image-encode/avif/4k",
         group: GROUP,
         about: "encode_image of a 3840x2160 screenshot as AVIF at Settings::default().quality_for(Avif)",
@@ -434,6 +440,63 @@ fn export_composed(r: &mut Runner) {
         assert_export(&out, canvas, SHORT)
     });
     let _ = std::fs::remove_file(&out);
+}
+
+fn compose_frames(r: &mut Runner) {
+    let Some(path) = input(r, SHORT) else { return };
+    let info = snaptern_media::probe(&path).expect("probed");
+    let mut project = project(&path, &info);
+    project.backdrop.enabled = true;
+    project.zooms.push(ZoomSegment {
+        id: 1,
+        start: 3.0,
+        end: 6.0,
+        scale: 2.0,
+        target: ZoomTarget::Point { x: 0.3, y: 0.3 },
+        instant: false,
+        disabled: false,
+    });
+    let layout = project.backdrop.layout(project.width, project.height);
+    let canvas = (
+        even(layout.canvas.width as f32),
+        even(layout.canvas.height as f32),
+    );
+    let frame = screenshot((project.width, project.height));
+    let frames = (f64::from(SHORT) * 60.0) as usize;
+    r.work(format!(
+        "{frames} frames of {}x{} composed to {}x{}",
+        project.width, project.height, canvas.0, canvas.1
+    ));
+    let mut out = vec![0u8; canvas.0 as usize * canvas.1 as usize * 4];
+    r.measure(0, 2, |_| {
+        let camera = CameraTrack::build(&project, None);
+        let spec = ComposeSpec {
+            source: (project.width, project.height),
+            crop: project.crop,
+            backdrop: project.backdrop.clone(),
+            output: canvas,
+            images: Images::new(),
+            cursor: project.cursor,
+        };
+        let mut compositor = Compositor::new(spec);
+        let mut prev = None;
+        let mut sum = 0u64;
+        for i in 0..frames {
+            let cam = camera.at(i as f64 / 60.0);
+            let state = FrameState {
+                camera: cam,
+                prev_camera: prev,
+                cursor: None,
+                prev_cursor: None,
+                blur: project.motion,
+                fast: false,
+            };
+            compositor.frame_into(&frame, &state, &mut out);
+            prev = Some(cam);
+            sum = hash(sum ^ u64::from(out[out.len() / 2 + i * 4]));
+        }
+        sum
+    });
 }
 
 fn encoded_path(format: ImageFormat) -> PathBuf {

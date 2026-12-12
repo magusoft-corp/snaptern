@@ -18,7 +18,7 @@ use crate::vector::{self, Painter};
 use image::RgbaImage;
 use snaptern_core::motion::{Camera, CursorState};
 use snaptern_core::video::{ClickEffect, CursorStyle, MotionStyle, ZoomScope};
-use snaptern_core::{Annotation, Backdrop, Color, CornerStyle, Document, Rect};
+use snaptern_core::{Annotation, Backdrop, Color, CornerStyle, Document, Rect, Shape};
 
 /// Everything that stays constant for a whole export or preview session.
 #[derive(Debug, Clone)]
@@ -106,6 +106,7 @@ impl Compositor {
                     lines: Lines {
                         data: vec![0.0; geo.w * 4 * 4],
                         acc: vec![0.0; geo.w * 4],
+                        source: Vec::new(),
                         keys: [(u64::MAX, 0); 4],
                     },
                 })
@@ -286,6 +287,7 @@ impl Compositor {
 /// frame is neither copied nor converted.
 pub fn apply_markups(source: &mut RgbaImage, markups: &[Annotation], t: f64) {
     if source.is_empty() || !markups.iter().any(|a| a.is_visible_at(Some(t))) {
+        MARKUP_LAYER.take();
         return;
     }
     let drawn = || {
@@ -311,8 +313,6 @@ pub fn apply_markups(source: &mut RgbaImage, markups: &[Annotation], t: f64) {
         .inflate(MARKUP_HALO, MARKUP_HALO)
         .intersect(frame)
         .unwrap_or(frame);
-    let mut patch = Patch::copy(source, area).image;
-    pixels::premultiply_image(&mut patch);
     let scene = crate::Scene {
         doc: None,
         canvas,
@@ -320,12 +320,61 @@ pub fn apply_markups(source: &mut RgbaImage, markups: &[Annotation], t: f64) {
         time: Some(t),
         skip: None,
     };
-    with_painter(|painter| {
-        let map = Mapping::IDENTITY.shifted(area.x, area.y);
-        scene.draw(painter, &mut patch, map, markups.len());
-    });
+    let map = Mapping::IDENTITY.shifted(area.x, area.y);
+    // The highlighter multiplies with what is beneath it; everything else is source-over,
+    // so drawing it on transparent pixels once and blending that layer gives the same frame.
+    if drawn().all(|a| !matches!(a.shape, Shape::Highlighter { .. })) {
+        MARKUP_LAYER.with_borrow_mut(|layer| {
+            let size = source.dimensions();
+            let current = layer.as_ref().is_some_and(|l| {
+                l.size == size && l.bounds == damage && l.drawn.iter().eq(drawn())
+            });
+            if !current {
+                let mut patch = RgbaImage::new(area.width(), area.height());
+                with_painter(|painter| scene.draw(painter, &mut patch, map, markups.len()));
+                let local = Bounds {
+                    x: damage.x - area.x,
+                    y: damage.y - area.y,
+                    right: damage.right - area.x,
+                    bottom: damage.bottom - area.y,
+                };
+                let image = Patch::copy(&patch, local).image;
+                *layer = Some(MarkupLayer {
+                    drawn: drawn().cloned().collect(),
+                    size,
+                    bounds: damage,
+                    runs: pixels::visible_runs(&image),
+                    image,
+                });
+            }
+            if let Some(l) = layer {
+                pixels::blend_layer(source, &l.image, &l.runs, l.bounds);
+            }
+        });
+        return;
+    }
+    MARKUP_LAYER.take();
+    let mut patch = Patch::copy(source, area).image;
+    pixels::premultiply_image(&mut patch);
+    with_painter(|painter| scene.draw(painter, &mut patch, map, markups.len()));
     straighten(&mut patch);
     pixels::blit(source, &patch, area, damage);
+}
+
+/// Source-over markups drawn on transparent pixels (premultiplied), cropped to the area
+/// they change, and what they were drawn from. Video markups mostly stay the same from one
+/// frame to the next, so playback and export draw them once per change instead of per frame.
+struct MarkupLayer {
+    drawn: Vec<Annotation>,
+    size: (u32, u32),
+    bounds: Bounds,
+    image: RgbaImage,
+    runs: Vec<(u32, u32, u32)>,
+}
+
+thread_local! {
+    static MARKUP_LAYER: std::cell::RefCell<Option<MarkupLayer>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Device pixels around the damaged area that a markup patch also renders.
@@ -1108,6 +1157,9 @@ struct Lines {
     data: Vec<f32>,
     /// Vertical blend of the current output row.
     acc: Vec<f32>,
+    /// The source pixels a line reads, premultiplied, so each is converted once rather
+    /// than once per tap.
+    source: Vec<f32>,
     /// (frame epoch, source row) held by each slot.
     keys: [(u64, i32); 4],
 }
@@ -1541,7 +1593,53 @@ impl Job<'_> {
         let y = row as usize;
         let out = &mut lines.data[slot * width..(slot + 1) * width];
         let taps = &self.taps[j * self.geo.w..(j + 1) * self.geo.w];
-        if self.filter == Filter::CatmullRom {
+        let cubic = self.filter == Filter::CatmullRom;
+        let used = if cubic { 0..4 } else { 1..3 };
+        let (first, last) = taps[a..b].iter().fold((i32::MAX, i32::MIN), |(lo, hi), t| {
+            (lo.min(t.i[used.start]), hi.max(t.i[used.end - 1]))
+        });
+        // Converting the source span first pays off unless it is much wider than the taps
+        // read (strong downscaling); both give the same values as `Source::fetch`.
+        let span = if b > a {
+            (last - first + 1) as usize
+        } else {
+            0
+        };
+        if span > 0 && span <= (b - a) * used.len() {
+            let start = y * src.stride + first as usize * 4;
+            let pixels = &src.data[start..start + span * 4];
+            let row = &mut lines.source;
+            row.clear();
+            row.extend(pixels.as_chunks::<4>().0.iter().flat_map(|p| {
+                let a = f32::from(p[3]) * (1.0 / 255.0);
+                [
+                    f32::from(p[0]) * a,
+                    f32::from(p[1]) * a,
+                    f32::from(p[2]) * a,
+                    f32::from(p[3]),
+                ]
+            }));
+            let at = |i: i32| -> [f32; 4] {
+                let o = (i - first) as usize * 4;
+                row[o..o + 4].try_into().expect("four channels")
+            };
+            let out = &mut out[a * 4..b * 4];
+            for (out, taps) in out.as_chunks_mut::<4>().0.iter_mut().zip(&taps[a..b]) {
+                if cubic {
+                    let mut acc = [0.0f32; 4];
+                    for k in 0..4 {
+                        let p = at(taps.i[k]);
+                        for c in 0..4 {
+                            acc[c] += p[c] * taps.w[k];
+                        }
+                    }
+                    *out = acc;
+                } else {
+                    let (p, q, t) = (at(taps.i[1]), at(taps.i[2]), taps.w[2]);
+                    *out = std::array::from_fn(|c| p[c] + (q[c] - p[c]) * t);
+                }
+            }
+        } else if cubic {
             for (x, taps) in taps.iter().enumerate().take(b).skip(a) {
                 let mut acc = [0.0f32; 4];
                 for k in 0..4 {
@@ -2234,6 +2332,18 @@ mod tests {
         ]
     }
 
+    /// Markups drawn once on a transparent layer and blended differ from a direct draw only
+    /// by rounding: at most 2 of 255 in any channel.
+    fn assert_close(actual: &RgbaImage, expected: &RgbaImage, what: &str) {
+        let worst = actual
+            .as_raw()
+            .iter()
+            .zip(expected.as_raw())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
+        assert!(worst.is_some_and(|w| w <= 2), "{what} differ by {worst:?}");
+    }
+
     #[test]
     fn markup_patches_match_the_whole_frame_pass() {
         let frame = noise(520, 360, false);
@@ -2252,11 +2362,59 @@ mod tests {
             assert_ne!(expected.as_raw(), frame.as_raw(), "{ids:?} drew nothing");
             let mut actual = frame.clone();
             apply_markups(&mut actual, &set, 1.0);
-            assert!(
-                actual.as_raw() == expected.as_raw(),
-                "markups {ids:?} differ"
-            );
+            assert_close(&actual, &expected, &format!("markups {ids:?}"));
+            // The second frame with the same markups reuses the cached layer.
+            let mut again = frame.clone();
+            apply_markups(&mut again, &set, 1.0);
+            assert!(again.as_raw() == actual.as_raw(), "markups {ids:?} cached");
         }
+    }
+
+    #[test]
+    fn the_cached_markup_layer_follows_changes() {
+        let frame = noise(520, 360, false);
+        let all = markups();
+        let mut moved = all[0].clone();
+        moved.shape = match moved.shape {
+            Shape::Rect {
+                rect,
+                corner_radius,
+            } => Shape::Rect {
+                rect: Rect::new(rect.x + 40.0, rect.y + 10.0, rect.width, rect.height),
+                corner_radius,
+            },
+            other => other,
+        };
+        let mut recoloured = all[0].clone();
+        recoloured.style.stroke = Color::rgba(20, 200, 90, 255);
+        let mut timed = all[1].clone();
+        timed.time = Some(TimeRange {
+            start: 0.0,
+            end: 1.0,
+        });
+        let sets = [
+            vec![all[0].clone()],
+            vec![moved],
+            vec![recoloured],
+            vec![all[0].clone(), timed.clone()],
+            vec![all[0].clone()],
+        ];
+        for t in [0.5, 2.0] {
+            for set in &sets {
+                let mut expected = frame.clone();
+                apply_markups_whole(&mut expected, set, t);
+                let mut actual = frame.clone();
+                apply_markups(&mut actual, set, t);
+                assert_close(&actual, &expected, &format!("markups at {t}"));
+            }
+        }
+        // A frame of another size never sees the layer of the last one.
+        let small = noise(300, 200, false);
+        let mut expected = small.clone();
+        apply_markups_whole(&mut expected, &sets[0], 0.5);
+        let mut actual = small.clone();
+        apply_markups(&mut actual, &sets[0], 0.5);
+        assert_close(&actual, &expected, "a smaller frame");
     }
 
     #[test]
