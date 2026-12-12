@@ -19,7 +19,10 @@ case "$format" in
         ;;
     dmg)
         mkdir "$tmp/disk"
-        ditto "$app" "$tmp/disk/Snaptern.app"
+        # Compress the signed files themselves so macOS can preserve that layout
+        # on install. An APFS clone would skip compression of the original files.
+        ditto --noclone --hfsCompression "$app" "$tmp/disk/Snaptern.app"
+        codesign --verify --deep --strict "$tmp/disk/Snaptern.app"
         ln -s /Applications "$tmp/disk/Applications"
         # hdiutil intermittently fails with "Resource busy" on hosted runners.
         for attempt in 1 2 3; do
