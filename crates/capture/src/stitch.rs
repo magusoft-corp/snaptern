@@ -1,9 +1,9 @@
 //! Scrolling-capture stitching: joins frames captured while scrolling into one tall image.
 //!
-//! Each row gets a compact descriptor (block-averaged luma, robust to small noise) and an
-//! exact hash. Fixed headers/footers are rows that stay put across every frame; they are
-//! kept once. Between them, the scroll offset of each consecutive pair is the shift that
-//! best aligns the two bands, found by hash candidates first and a full descriptor search
+//! Each row gets a compact descriptor (block-averaged luma, robust to small noise).
+//! Fixed headers/footers are rows that stay put across every frame and are kept once.
+//! Between them, the scroll offset of each consecutive pair is the shift that
+//! best aligns the two bands, found by exact row matches first and a descriptor search
 //! as a fallback, then verified on raw pixels. Pairs that don't overlap are appended.
 //!
 //! [`Stitcher`] does this one frame at a time: row descriptors and pair overlaps are found
@@ -23,7 +23,6 @@ const VERIFY_MAX: f32 = 8.0;
 struct Frame<'a> {
     img: Cow<'a, RgbaImage>,
     desc: Vec<u8>,
-    hash: Vec<u64>,
     textured: Vec<bool>,
 }
 
@@ -34,17 +33,14 @@ impl<'a> Frame<'a> {
             return Frame {
                 img,
                 desc: Vec::new(),
-                hash: Vec::new(),
                 textured: Vec::new(),
             };
         }
         let raw = img.as_raw();
         let mut desc = Vec::with_capacity(h * blocks);
-        let mut hash = Vec::with_capacity(h);
         let mut textured = Vec::with_capacity(h);
         for y in 0..h {
             let row = &raw[y * w * 4..(y + 1) * w * 4];
-            hash.push(row_hash(row));
             let start = desc.len();
             for b in 0..blocks {
                 let x0 = b * w / blocks;
@@ -64,7 +60,6 @@ impl<'a> Frame<'a> {
         Frame {
             img,
             desc,
-            hash,
             textured,
         }
     }
@@ -72,19 +67,11 @@ impl<'a> Frame<'a> {
     fn row(&self, y: usize, blocks: usize) -> &[u8] {
         &self.desc[y * blocks..(y + 1) * blocks]
     }
-}
 
-fn row_hash(row: &[u8]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    let (chunks, rest) = row.as_chunks::<8>();
-    for c in chunks {
-        h = (h ^ u64::from_le_bytes(*c)).wrapping_mul(0x0000_0100_0000_01b3);
-        h ^= h >> 29;
+    fn pixels(&self, y: usize) -> &[u8] {
+        let stride = self.img.width() as usize * 4;
+        &self.img.as_raw()[y * stride..(y + 1) * stride]
     }
-    for &b in rest {
-        h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
 }
 
 fn row_dist(a: &[u8], b: &[u8]) -> f32 {
@@ -329,11 +316,12 @@ fn find_overlap(a: &Frame, b: &Frame, top: usize, m: usize, blocks: usize) -> Op
             *best = Some((d, c));
         }
     };
-    // Fast path: exact hash candidates anchored on the first textured row of b's band.
+    // Only one anchor row is needed. Compare it directly so mismatches can stop
+    // at the first differing byte without hashing every pixel of both frames.
     if let Some(r0) = (0..max_d).find(|&r| b.textured[top + r]) {
-        let target = b.hash[top + r0];
+        let target = b.pixels(top + r0);
         for d in 1..m - r0 {
-            if d <= max_d && informative(d) && a.hash[top + d + r0] == target {
+            if d <= max_d && informative(d) && a.pixels(top + d + r0) == target {
                 consider(d, &mut best);
                 if best.is_some_and(|(_, c)| c == 0.0) {
                     break;
