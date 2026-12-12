@@ -1,9 +1,12 @@
 name: CI
 
+# The website has its own workflow, and nothing here reads it.
 on:
   push:
     branches: [master]
+    paths-ignore: ['website/**', '.github/workflows/website.yml']
   pull_request:
+    paths-ignore: ['website/**', '.github/workflows/website.yml']
   workflow_dispatch:
 
 permissions:
@@ -40,6 +43,8 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           rustup default stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -66,8 +71,6 @@ jobs:
         include:
           - runner: macos-15
             target: aarch64-apple-darwin
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
           - runner: windows-11-arm
@@ -93,32 +96,14 @@ jobs:
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           rustc -vV | grep -Fx "host: $NATIVE_TARGET"
+      # Only master saves: a pull request reads master's caches, and saving one per pull
+      # request pushes the repository past the 10 GB limit that evicts master's.
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Fetch native test runtimes
-        run: |
-          runtime="$RUNNER_TEMP/snaptern-runtime"
-          scripts/fetch-ffmpeg.sh "$NATIVE_TARGET" "$runtime"
-          scripts/verify-ffmpeg.sh "$NATIVE_TARGET" "$runtime"
-          scripts/fetch-onnxruntime.sh "$NATIVE_TARGET" "$runtime"
-          scripts/fetch-models.sh lite "$runtime/models"
-          case "$RUNNER_OS" in
-            Windows)
-              runtime=$(cygpath -am "$runtime")
-              suffix=.exe
-              ort=onnxruntime.dll
-              ;;
-            macOS) suffix=; ort=libonnxruntime.dylib ;;
-            Linux) suffix=; ort=libonnxruntime.so ;;
-          esac
-          {
-            echo "SNAPTERN_FFMPEG=$runtime/ffmpeg$suffix"
-            echo "SNAPTERN_FFPROBE=$runtime/ffprobe$suffix"
-            echo "SNAPTERN_MODELS=$runtime/models"
-            echo "ORT_DYLIB_PATH=$runtime/$ort"
-          } >> "$GITHUB_ENV"
-          echo "$runtime" >> "$GITHUB_PATH"
+        run: scripts/ci-test-runtime.sh "$NATIVE_TARGET"
       - name: Test workspace (Linux)
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: env -u WAYLAND_DISPLAY xvfb-run -a cargo --config .github/ci.toml test --locked --workspace
@@ -140,10 +125,25 @@ jobs:
           name: screenshots-${{ matrix.target }}
           path: out/*.png
           if-no-files-found: error
+
+  # Its own job: the release build takes as long as the whole test job and shares nothing with it.
+  budgets:
+    name: Startup and memory budgets
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install system dependencies
+        run: scripts/install-linux-deps.sh
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Fetch native test runtimes
+        run: scripts/ci-test-runtime.sh x86_64-unknown-linux-gnu
       - name: Build release app
-        id: release
-        if: ${{ !cancelled() && matrix.target == 'x86_64-unknown-linux-gnu' }}
         run: cargo build --locked --release -p snaptern
       - name: Startup and memory budgets
-        if: ${{ !cancelled() && steps.release.outcome == 'success' }}
         run: env -u WAYLAND_DISPLAY xvfb-run -a scripts/check-startup-budget.sh target/release/snaptern 7

@@ -51,7 +51,7 @@ They are generated headlessly with `snaptern --screenshots docs/screenshots`.
 
 | Platform | Package |
 |---|---|
-| macOS 13+ (Apple silicon, Intel) | `.dmg` — on first launch allow Screen Recording in System Settings › Privacy & Security |
+| macOS 13+ (Apple silicon) | `.dmg` — on first launch allow Screen Recording in System Settings › Privacy & Security |
 | Windows 10 22H2 / 11 (x64, ARM64) | `.msi` installer or portable `.zip` |
 | Linux, glibc 2.35+ (x64, aarch64) | `.AppImage` or `.tar.gz` |
 

@@ -95,10 +95,6 @@ jobs:
             target: aarch64-apple-darwin
             os: macos
             arch: arm64
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
-            os: macos
-            arch: x64
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
             os: windows
@@ -141,9 +137,8 @@ jobs:
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           rustc -vV | grep -Fx "host: $NATIVE_TARGET"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-${{ matrix.target }}
+      # No build cache: a tag cannot read another tag's cache, so saving one only spends two
+      # minutes and evicts the caches CI keeps on master.
       - name: Build release executables
         run: cargo build --locked --release -p snaptern -p snaptern-tools
       - name: Fetch and verify Lite bundle

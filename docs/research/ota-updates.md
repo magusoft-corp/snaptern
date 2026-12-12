@@ -73,7 +73,7 @@ macOS additionally verifies the bundle's code signature (ad-hoc today, so this i
 
 ## What a human must check
 
-macOS (zip and dmg installs, arm64 and x64):
+macOS (zip and dmg installs, arm64):
 
 - Update from `~/Applications` and from `/Applications` as an admin; as a non-admin with a root-owned `/Applications` the banner must say the folder can't be changed and offer Download.
 - Running from the mounted DMG must offer Download.

@@ -1,17 +1,17 @@
 ---
 title: Install Snaptern on macOS
 sidebarLabel: Install on macOS
-description: Download and install Snaptern on macOS 13 or later, on Apple silicon and Intel Macs, and allow screen recording access.
+description: Download and install Snaptern on macOS 13 or later, on Apple silicon Macs, and allow screen recording access.
 section: Getting started
 order: 2
 ---
 
-Snaptern runs on **macOS 13 Ventura or later**, on Apple silicon and Intel Macs.
+Snaptern runs on **macOS 13 Ventura or later**, on Apple silicon Macs. Intel Macs are not supported.
 
 ## Download
 
 1. Open the [latest release](https://github.com/magusoft-corp/snaptern/releases/latest) on GitHub.
-2. Download the `.dmg` for your Mac: `arm64` for Apple silicon, `x64` for Intel (a `.zip` of the app is there too).
+2. Download the `macos-arm64` `.dmg` (a `.zip` of the app is there too).
 3. Open the `.dmg` and drag **Snaptern** to **Applications**.
 
 Start Snaptern from **Applications**, not from the disk image, so it can update itself later.

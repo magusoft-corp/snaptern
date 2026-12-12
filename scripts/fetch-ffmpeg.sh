@@ -29,10 +29,6 @@ case "$target" in
     aarch64-pc-windows-msvc)
         archive=$build-winarm64-gpl-8.1.zip
         hash=40029da82e02abf0d12491e23666e710b7a8943d13501594cf38e6135b95efba ;;
-    x86_64-apple-darwin)
-        mac_build=amd64/1783018342_8.1.2
-        ffmpeg_hash=a52ef43883f44c219766d4b3bdde4e635b35465d0b704c01c3a0566b59775df9
-        ffprobe_hash=5408ca588c8c72b0dde3afe676d0a7acf25ef97e55ae6eba5c7bede1cda42695 ;;
     aarch64-apple-darwin)
         mac_build=arm64/1783011502_8.1.2
         ffmpeg_hash=ef1aa60006c7b77ce170c1608c08d8e4ba1c30c5746f2ac986ded932d0ac2c3c

@@ -9,7 +9,7 @@ export const faq = [
   },
   {
     q: 'Which systems does Snaptern run on?',
-    a: 'macOS 13 or later (Apple silicon and Intel), Windows 10 22H2 and Windows 11 (x64 and ARM64), and Linux with glibc 2.35 or later (x64 and aarch64), including GNOME and KDE on Wayland.',
+    a: 'macOS 13 or later (Apple silicon), Windows 10 22H2 and Windows 11 (x64 and ARM64), and Linux with glibc 2.35 or later (x64 and aarch64), including GNOME and KDE on Wayland.',
   },
   {
     q: 'Can Snaptern read text from screenshots?',
