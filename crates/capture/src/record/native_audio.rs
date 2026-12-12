@@ -16,12 +16,12 @@ use std::thread;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[path = "cpal_audio.rs"]
+mod cpal_audio;
 #[cfg(target_os = "macos")]
 #[path = "macos_audio.rs"]
-mod platform;
-#[cfg(target_os = "windows")]
-#[path = "windows_audio.rs"]
-mod platform;
+mod macos_audio;
 
 const PACKET_TIME: Duration = Duration::from_millis(20);
 // Allow the PCM timeline to catch up after a stall without dumping overdue silence at once.
@@ -81,9 +81,17 @@ impl TrackWarnings {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+#[expect(dead_code, reason = "only held so dropping it stops the capture")]
+enum Capture {
+    Device(cpal_audio::Capture),
+    #[cfg(target_os = "macos")]
+    Screen(macos_audio::Capture),
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) struct NativeAudio {
     // Dropped after the FFmpeg segment stops. The stream never captures during a pause.
-    _capture: platform::Capture,
+    _capture: Capture,
     stop: Arc<AtomicBool>,
     writer: Option<JoinHandle<()>>,
     warnings: Arc<TrackWarnings>,
@@ -104,10 +112,7 @@ impl NativeAudio {
             finishing: AtomicBool::new(false),
             pending: Mutex::new(Vec::new()),
         });
-        #[cfg(target_os = "macos")]
-        let (capture, rate, channels) = platform::start(kind, send, Arc::clone(&warnings));
-        #[cfg(target_os = "windows")]
-        let (capture, rate, channels) = platform::start(kind, send)?;
+        let (capture, rate, channels) = start_capture(kind, send, Arc::clone(&warnings))?;
         let stop = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&stop);
         let writer_warnings = Arc::clone(&warnings);
@@ -148,6 +153,22 @@ impl NativeAudio {
                 .unwrap_or_else(|e| e.into_inner()),
         )
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn start_capture(
+    kind: AudioKind,
+    send: mpsc::SyncSender<PcmPacket>,
+    warnings: Arc<TrackWarnings>,
+) -> Result<(Capture, u32, u16), String> {
+    // ScreenCaptureKit hands over the computer's sound without a virtual output device.
+    #[cfg(target_os = "macos")]
+    if kind == AudioKind::System {
+        let (capture, rate, channels) = macos_audio::start(kind, send, warnings);
+        return Ok((Capture::Screen(capture), rate, channels));
+    }
+    let (capture, rate, channels) = cpal_audio::start(kind, send, warnings)?;
+    Ok((Capture::Device(capture), rate, channels))
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]

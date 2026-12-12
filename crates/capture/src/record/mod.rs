@@ -393,12 +393,10 @@ impl Recorder {
                 }
                 #[cfg(target_os = "linux")]
                 AudioKind::System => AudioDevice::Pulse("@DEFAULT_MONITOR@".into()),
-                #[cfg(target_os = "macos")]
-                AudioKind::Microphone => AudioDevice::AvFoundation,
-                #[cfg(target_os = "windows")]
-                AudioKind::Microphone => open_native(kind)?,
+                // FFmpeg's AVFoundation microphone drops audio whenever another input
+                // stalls the reader, so the microphone comes in as native PCM too.
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
-                AudioKind::System => open_native(kind)?,
+                AudioKind::Microphone | AudioKind::System => open_native(kind)?,
                 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
                 _ => return Err(CaptureError::Unsupported(kind.label().into())),
             };
