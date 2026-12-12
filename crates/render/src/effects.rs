@@ -784,30 +784,61 @@ fn box_columns(
 }
 
 fn box_pass(input: &RgbaImage, output: &mut RgbaImage, radius: i32, vertical: bool) {
-    let (count, len, stride, step) = if vertical {
-        (input.width(), input.height(), 1, input.width() as usize)
-    } else {
-        (input.height(), input.width(), input.width() as usize, 1)
-    };
-    let kernel = 2 * radius as u32 + 1;
-    let input = input.as_raw().as_chunks::<4>().0;
-    let output = output.as_mut().as_chunks_mut::<4>().0;
-    for line in 0..count as usize {
-        let base = line * stride;
-        let index = |i: i32| base + i.clamp(0, len as i32 - 1) as usize * step;
-        let mut sum = [0u32; 4];
-        for i in -radius..=radius {
-            for (sum, channel) in sum.iter_mut().zip(input[index(i)]) {
-                *sum += u32::from(channel);
+    let radius = radius as usize;
+    let kernel = 2 * radius as u64 + 1;
+    // Exact rounded division for every kernel from box_radii (at most 20,003).
+    // Rounding up the reciprocal adds less than 256 * kernel / 2^40 to
+    // the quotient, less than the distance 1/kernel to the next integer.
+    let scale = (1_u64 << 40).div_ceil(kernel);
+    let average = |sum: u32| (((u64::from(sum) + kernel / 2) * scale) >> 40) as u8;
+    let width = input.width() as usize;
+    let height = input.height() as usize;
+    if width == 0 || height == 0 {
+        return;
+    }
+    let stride = width * 4;
+    if vertical {
+        // Keep one running sum per byte so successive reads stay on the same row.
+        let row = |y: usize| &input.as_raw()[y * stride..][..stride];
+        let mut sums = vec![0u32; stride];
+        for y in 0..=radius {
+            for (sum, &v) in sums.iter_mut().zip(row(y.min(height - 1))) {
+                *sum += u32::from(v);
             }
         }
-        for i in 0..len as i32 {
-            output[base + i as usize * step] = sum.map(|s| ((s + kernel / 2) / kernel) as u8);
-            let outgoing = input[index(i - radius)];
-            let incoming = input[index(i + radius + 1)];
-            for channel in 0..4 {
-                sum[channel] += u32::from(incoming[channel]);
-                sum[channel] -= u32::from(outgoing[channel]);
+        for (sum, &v) in sums.iter_mut().zip(row(0)) {
+            *sum += radius as u32 * u32::from(v);
+        }
+        for (y, out) in output.as_mut().chunks_exact_mut(stride).enumerate() {
+            let from = row(y.saturating_sub(radius));
+            let to = row((y + radius + 1).min(height - 1));
+            for i in 0..stride {
+                out[i] = average(sums[i]);
+                sums[i] += u32::from(to[i]);
+                sums[i] -= u32::from(from[i]);
+            }
+        }
+    } else {
+        for (row, out) in input
+            .as_raw()
+            .chunks_exact(stride)
+            .zip(output.as_mut().chunks_exact_mut(stride))
+        {
+            let row = row.as_chunks::<4>().0;
+            let mut sum = row[0].map(|v| u32::from(v) * radius as u32);
+            for x in 0..=radius {
+                for (s, v) in sum.iter_mut().zip(row[x.min(width - 1)]) {
+                    *s += u32::from(v);
+                }
+            }
+            for (x, pixel) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                *pixel = sum.map(average);
+                let from = row[x.saturating_sub(radius)];
+                let to = row[(x + radius + 1).min(width - 1)];
+                for c in 0..4 {
+                    sum[c] += u32::from(to[c]);
+                    sum[c] -= u32::from(from[c]);
+                }
             }
         }
     }
@@ -854,6 +885,39 @@ mod tests {
                 >> 7;
             Rgba([v as u8, (v >> 8) as u8, (v >> 16) as u8, (v >> 3) as u8])
         })
+    }
+
+    #[test]
+    fn rgba_box_pass_matches_clamped_pixel_averages() {
+        for (w, h, radius) in [
+            (1, 1, 10_001),
+            (1, 9, 4),
+            (7, 1, 9),
+            (33, 17, 3),
+            (9, 5, 37),
+        ] {
+            let input = noise(w, h, 42);
+            for vertical in [false, true] {
+                let mut output = RgbaImage::new(w, h);
+                box_pass(&input, &mut output, radius, vertical);
+                for (x, y, actual) in output.enumerate_pixels() {
+                    let mut sums = [0u32; 4];
+                    for i in -radius..=radius {
+                        let offset = |p: u32, len: u32| p.saturating_add_signed(i).min(len - 1);
+                        let sample = if vertical {
+                            input.get_pixel(x, offset(y, h))
+                        } else {
+                            input.get_pixel(offset(x, w), y)
+                        };
+                        for (sum, byte) in sums.iter_mut().zip(sample.0) {
+                            *sum += u32::from(byte);
+                        }
+                    }
+                    let kernel = 2 * radius as u32 + 1;
+                    assert_eq!(actual.0, sums.map(|s| ((s + kernel / 2) / kernel) as u8));
+                }
+            }
+        }
     }
 
     #[test]

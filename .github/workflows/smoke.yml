@@ -49,8 +49,11 @@ jobs:
       - name: Install
         run: |
           hdiutil attach pkg/*.dmg -mountpoint /Volumes/Snaptern -nobrowse
-          cp -R /Volumes/Snaptern/Snaptern.app /Applications/
+          # cp -R expands files that use macOS filesystem compression.
+          ditto --preserveHFSCompression /Volumes/Snaptern/Snaptern.app /Applications/Snaptern.app
           hdiutil detach /Volumes/Snaptern
+          codesign --verify --deep --strict /Applications/Snaptern.app
+          du -sk /Applications/Snaptern.app
           xattr -dr com.apple.quarantine /Applications/Snaptern.app || true
           brew install cliclick
       - name: Allow screen capture for Snaptern (best effort)
