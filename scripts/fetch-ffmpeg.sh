@@ -47,8 +47,8 @@ if [[ $target == *-apple-darwin ]]; then
     url=https://ffmpeg.martin-riedl.de/download/macos/$mac_build
     download_verified "$url/ffmpeg.zip" "$tmp/ffmpeg.zip" "$ffmpeg_hash"
     download_verified "$url/ffprobe.zip" "$tmp/ffprobe.zip" "$ffprobe_hash"
-    unzip -p "$tmp/ffmpeg.zip" ffmpeg > "$tmp/ffmpeg"
-    unzip -p "$tmp/ffprobe.zip" ffprobe > "$tmp/ffprobe"
+    unzip_member "$tmp/ffmpeg.zip" ffmpeg "$tmp/ffmpeg"
+    unzip_member "$tmp/ffprobe.zip" ffprobe "$tmp/ffprobe"
     cat > "$tmp/SOURCE.txt" <<SOURCE
 FFmpeg 8.1.2 (GPL-3.0-or-later)
 Binary build: $url
@@ -63,9 +63,9 @@ else
         suffix=.exe
         root=${archive%.zip}
         for name in ffmpeg ffprobe; do
-            unzip -p "$tmp/$archive" "$root/bin/$name.exe" > "$tmp/$name.exe"
+            unzip_member "$tmp/$archive" "$root/bin/$name.exe" "$tmp/$name.exe"
         done
-        unzip -p "$tmp/$archive" "$root/LICENSE.txt" > "$tmp/LICENSE.txt"
+        unzip_member "$tmp/$archive" "$root/LICENSE.txt" "$tmp/LICENSE.txt"
     else
         root=${archive%.tar.xz}
         tar -xJf "$tmp/$archive" --directory "$tmp" \
