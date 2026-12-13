@@ -9,13 +9,24 @@ from pathlib import Path
 
 
 CARGO = ["cargo", "--config", ".github/ci-windows.toml", "test", "--locked", "--workspace"]
-# These two tests measure wall time. Run them serially after all other work.
-TIMED = ["plain_trim_is_stream_copied", "cancel_removes_partial_output"]
+# These tests enforce wall-clock deadlines, including FFmpeg shutdown after
+# raw video EOF. Run each alone after compilation, rendering and other tests.
+TIMED = {
+    "capture/snaptern_capture": [
+        "record::args::tests::raw_video_eof_finalizes_both_audio_sources_and_their_mix",
+        "record::args::tests::raw_video_keeps_recording_after_both_audio_sources_end",
+    ],
+    "media/media": ["plain_trim_is_stream_copied", "cancel_removes_partial_output"],
+}
+
+
+def suite_name(artifact):
+    return f"{Path(artifact['manifest_path']).parent.name}/{artifact['target']['name']}"
 
 
 def run_suite(artifact, *args, threads=3):
     directory = Path(artifact["manifest_path"]).parent
-    name = f"{directory.name}/{artifact['target']['name']}"
+    name = suite_name(artifact)
     # Its process-wide allocation counter also sees libtest worker activity.
     if name == "render/compose":
         threads = 1
@@ -51,7 +62,7 @@ def main():
     app = None
     pending = []
     tools = []
-    media = None
+    timed = {}
     # The CLI integration tests can be linked before the binaries they invoke.
     required = {"snaptern-cli", "snaptern-mcp"}
     build = CARGO + ["--no-run", "--message-format=json-render-diagnostics"]
@@ -77,19 +88,21 @@ def main():
                     tools.append(item)
                     continue
                 args = []
-                if directory == "media" and target["name"] == "media":
-                    media = item
-                    args.extend(["--exact", *(f"--skip={test}" for test in TIMED)])
+                name = suite_name(item)
+                if name in TIMED:
+                    timed[name] = item
+                    args.extend(["--exact", *(f"--skip={test}" for test in TIMED[name])])
                 pending.append(pool.submit(run_suite, item, *args))
         if cargo.returncode:
             return cargo.returncode
-        if tools or not media or not app:
+        if tools or timed.keys() != TIMED.keys() or not app:
             sys.exit("Incomplete Windows test build. Check the Cargo artifact list.")
         # Cargo's --no-run excludes rustdoc. Start it only once Cargo has exited.
         pending.append(pool.submit(subprocess.call, CARGO + ["--doc"]))
         shots = render(app)
     results = [job.result() for job in pending]
-    results.append(run_suite(media, "--exact", *TIMED, threads=1))
+    for name, tests in TIMED.items():
+        results.append(run_suite(timed[name], "--exact", *tests, threads=1))
     return int(bool(shots or any(results)))
 
 
