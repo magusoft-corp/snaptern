@@ -1,0 +1,14 @@
+# Windows CI only. Avoid LLVM optimization for the dependency graph except
+# the pixel loops exercised by the full headless screenshot suite.
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.dev.package]
+"*" = { opt-level = 0 }
+png = { opt-level = 1 }
+fdeflate = { opt-level = 1 }
+i-slint-renderer-software = { opt-level = 1 }
+i-slint-core = { opt-level = 1 }
+tiny-skia = { opt-level = 1 }
+vello_cpu = { opt-level = 1 }

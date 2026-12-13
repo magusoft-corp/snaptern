@@ -10,10 +10,14 @@ fi
 target=$1
 scripts=$(cd "$(dirname "$0")" && pwd)
 runtime="$RUNNER_TEMP/snaptern-runtime"
-"$scripts/fetch-ffmpeg.sh" "$target" "$runtime"
-"$scripts/verify-ffmpeg.sh" "$target" "$runtime"
-"$scripts/fetch-onnxruntime.sh" "$target" "$runtime"
-"$scripts/fetch-models.sh" lite "$runtime/models"
+if [[ $RUNNER_OS == Windows ]]; then
+    bash "$scripts/fetch-windows-runtime.sh" "$target" "$runtime"
+else
+    "$scripts/fetch-ffmpeg.sh" "$target" "$runtime"
+    "$scripts/verify-ffmpeg.sh" "$target" "$runtime"
+    "$scripts/fetch-onnxruntime.sh" "$target" "$runtime"
+    "$scripts/fetch-models.sh" lite "$runtime/models"
+fi
 case "$RUNNER_OS" in
     Windows)
         runtime=$(cygpath -am "$runtime")

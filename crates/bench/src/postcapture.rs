@@ -1,7 +1,11 @@
+#[cfg(not(windows))]
 use std::hash::{Hash, Hasher};
 use std::hint::black_box;
 
+#[cfg(not(windows))]
 use image::RgbaImage;
+#[cfg(windows)]
+use snaptern_capture::clipboard_fingerprint as image_hash;
 use snaptern_core::settings::{ImageFormat, Settings};
 use snaptern_media::image_codec::write_image;
 
@@ -14,13 +18,13 @@ pub const BENCHES: &[BenchDef] = &[
     BenchDef {
         name: "postcapture/image-hash/5k",
         group: GROUP,
-        about: "Replica of crates/app/src/clipboard.rs:102 image_hash (DefaultHasher over dimensions and every byte) on a 5K capture",
+        about: "Clipboard fingerprint over dimensions and every byte of a 5K capture",
         run: image_hash_bench,
     },
     BenchDef {
         name: "postcapture/clone/5k",
         group: GROUP,
-        about: "Replica of the full-buffer image.clone() at crates/app/src/clipboard.rs:120 and crates/app/src/capture_flow.rs:402 on a 5K capture",
+        about: "Full-buffer image.clone() for a mutable copy of a 5K capture",
         run: clone,
     },
     BenchDef {
@@ -38,6 +42,7 @@ pub const BENCHES: &[BenchDef] = &[
 ];
 
 /// Exactly `crates/app/src/clipboard.rs` `image_hash`, which the app crate cannot export.
+#[cfg(not(windows))]
 fn image_hash(img: &RgbaImage) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     img.dimensions().hash(&mut hasher);

@@ -207,15 +207,28 @@ pub fn render_all(dir: &Path) -> anyhow::Result<()> {
             None => eprintln!("could not render {name}"),
         }
     };
-    crate::welcome::shots(&app, &mut shot);
-    crate::home::shots(&app, &mut shot);
-    crate::overlay::shots(&app, &mut shot);
-    crate::editor::shots(&app, &mut shot);
-    crate::video::shots(&app, &mut shot);
-    crate::recording::shots(&app, &mut shot);
-    crate::settings_window::shots(&app, &mut shot);
-    crate::pin::shots(&app, &mut shot);
-    crate::nearby::shots(&app, &mut shot);
+    #[cfg(all(test, windows))]
+    let group = std::env::var("SNAPTERN_SHOTS_GROUP").ok();
+    #[cfg(not(all(test, windows)))]
+    let group: Option<String> = None;
+    let include = |name| group.as_deref().is_none_or(|g| g == name);
+    if include("other") {
+        crate::welcome::shots(&app, &mut shot);
+        crate::home::shots(&app, &mut shot);
+        crate::overlay::shots(&app, &mut shot);
+    }
+    if include("editor") {
+        crate::editor::shots(&app, &mut shot);
+    }
+    if include("video") {
+        crate::video::shots(&app, &mut shot);
+    }
+    if include("other") {
+        crate::recording::shots(&app, &mut shot);
+        crate::settings_window::shots(&app, &mut shot);
+        crate::pin::shots(&app, &mut shot);
+        crate::nearby::shots(&app, &mut shot);
+    }
     eprintln!("{count} screenshots written to {}", dir.display());
     let _ = std::fs::remove_dir_all(tmp);
     Ok(())
@@ -281,6 +294,25 @@ mod tests {
     #[test]
     #[ignore = "renders every screen; CI runs it on its own with --ignored"]
     fn screenshots() {
+        // Slint's platform, clock and demo settings need process isolation.
+        // Reuse the built test binary for all three independent Windows groups.
+        #[cfg(windows)]
+        if std::env::var_os("SNAPTERN_SHOTS_GROUP").is_none()
+            && std::env::var_os("SNAPTERN_SHOTS_ONLY").is_none()
+            && std::env::var_os("SNAPTERN_SHOTS_DIR").is_some()
+        {
+            let exe = std::env::current_exe().unwrap();
+            let mut children = ["editor", "video", "other"].map(|group| {
+                std::process::Command::new(&exe)
+                    .args(["--ignored", "--exact", "shots::tests::screenshots"])
+                    .env("SNAPTERN_SHOTS_GROUP", group)
+                    .spawn()
+                    .expect("starting headless renderer")
+            });
+            let results = children.each_mut().map(|child| child.wait());
+            assert!(results.into_iter().all(|r| r.unwrap().success()));
+            return;
+        }
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let dir = std::env::var_os("SNAPTERN_SHOTS_DIR")
             .map(|d| root.join(d))
