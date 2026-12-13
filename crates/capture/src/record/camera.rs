@@ -405,12 +405,18 @@ mod tests {
             .to_vec();
         let started = std::time::Instant::now();
         let mut cam = CameraRecorder::open_with_input(input).unwrap();
+        // On a busy Windows runner FFmpeg startup can consume the whole
+        // recording interval. Wait for the first frame of each new process.
+        #[cfg(windows)]
+        cam.wait_ready(CAMERA_START_TIMEOUT).unwrap();
         cam.attach(&screen, started);
         std::thread::sleep(std::time::Duration::from_millis(1200));
         cam.pause();
         let paused = std::time::Duration::from_millis(2000);
         std::thread::sleep(paused);
         cam.resume();
+        #[cfg(windows)]
+        cam.wait_ready(CAMERA_START_TIMEOUT).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(1200));
         let out = cam.stop().unwrap();
         let wall = started.elapsed().as_secs_f64();
