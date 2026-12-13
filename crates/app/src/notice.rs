@@ -12,6 +12,7 @@
 
 use crate::CaptureNotice;
 use crate::app::App;
+use crate::clipboard::CaptureImage;
 use crate::window_flags::{Flags, with_flags};
 use slint::ComponentHandle;
 use std::cell::RefCell;
@@ -28,7 +29,7 @@ const CACHE_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
 struct Pending {
     id: u32,
     /// Only the newest capture keeps its pixels in memory.
-    image: Option<image::RgbaImage>,
+    image: Option<CaptureImage>,
     scale: f32,
     /// The file the user saved, if any.
     saved: Option<PathBuf>,
@@ -175,7 +176,7 @@ pub fn cleanup_cache() {
 /// Shows the notification for a fresh capture.
 pub fn capture_taken(
     app: &Rc<App>,
-    image: image::RgbaImage,
+    image: CaptureImage,
     scale: f32,
     copied: bool,
     saved: Option<PathBuf>,
@@ -461,11 +462,19 @@ fn activate(id: u32, action: &str) {
         return;
     };
     let image = || {
-        image.clone().or_else(|| {
-            image::open(saved.as_deref().unwrap_or(&cached))
-                .ok()
-                .map(|i| i.to_rgba8())
+        image.or_else(|| {
+            let img = image::open(saved.as_deref().unwrap_or(&cached))
+                .ok()?
+                .into_rgba8();
+            #[cfg(windows)]
+            let img = CaptureImage::new(img);
+            Some(img)
         })
+    };
+    let owned = |img: CaptureImage| {
+        #[cfg(windows)]
+        let img = std::sync::Arc::unwrap_or_clone(img);
+        img
     };
     match action {
         "save" => match image() {
@@ -480,20 +489,22 @@ fn activate(id: u32, action: &str) {
             None => gone(),
         },
         "copy" => match image() {
-            Some(img) => match crate::clipboard::copy_image(&img) {
+            Some(img) => match crate::clipboard::copy_capture(&img) {
                 Ok(()) => crate::toast::show("Copied to clipboard"),
                 Err(e) => crate::toast::show_error(&format!("Couldn't copy the screenshot: {e}")),
             },
             None => gone(),
         },
-        "pin" => match image() {
+        "pin" => match image().map(owned) {
             Some(img) => crate::pin::pin_image(&app, img),
             None => gone(),
         },
-        _ => match (&saved, image()) {
-            (Some(path), _) if path.is_file() => crate::editor::open_file(&app, path),
-            (_, Some(img)) => crate::editor::open_image(&app, img, scale),
-            _ => gone(),
+        _ => match &saved {
+            Some(path) if path.is_file() => crate::editor::open_file(&app, path),
+            _ => match image().map(owned) {
+                Some(img) => crate::editor::open_image(&app, img, scale),
+                None => gone(),
+            },
         },
     }
 }

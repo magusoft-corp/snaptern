@@ -192,8 +192,10 @@ pub fn after_capture(app: &Rc<App>, image: image::RgbaImage, scale_factor: f32) 
     };
     let copy = auto_copy || action == AfterCapture::CopyOnly;
     let save = auto_save || action == AfterCapture::SaveOnly;
+    #[cfg(windows)]
+    let image = std::sync::Arc::new(image);
     let copied = copy
-        && match crate::clipboard::copy_image(&image) {
+        && match crate::clipboard::copy_capture(&image) {
             Ok(()) => true,
             Err(e) => {
                 crate::toast::show_error(&format!("Couldn't copy the screenshot: {e}"));
@@ -221,6 +223,8 @@ pub fn after_capture(app: &Rc<App>, image: image::RgbaImage, scale_factor: f32) 
             if saved.is_none() {
                 crate::notice::keep_unsaved(app, &image);
             }
+            #[cfg(windows)]
+            let image = std::sync::Arc::unwrap_or_clone(image);
             crate::editor::open_capture(app, image, scale_factor, saved)
         }
         AfterCapture::CopyOnly | AfterCapture::SaveOnly => {

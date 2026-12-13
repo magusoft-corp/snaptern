@@ -107,20 +107,24 @@ jobs:
       - name: Test workspace (Linux)
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: env -u WAYLAND_DISPLAY xvfb-run -a cargo --config .github/ci.toml test --locked --workspace
-      - name: Test workspace (macOS and Windows)
-        if: ${{ !cancelled() && runner.os != 'Linux' }}
+      - name: Test workspace (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: cargo --config .github/ci.toml test --locked --workspace
+      - name: Test workspace and render screenshots (Windows)
+        id: windows
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: python scripts/test-windows.py
       # Rendered by the app's test binary the step above built, so the app crate (the slowest
       # one to compile) is not compiled a second time as a plain binary. `--workspace` keeps
       # the feature set of the test step, so nothing is rebuilt.
       - name: Render screenshots
         id: shots
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
         run: |
           SNAPTERN_SHOTS_DIR=out cargo --config .github/ci.toml test --locked --workspace --bin snaptern -- --ignored --exact shots::tests::screenshots
           compgen -G 'out/*.png' >/dev/null
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() && steps.shots.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.shots.outcome == 'success' || steps.windows.outputs.shots == 'true') }}
         with:
           name: screenshots-${{ matrix.target }}
           path: out/*.png

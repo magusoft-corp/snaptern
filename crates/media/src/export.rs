@@ -943,6 +943,34 @@ pub(crate) fn run(
     run_tail(args, total, progress, lo, hi).map(drop)
 }
 
+// Windows FFmpeg can report a slightly earlier out_time_us as it drains the
+// last packets. Keep the highest value per pass, still polling for cancellation.
+#[cfg(windows)]
+fn windows_progress(progress: ProgressFn<'_>) -> impl FnMut(f32) -> bool + '_ {
+    let mut latest = 0.0_f32;
+    move |value| {
+        latest = latest.max(value);
+        progress(latest)
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn regressing_timestamp_still_polls_for_cancellation() {
+    let mut values = Vec::new();
+    {
+        let mut callback = |value| {
+            values.push(value);
+            values.len() < 3
+        };
+        let mut report = windows_progress(&mut callback);
+        assert!(report(0.1));
+        assert!(report(0.9928));
+        assert!(!report(0.9925));
+    }
+    assert_eq!(values, [0.1, 0.9928, 0.9928]);
+}
+
 /// Like [`run`], returning the last lines ffmpeg wrote to stderr (filters such as `loudnorm`
 /// report there).
 pub(crate) fn run_tail(
@@ -965,6 +993,8 @@ pub(crate) fn run_tail(
     let stdout = p.take_stdout().expect("stdout piped");
     let mut line = String::new();
     let mut reader = BufReader::new(stdout);
+    #[cfg(windows)]
+    let mut progress = windows_progress(progress);
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 {

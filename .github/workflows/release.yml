@@ -143,10 +143,14 @@ jobs:
         run: cargo build --locked --release -p snaptern -p snaptern-tools
       - name: Fetch and verify Lite bundle
         run: |
-          scripts/fetch-ffmpeg.sh "$NATIVE_TARGET" runtime
-          scripts/verify-ffmpeg.sh "$NATIVE_TARGET" runtime
-          scripts/fetch-onnxruntime.sh "$NATIVE_TARGET" runtime
-          scripts/fetch-models.sh lite runtime/models
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            bash scripts/fetch-windows-runtime.sh "$NATIVE_TARGET" runtime
+          else
+            scripts/fetch-ffmpeg.sh "$NATIVE_TARGET" runtime
+            scripts/verify-ffmpeg.sh "$NATIVE_TARGET" runtime
+            scripts/fetch-onnxruntime.sh "$NATIVE_TARGET" runtime
+            scripts/fetch-models.sh lite runtime/models
+          fi
       - name: Stage Windows runtime and icon
         if: runner.os == 'Windows'
         shell: pwsh

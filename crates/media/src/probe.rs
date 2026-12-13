@@ -29,6 +29,124 @@ fn check_input(path: &Path) -> Result<(), MediaError> {
 
 pub fn probe(path: &Path) -> Result<MediaInfo, MediaError> {
     check_input(path)?;
+    #[cfg(windows)]
+    return cache::probe(path, probe_file);
+    #[cfg(not(windows))]
+    probe_file(path)
+}
+
+#[cfg(windows)]
+mod cache {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::fs::File;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FileBasicInfo,
+        GetFileInformationByHandleEx,
+    };
+
+    // The editor, filmstrip and exporter probe the same recording. Cache only
+    // self-contained videos, never playlists or a file open for writing.
+    #[derive(PartialEq)]
+    struct Key {
+        path: PathBuf,
+        len: u64,
+        created: i64,
+        written: i64,
+        changed: i64,
+    }
+
+    fn key(path: &Path) -> Option<Key> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        if !matches!(ext.as_str(), "mp4" | "mov" | "webm" | "mkv") {
+            return None;
+        }
+        let file = File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .open(path)
+            .ok()?;
+        let mut info = FILE_BASIC_INFO::default();
+        // SAFETY: file owns the live handle and info is the correct size and
+        // type for FileBasicInfo. ChangeTime also tracks restored timestamps.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileBasicInfo,
+                (&raw mut info).cast(),
+                size_of::<FILE_BASIC_INFO>() as u32,
+            )
+        };
+        if ok == 0 || info.ChangeTime == 0 {
+            return None;
+        }
+        Some(Key {
+            path: path.canonicalize().ok()?,
+            len: file.metadata().ok()?.len(),
+            created: info.CreationTime,
+            written: info.LastWriteTime,
+            changed: info.ChangeTime,
+        })
+    }
+
+    pub(super) fn probe(
+        path: &Path,
+        read: impl FnOnce(&Path) -> Result<MediaInfo, MediaError>,
+    ) -> Result<MediaInfo, MediaError> {
+        const CAPACITY: usize = 16;
+        static CACHE: Mutex<VecDeque<(Key, MediaInfo)>> = Mutex::new(VecDeque::new());
+        let Some(before) = key(path) else {
+            return read(path);
+        };
+        let cache = || CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, info)) = cache().iter().find(|(k, _)| k == &before) {
+            return Ok(info.clone());
+        }
+        // Never hold the lock or a file handle while waiting for FFmpeg.
+        let info = read(path)?;
+        if key(path).as_ref() == Some(&before) {
+            let mut entries = cache();
+            entries.retain(|(k, _)| k.path != before.path);
+            entries.truncate(CAPACITY - 1);
+            entries.push_front((before, info.clone()));
+        }
+        Ok(info)
+    }
+
+    #[test]
+    fn unchanged_video_only_and_never_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.MP4");
+        std::fs::write(&path, b"one").unwrap();
+        assert!(probe(&path, |_| Err(MediaError::FfmpegMissing)).is_err());
+        let info = MediaInfo {
+            width: 640,
+            ..Default::default()
+        };
+        probe(&path, |_| Ok(info.clone())).unwrap();
+        assert_eq!(probe(&path, |_| panic!("already probed")).unwrap(), info);
+        let modified = path.metadata().unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&path, b"two").unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert!(probe(&path, |_| Err(MediaError::FfmpegMissing)).is_err());
+        std::fs::write(&path, b"replacement").unwrap();
+        assert!(probe(&path, |_| Err(MediaError::FfmpegMissing)).is_err());
+        let _writer = File::options().write(true).open(&path).unwrap();
+        assert!(key(&path).is_none());
+    }
+}
+
+fn probe_file(path: &Path) -> Result<MediaInfo, MediaError> {
     if let Some(ffprobe) = ffprobe_path() {
         let out = run(
             &ffprobe,

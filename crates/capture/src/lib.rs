@@ -25,6 +25,31 @@ mod x11;
 use image::RgbaImage;
 use std::path::PathBuf;
 
+/// Process-local identity for clipboard deduplication. Include every channel,
+/// even for large captures where two images may differ by only one pixel.
+#[cfg(windows)]
+pub fn clipboard_fingerprint(image: &RgbaImage) -> u64 {
+    use std::hash::BuildHasher;
+    use std::sync::LazyLock;
+    static HASHER: LazyLock<foldhash::fast::RandomState> = LazyLock::new(Default::default);
+    HASHER.hash_one((image.dimensions(), image.as_raw()))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn clipboard_identity_includes_dimensions_and_every_channel() {
+    let original = RgbaImage::new(13, 7);
+    let expected = clipboard_fingerprint(&original);
+    assert_eq!(expected, clipboard_fingerprint(&original.clone()));
+    assert_ne!(expected, clipboard_fingerprint(&RgbaImage::new(7, 13)));
+    let mut changed = original.clone();
+    for i in 0..changed.as_raw().len() {
+        changed.as_mut()[i] = 1;
+        assert_ne!(expected, clipboard_fingerprint(&changed));
+        changed.as_mut()[i] = 0;
+    }
+}
+
 pub use record::camera::{CAMERA_START_TIMEOUT, CameraRecorder, camera_supported};
 pub use record::cursor::{CursorSample, CursorTrack, cursor_track_path};
 pub use record::keys::{KeyRecorder, keystrokes_supported};
