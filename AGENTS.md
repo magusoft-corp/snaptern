@@ -2,7 +2,7 @@
 
 Snaptern is a GPLv3, fully offline screenshot and screen-recording tool with a built-in image and video editor.
 The only automatic network traffic is the update check against GitHub; anything else online (the speech model download, the free music search, a new voice through the user's own ElevenLabs key) starts only when the user asks for it.
-It runs on macOS, Windows and Linux (x64 and ARM64) and looks like a native macOS app on every platform.
+It runs on macOS (Apple silicon), Windows and Linux (x64 and ARM64) and looks like a native macOS app on every platform.
 
 ## Workspace layout and boundaries
 
@@ -32,14 +32,14 @@ Keep them stable; you may add functions and fields, but do not remove or rename 
   Slint's wgpu interop is unstable and pinned to exact wgpu versions; CPU rendering also gives deterministic reference-image tests in CI.
   The editor keeps the scaled base image cached and only re-renders annotations.
 - **FFmpeg as a bundled CLI binary** (not `ffmpeg-next`), located next to the executable, via `SNAPTERN_FFMPEG`, or on `PATH`.
-  Avoids cross-compiling FFmpeg for six targets. GIFs use `palettegen`/`paletteuse` (no AGPL gifski).
+  Avoids cross-compiling FFmpeg for five targets. GIFs use `palettegen`/`paletteuse` (no AGPL gifski).
   Recording writes fragmented MP4 (`-movflags +frag_keyframe+empty_moov`) and stops by sending `q` on stdin.
 - **Capture:** `xcap` for displays/windows/screenshots; recording via FFmpeg grabbers (`x11grab`, `avfoundation`, `ddagrab`); on Wayland the xdg-desktop-portal ScreenCast + PipeWire frames piped to ffmpeg as rawvideo.
   The region overlay is an opaque fullscreen window showing the frozen screenshot (works on Wayland too).
 - **ML:** `ort` with `load-dynamic`; `libonnxruntime` ships next to the binary (`ORT_DYLIB_PATH` is set at startup). Models load lazily and are released after idle.
   Lite bundle: PP-OCRv5 mobile detection + English and Latin recognition + U²-Netp. Extra models can be dropped into `<data_dir>/models`.
   The speech model for captions (Parakeet TDT 0.6B v3, about 670 MB) is not bundled: the video editor downloads it into `<data_dir>/models` when the user asks and checks every file's SHA-256 (`scripts/fetch-models.sh speech` for development).
-- **Packaging:** hand-written GitHub Actions on native runners (no cross-compiling): `.dmg` (macOS arm64/x64), MSI + portable zip (Windows x64/arm64), AppImage + tar.gz (Linux x64/aarch64).
+- **Packaging:** hand-written GitHub Actions on native runners (no cross-compiling): `.dmg` (macOS arm64), MSI + portable zip (Windows x64/arm64), AppImage + tar.gz (Linux x64/aarch64).
 - **Slint:** `~1.19`, Cupertino style set in `build.rs`, winit backend with femtovg (GL) renderer on Windows and Linux and Skia (Metal) on macOS, software renderer as fallback and for headless screenshots.
 
 ## Pinned versions and API notes
