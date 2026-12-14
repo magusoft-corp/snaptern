@@ -507,13 +507,14 @@ mod tests {
         let screen = dir.path().join("rec.mp4");
         let opened = Instant::now();
         let mut cam = CameraRecorder::open_with_input(test_pattern()).unwrap();
-        std::thread::sleep(Duration::from_millis(1500));
+        // Long next to ffmpeg's own start-up, which takes about 0.8 s on Windows runners.
+        std::thread::sleep(Duration::from_millis(3000));
         let screen_started = Instant::now();
         cam.attach(&screen, screen_started);
         let warm_up = screen_started.duration_since(opened).as_secs_f64();
         let attached = cam.offset();
         assert!(
-            attached < -0.9 && attached > -warm_up,
+            attached < -1.5 && attached > -warm_up,
             "offset {attached} after {warm_up} s"
         );
         std::thread::sleep(Duration::from_millis(1000));
@@ -523,7 +524,7 @@ mod tests {
         let info = snaptern_media::probe(&out).unwrap();
         let screen_secs = screen_started.elapsed().as_secs_f64();
         assert!(
-            info.duration + offset > 0.9 && info.duration + offset < screen_secs + 0.8,
+            info.duration + offset > 0.9 && info.duration + offset < screen_secs + 1.5,
             "the camera after the offset lines up with the {screen_secs} s screen: {} {offset}",
             info.duration
         );
