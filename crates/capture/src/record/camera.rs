@@ -5,6 +5,7 @@ use super::{CaptureError, finalize};
 use snaptern_media::process::FfmpegProcess;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The webcam as ffmpeg input arguments, or `None` when this system has none.
@@ -153,11 +154,13 @@ pub struct CameraRecorder {
     /// Where the first segment goes while there is no screen recording yet.
     staging: PathBuf,
     segments: Vec<PathBuf>,
-    process: Option<FfmpegProcess>,
+    /// The current segment's ffmpeg, shared with the thread that notes its first frame.
+    process: Arc<Mutex<Option<FfmpegProcess>>>,
     /// When the current segment's first frame arrived.
-    began: Option<Instant>,
-    /// When the first segment's first frame arrived (the camera video's time 0).
-    first_began: Option<Instant>,
+    began: Arc<OnceLock<Instant>>,
+    /// When the first segment's first frame arrived (the camera video's time 0). Noted as it
+    /// happens: the app does not poll while the user picks an area and the countdown runs.
+    first_began: Arc<OnceLock<Instant>>,
 }
 
 impl CameraRecorder {
@@ -182,9 +185,9 @@ impl CameraRecorder {
             offset: 0.0,
             staging,
             segments: Vec::new(),
-            process: None,
-            began: None,
-            first_began: None,
+            process: Arc::new(Mutex::new(None)),
+            began: Arc::new(OnceLock::new()),
+            first_began: Arc::new(OnceLock::new()),
         };
         recorder.start_segment()?;
         Ok(recorder)
@@ -200,26 +203,23 @@ impl CameraRecorder {
     /// Whether the camera delivers frames (checks without blocking). Errors when the camera
     /// stopped (unplugged, used by another app…).
     pub fn is_ready(&mut self) -> Result<bool, CaptureError> {
-        if self.began.is_some() {
+        if self.began.get().is_some() {
             return Ok(true);
         }
-        let Some(p) = self.process.as_mut() else {
+        let mut guard = lock(&self.process);
+        let Some(p) = guard.as_mut() else {
             return Ok(false);
         };
+        if note_first_frame(p, &self.began, &self.first_began) {
+            return Ok(true);
+        }
         if !p.is_running() {
             let tail = p.stderr_tail();
-            self.process = None;
+            *guard = None;
             return Err(CaptureError::Other(format!(
                 "the camera stopped right away:\n{}",
                 super::last_lines(&tail, 6)
             )));
-        }
-        // ffmpeg writes the output header once the encoder got the first frame.
-        if p.stderr_tail().contains("Output #0") {
-            let now = Instant::now();
-            self.began = Some(now);
-            self.first_began.get_or_insert(now);
-            return Ok(true);
         }
         Ok(false)
     }
@@ -242,7 +242,7 @@ impl CameraRecorder {
     /// `screen_started` (saved so the editor lines the two up).
     pub fn attach(&mut self, screen_output: &Path, screen_started: Instant) {
         let _ = self.is_ready();
-        let camera_started = self.first_began.unwrap_or_else(Instant::now);
+        let camera_started = self.first_began.get().copied().unwrap_or_else(Instant::now);
         self.offset = signed_secs(screen_started, camera_started);
         self.screen_output = Some(screen_output.to_path_buf());
     }
@@ -284,13 +284,19 @@ impl CameraRecorder {
         let process = FfmpegProcess::spawn(&args, true)
             .map_err(|e| CaptureError::Other(format!("camera: {e}")))?;
         self.segments.push(segment);
-        self.process = Some(process);
-        self.began = None;
+        self.process = Arc::new(Mutex::new(Some(process)));
+        self.began = Arc::new(OnceLock::new());
+        watch_first_frame(
+            Arc::clone(&self.process),
+            Arc::clone(&self.began),
+            Arc::clone(&self.first_began),
+        );
         Ok(())
     }
 
     fn end_segment(&mut self) {
-        if let Some(mut p) = self.process.take()
+        let process = lock(&self.process).take();
+        if let Some(mut p) = process
             && let Err(e) = p.quit()
         {
             log::warn!("camera: {e}");
@@ -303,7 +309,7 @@ impl CameraRecorder {
 
     /// Starts a new segment (returns right away; see [`Self::is_ready`]).
     pub fn resume(&mut self) {
-        if self.process.is_none()
+        if lock(&self.process).is_none()
             && let Err(e) = self.start_segment()
         {
             log::warn!("{e}");
@@ -341,6 +347,51 @@ impl Drop for CameraRecorder {
         for s in &self.segments {
             let _ = std::fs::remove_file(s);
         }
+    }
+}
+
+fn lock(
+    process: &Mutex<Option<FfmpegProcess>>,
+) -> std::sync::MutexGuard<'_, Option<FfmpegProcess>> {
+    process.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Notes when the segment's first frame arrived; ffmpeg writes the output header once the
+/// encoder got it.
+fn note_first_frame(
+    p: &FfmpegProcess,
+    began: &OnceLock<Instant>,
+    first_began: &OnceLock<Instant>,
+) -> bool {
+    if !p.stderr_tail().contains("Output #0") {
+        return false;
+    }
+    let now = *began.get_or_init(Instant::now);
+    first_began.get_or_init(|| now);
+    true
+}
+
+/// Watches a new segment until its first frame arrives or its ffmpeg ends.
+fn watch_first_frame(
+    process: Arc<Mutex<Option<FfmpegProcess>>>,
+    began: Arc<OnceLock<Instant>>,
+    first_began: Arc<OnceLock<Instant>>,
+) {
+    let watch = move || loop {
+        {
+            let mut guard = lock(&process);
+            let Some(p) = guard.as_mut() else { return };
+            if note_first_frame(p, &began, &first_began) || !p.is_running() {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    };
+    if let Err(e) = std::thread::Builder::new()
+        .name("camera-start".into())
+        .spawn(watch)
+    {
+        log::warn!("camera: {e}");
     }
 }
 
@@ -444,8 +495,9 @@ mod tests {
             .to_vec()
     }
 
-    /// The camera is opened and live before the screen starts: its video covers the screen
-    /// recording from its first frame, and the saved offset is negative.
+    /// The camera is opened before the screen starts and nobody asks whether it is ready
+    /// while the user picks an area and the countdown runs (as in the app). The saved offset
+    /// still counts from the camera's first frame, so the editor skips exactly the warm-up.
     #[test]
     fn warm_camera_covers_the_start_of_the_screen() {
         if snaptern_media::ffmpeg_path().is_none() {
@@ -453,20 +505,26 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let screen = dir.path().join("rec.mp4");
+        let opened = Instant::now();
         let mut cam = CameraRecorder::open_with_input(test_pattern()).unwrap();
-        cam.wait_ready(CAMERA_START_TIMEOUT).unwrap();
-        // The user still picks an area / the countdown runs.
-        std::thread::sleep(Duration::from_millis(600));
-        cam.attach(&screen, Instant::now());
-        assert!(cam.offset() < -0.5, "offset {}", cam.offset());
+        std::thread::sleep(Duration::from_millis(1500));
+        let screen_started = Instant::now();
+        cam.attach(&screen, screen_started);
+        let warm_up = screen_started.duration_since(opened).as_secs_f64();
+        let attached = cam.offset();
+        assert!(
+            attached < -0.9 && attached > -warm_up,
+            "offset {attached} after {warm_up} s"
+        );
         std::thread::sleep(Duration::from_millis(1000));
         let out = cam.stop().unwrap();
         let offset = snaptern_core::video::camera_offset(&screen);
-        assert!(offset < -0.5 && offset > -1.5, "offset {offset}");
+        assert!((offset - attached).abs() < 0.001, "saved offset {offset}");
         let info = snaptern_media::probe(&out).unwrap();
+        let screen_secs = screen_started.elapsed().as_secs_f64();
         assert!(
-            info.duration + offset > 0.9,
-            "the camera covers the screen recording: {} {offset}",
+            info.duration + offset > 0.9 && info.duration + offset < screen_secs + 0.8,
+            "the camera after the offset lines up with the {screen_secs} s screen: {} {offset}",
             info.duration
         );
     }
