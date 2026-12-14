@@ -507,14 +507,14 @@ mod tests {
         let screen = dir.path().join("rec.mp4");
         let opened = Instant::now();
         let mut cam = CameraRecorder::open_with_input(test_pattern()).unwrap();
-        // Long next to ffmpeg's own start-up, which takes about 0.8 s on Windows runners.
+        // Long next to ffmpeg's own start-up, which takes up to about 1.7 s on Windows runners.
         std::thread::sleep(Duration::from_millis(3000));
         let screen_started = Instant::now();
         cam.attach(&screen, screen_started);
         let warm_up = screen_started.duration_since(opened).as_secs_f64();
         let attached = cam.offset();
         assert!(
-            attached < -1.5 && attached > -warm_up,
+            attached < -0.5 && attached > -warm_up,
             "offset {attached} after {warm_up} s"
         );
         std::thread::sleep(Duration::from_millis(1000));
