@@ -30,6 +30,9 @@ const MIN_PACKET_SPACING: Duration = Duration::from_millis(10);
 const PACKET_DELAY: Duration = Duration::from_millis(100);
 // Bound memory even if FFmpeg is stuck opening an earlier input.
 const MAX_BACKLOG: Duration = Duration::from_secs(5);
+// Buffers whose timestamps are this close to where the previous one ended continue it exactly.
+// A real gap, such as a lost buffer, is longer.
+const SEAM_TOLERANCE: Duration = Duration::from_millis(5);
 
 struct PcmPacket {
     start: Instant,
@@ -214,12 +217,13 @@ fn write_pcm(
     let mut bytes =
         vec![0; rate.div_ceil(packets_per_second) as usize * channels * size_of::<f32>()];
     let mut pending = VecDeque::new();
+    let mut seams = Seams::new(rate, channels);
     let mut socket = None;
     let mut position = Duration::ZERO;
     let mut next_write = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
-        collect_packets(&receive, &mut pending, now);
+        collect_packets(&receive, &mut pending, &mut seams, now);
         if socket.is_none() {
             socket = connect(&listener)?;
         }
@@ -242,7 +246,7 @@ fn write_pcm(
                 let packet = &mut bytes[..(last - first) as usize * channels * size_of::<f32>()];
                 fill_packet(packet, &mut pending, first, origin, rate, channels);
                 write_packet(socket, packet, stop, || {
-                    collect_packets(&receive, &mut pending, Instant::now());
+                    collect_packets(&receive, &mut pending, &mut seams, Instant::now());
                 })?;
                 next_write = Instant::now() + MIN_PACKET_SPACING;
                 position = end;
@@ -256,8 +260,13 @@ fn write_pcm(
     Ok(())
 }
 
-fn collect_packets(receive: &Receiver<PcmPacket>, pending: &mut VecDeque<PcmPacket>, now: Instant) {
-    pending.extend(receive.try_iter().take(8));
+fn collect_packets(
+    receive: &Receiver<PcmPacket>,
+    pending: &mut VecDeque<PcmPacket>,
+    seams: &mut Seams,
+    now: Instant,
+) {
+    pending.extend(receive.try_iter().take(8).map(|packet| seams.place(packet)));
     while pending
         .front()
         .is_some_and(|p| now.saturating_duration_since(p.start) > MAX_BACKLOG)
@@ -284,6 +293,46 @@ fn write_packet(
         }
     }
     Ok(())
+}
+
+/// Places each buffer right after the previous one when their timestamps nearly agree.
+/// Timestamps carry some jitter, and placing each buffer by its own would drop or insert a
+/// few samples at every seam.
+struct Seams {
+    rate: f64,
+    channels: usize,
+    anchor: Option<Instant>,
+    frames: u64,
+}
+
+impl Seams {
+    fn new(rate: u32, channels: usize) -> Self {
+        Self {
+            rate: f64::from(rate),
+            channels,
+            anchor: None,
+            frames: 0,
+        }
+    }
+
+    fn place(&mut self, mut packet: PcmPacket) -> PcmPacket {
+        let frames = packet.frames(self.channels) as u64;
+        let seam = self
+            .anchor
+            .map(|anchor| anchor + Duration::from_secs_f64(self.frames as f64 / self.rate))
+            .filter(|&seam| packet.start.max(seam) - packet.start.min(seam) < SEAM_TOLERANCE);
+        match seam {
+            Some(seam) => {
+                packet.start = seam;
+                self.frames += frames;
+            }
+            None => {
+                self.anchor = Some(packet.start);
+                self.frames = frames;
+            }
+        }
+        packet
+    }
 }
 
 fn frame_at(time: Instant, origin: Instant, rate: u32) -> i64 {
@@ -451,5 +500,60 @@ mod tests {
             );
             assert!(samples[40 * frames_per_ms..].iter().all(|&s| s == 0.0));
         }
+    }
+
+    /// Lays out `buffers` (start in ms after the origin, frame count) through `Seams` the way
+    /// the writer does and returns the resulting first 100 ms at 48 kHz. Sample values count
+    /// up from 1 across all buffers, so any dropped or repeated sample shows.
+    fn laid_out(buffers: &[(f64, usize)]) -> Vec<f32> {
+        let rate = 48_000;
+        let origin = Instant::now();
+        let mut seams = Seams::new(rate, 1);
+        let mut value = 0.0;
+        let mut pending: VecDeque<PcmPacket> = buffers
+            .iter()
+            .map(|&(ms, frames)| {
+                let samples = (0..frames)
+                    .map(|_| {
+                        value += 1.0;
+                        value
+                    })
+                    .collect();
+                let start = origin + Duration::from_secs_f64(ms / 1000.0);
+                seams.place(PcmPacket { start, samples })
+            })
+            .collect();
+        let mut bytes = vec![0; 4800 * size_of::<f32>()];
+        fill_packet(&mut bytes, &mut pending, 0, origin, rate, 1);
+        bytes
+            .as_chunks()
+            .0
+            .iter()
+            .map(|&b| f32::from_le_bytes(b))
+            .collect()
+    }
+
+    #[test]
+    fn jittered_buffers_join_without_dropping_or_adding_samples() {
+        let jitter = [0.0, 0.31, -0.27, 0.12, -0.4, 0.22, -0.05, 0.38, -0.33];
+        let buffers: Vec<_> = jitter
+            .iter()
+            .enumerate()
+            .map(|(i, j)| (i as f64 * 10.0 + j, 480))
+            .collect();
+        let samples = laid_out(&buffers);
+        let expected: Vec<f32> = (1..=9 * 480).map(|v| v as f32).collect();
+        assert_eq!(samples[..9 * 480], expected[..]);
+    }
+
+    #[test]
+    fn a_lost_buffer_still_leaves_its_gap() {
+        let samples = laid_out(&[(0.0, 480), (10.0, 480), (30.0, 480)]);
+        let expected: Vec<f32> = (1..=960)
+            .map(|v| v as f32)
+            .chain(std::iter::repeat_n(0.0, 480))
+            .chain((961..=1440).map(|v| v as f32))
+            .collect();
+        assert_eq!(samples[..1440 + 480], expected[..]);
     }
 }

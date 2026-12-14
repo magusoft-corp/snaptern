@@ -3139,6 +3139,10 @@
         "CameraSpec": {
           "description": "Webcam picture-in-picture.",
           "properties": {
+            "aspect": {
+              "description": "Width over height of the bubble, 0.5 to 2 (default 1). The bubble keeps the area\n`size` gives it.",
+              "type": "number"
+            },
             "auto_center": {
               "description": "Keep the person centred in the bubble, also when they sit to one side of the camera.",
               "type": "boolean"
@@ -3159,12 +3163,21 @@
               "description": "Mirror the camera (default true).",
               "type": "boolean"
             },
+            "position": {
+              "description": "Centre of the bubble as [x, y] fractions (0-1) of the video width and height, in place\nof a corner. The bubble always stays inside the video.",
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
             "scene": {
               "description": "The picture behind the person with background replace: backdrop (default, the video's\nbackdrop), sunset, ocean, mint, graphite or white.",
               "type": "string"
             },
             "shape": {
-              "description": "circle (default), rounded or square.",
+              "description": "circle (default; a pill when the bubble is not square), squircle, rounded or square.",
               "type": "string"
             },
             "size": {
@@ -4247,6 +4260,10 @@
         "CameraSpec": {
           "description": "Webcam picture-in-picture.",
           "properties": {
+            "aspect": {
+              "description": "Width over height of the bubble, 0.5 to 2 (default 1). The bubble keeps the area\n`size` gives it.",
+              "type": "number"
+            },
             "auto_center": {
               "description": "Keep the person centred in the bubble, also when they sit to one side of the camera.",
               "type": "boolean"
@@ -4267,12 +4284,21 @@
               "description": "Mirror the camera (default true).",
               "type": "boolean"
             },
+            "position": {
+              "description": "Centre of the bubble as [x, y] fractions (0-1) of the video width and height, in place\nof a corner. The bubble always stays inside the video.",
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
             "scene": {
               "description": "The picture behind the person with background replace: backdrop (default, the video's\nbackdrop), sunset, ocean, mint, graphite or white.",
               "type": "string"
             },
             "shape": {
-              "description": "circle (default), rounded or square.",
+              "description": "circle (default; a pill when the bubble is not square), squircle, rounded or square.",
               "type": "string"
             },
             "size": {

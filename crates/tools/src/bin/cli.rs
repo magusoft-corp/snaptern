@@ -456,15 +456,22 @@ struct VideoStyleArgs {
     /// Leave out the webcam bubble (shown when <video>.camera.mp4 exists).
     #[arg(long)]
     no_camera: bool,
-    /// Webcam bubble shape: circle, rounded or square.
+    /// Webcam bubble shape: circle, squircle, rounded or square.
     #[arg(long)]
     camera_shape: Option<String>,
+    /// Webcam bubble width over height, 0.5-2: a ratio such as 16:9 or a number such as
+    /// 1.78 (default 1).
+    #[arg(long, value_parser = parse_aspect)]
+    camera_aspect: Option<f32>,
     /// Webcam bubble size, 0.1-0.5 of the shorter side.
     #[arg(long)]
     camera_size: Option<f32>,
     /// Webcam corner: top-left, top-right, bottom-left or bottom-right.
     #[arg(long)]
     camera_corner: Option<String>,
+    /// Webcam bubble centre as X,Y fractions (0-1) of the video, in place of a corner.
+    #[arg(long, value_parser = parse_position)]
+    camera_position: Option<[f32; 2]>,
     /// Behind the person in the webcam: original, blur, remove or replace (needs the person
     /// model).
     #[arg(long)]
@@ -599,16 +606,20 @@ impl VideoStyleArgs {
             speed: self.speed.clone(),
             camera: (self.no_camera
                 || self.camera_shape.is_some()
+                || self.camera_aspect.is_some()
                 || self.camera_size.is_some()
                 || self.camera_corner.is_some()
+                || self.camera_position.is_some()
                 || self.camera_background.is_some()
                 || self.camera_scene.is_some()
                 || self.camera_center)
                 .then(|| CameraSpec {
                     enabled: self.no_camera.then_some(false),
                     shape: self.camera_shape.clone(),
+                    aspect: self.camera_aspect,
                     size: self.camera_size,
                     corner: self.camera_corner.clone(),
+                    position: self.camera_position,
                     mirror: None,
                     background: self.camera_background.clone(),
                     scene: self.camera_scene.clone(),
@@ -1458,6 +1469,31 @@ fn parse_speed(s: &str) -> Result<[f64; 3], String> {
     Ok([a, b, rate])
 }
 
+/// `W:H` or a number.
+fn parse_aspect(s: &str) -> Result<f32, String> {
+    let err = || format!("expected W:H or a number, got {s:?}");
+    let ratio = match s.split_once(':') {
+        Some((w, h)) => {
+            let w: f32 = w.trim().parse().map_err(|_| err())?;
+            let h: f32 = h.trim().parse().map_err(|_| err())?;
+            w / h
+        }
+        None => s.trim().parse().map_err(|_| err())?,
+    };
+    (ratio.is_finite() && ratio > 0.0)
+        .then_some(ratio)
+        .ok_or_else(err)
+}
+
+fn parse_position(s: &str) -> Result<[f32; 2], String> {
+    let err = || format!("expected X,Y, got {s:?}");
+    let (x, y) = s.split_once(',').ok_or_else(err)?;
+    Ok([
+        x.trim().parse().map_err(|_| err())?,
+        y.trim().parse().map_err(|_| err())?,
+    ])
+}
+
 fn parse_cut(s: &str) -> Result<[f64; 2], String> {
     let (a, b) = s
         .split_once('-')
@@ -1527,6 +1563,12 @@ mod tests {
         assert_eq!(parse_cut("4.5-7"), Ok([4.5, 7.0]));
         assert_eq!(parse_cut("0:12-0:15"), Ok([12.0, 15.0]));
         assert!(parse_cut("7-4").is_err());
+        assert_eq!(parse_aspect("16:9"), Ok(16.0 / 9.0));
+        assert_eq!(parse_aspect("0.75"), Ok(0.75));
+        assert!(parse_aspect("16:0").is_err());
+        assert!(parse_aspect("wide").is_err());
+        assert_eq!(parse_position("0.25, 0.8"), Ok([0.25, 0.8]));
+        assert!(parse_position("0.25").is_err());
         assert_eq!(parse_region("10,20,300,200"), Ok([10, 20, 300, 200]));
         let z = parse_zoom("3.2-6.0@0.4,0.3x2.5").unwrap();
         assert_eq!(

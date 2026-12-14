@@ -6,7 +6,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use std::sync::Arc;
 use std::sync::mpsc::SyncSender;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub(super) type Capture = cpal::Stream;
 
@@ -93,8 +93,7 @@ where
         config,
         move |samples: &[T], info| {
             let now = Instant::now();
-            let timestamp = info.timestamp();
-            let age = timestamp.callback.checked_duration_since(timestamp.capture);
+            let age = capture_age(info.timestamp());
             let samples: Vec<f32> = samples.iter().copied().map(f32::from_sample_).collect();
             if silence
                 .as_mut()
@@ -113,6 +112,28 @@ where
         |e| log::warn!("audio recording: {e}"),
         None,
     )
+}
+
+/// How long ago the buffer's first frame was captured. Measuring it from when the callback
+/// runs would move every buffer by its scheduling delay, so buffers would overlap or leave
+/// gaps of a few samples, which is heard as crackling.
+fn capture_age(timestamp: cpal::InputStreamTimestamp) -> Option<Duration> {
+    // CoreAudio's `callback` is the buffer's host time, not the time the callback runs.
+    #[cfg(target_os = "macos")]
+    {
+        let host_now = unsafe {
+            objc2_core_media::CMClock::host_time_clock()
+                .time()
+                .seconds()
+        };
+        let capture = timestamp
+            .capture
+            .duration_since(cpal::StreamInstant::ZERO)
+            .as_secs_f64();
+        Duration::try_from_secs_f64(host_now - capture).ok()
+    }
+    #[cfg(not(target_os = "macos"))]
+    timestamp.callback.checked_duration_since(timestamp.capture)
 }
 
 #[cfg(test)]

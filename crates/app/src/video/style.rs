@@ -387,6 +387,9 @@ pub fn zoom_model(
     }
 }
 
+/// Width over height of the bubble shapes the Aspect control offers, in its order.
+const CAMERA_ASPECTS: [f32; 5] = [1.0, 4.0 / 3.0, 3.0 / 4.0, 16.0 / 9.0, 9.0 / 16.0];
+
 pub fn camera_model(project: &VideoProject) -> VideoCameraModel {
     use snaptern_core::video::{CameraBackground, CameraShape, Corner};
     let c = &project.camera;
@@ -395,15 +398,23 @@ pub fn camera_model(project: &VideoProject) -> VideoCameraModel {
         enabled: c.enabled,
         shape: match c.shape {
             CameraShape::Circle => 0,
-            CameraShape::Rounded => 1,
-            CameraShape::Square => 2,
+            CameraShape::Squircle => 1,
+            CameraShape::Rounded => 2,
+            CameraShape::Square => 3,
         },
+        aspect: (0..CAMERA_ASPECTS.len())
+            .min_by(|&a, &b| {
+                let off = |i: usize| (c.aspect / CAMERA_ASPECTS[i]).ln().abs();
+                off(a).total_cmp(&off(b))
+            })
+            .unwrap_or(0) as i32,
         size: c.size,
-        corner: match c.corner {
-            Corner::TopLeft => 0,
-            Corner::TopRight => 1,
-            Corner::BottomLeft => 2,
-            Corner::BottomRight => 3,
+        corner: match (c.center, c.corner) {
+            (Some(_), _) => -1,
+            (None, Corner::TopLeft) => 0,
+            (None, Corner::TopRight) => 1,
+            (None, Corner::BottomLeft) => 2,
+            (None, Corner::BottomRight) => 3,
         },
         mirror: c.mirror,
         background: match c.background {
@@ -435,13 +446,19 @@ pub fn apply_camera_edit(
         "enabled" => camera.enabled = value > 0.5,
         "shape" => {
             camera.shape = match value as i32 {
-                1 => CameraShape::Rounded,
-                2 => CameraShape::Square,
+                1 => CameraShape::Squircle,
+                2 => CameraShape::Rounded,
+                3 => CameraShape::Square,
                 _ => CameraShape::Circle,
             }
         }
+        "aspect" => {
+            let last = CAMERA_ASPECTS.len() - 1;
+            camera.aspect = CAMERA_ASPECTS[(value.max(0.0) as usize).min(last)];
+        }
         "size" => camera.size = value.clamp(0.1, 0.5),
         "corner" => {
+            camera.center = None;
             camera.corner = match value as i32 {
                 0 => Corner::TopLeft,
                 1 => Corner::TopRight,
@@ -840,6 +857,8 @@ pub struct Styler {
     images: HashMap<ImageId, Arc<RgbaImage>>,
     /// The webcam video of the current project, read as the preview moves.
     camera: Option<(PathBuf, snaptern_media::CameraFeed)>,
+    /// Shown in place of the webcam video (demo screenshots have no camera file).
+    pub(super) still_camera: Option<RgbaImage>,
     /// The person in the webcam (background removal, auto-centring); created on first use.
     person: Option<snaptern_ml::PersonStage>,
     /// The picture behind the webcam person, for the background, scene and backdrop it was
@@ -990,7 +1009,11 @@ impl Styler {
         };
         let (w, h) = output;
         let overlay = project.camera;
-        if let Some(frame) = Self::camera_frame(&mut self.camera, project, position) {
+        let frame = match &self.still_camera {
+            Some(still) if overlay.enabled => Some(still),
+            _ => Self::camera_frame(&mut self.camera, project, position),
+        };
+        if let Some(frame) = frame {
             let look = self
                 .person
                 .get_or_insert_with(snaptern_ml::PersonStage::for_preview)
@@ -1973,6 +1996,28 @@ mod tests {
 
     fn project() -> VideoProject {
         VideoProject::new("/tmp/a.mp4".into(), 20.0, 1920, 1080)
+    }
+
+    #[test]
+    fn camera_controls_follow_the_bubble() {
+        use snaptern_core::video::{CameraShape, Corner};
+        let mut p = project();
+        p.camera.aspect = 1.7;
+        p.camera.center = Some([0.3, 0.4]);
+        let m = camera_model(&p);
+        assert_eq!((m.aspect, m.corner), (3, -1), "16:9, no corner while free");
+        assert!(apply_camera_edit(&mut p.camera, "shape", 1.0));
+        assert_eq!(p.camera.shape, CameraShape::Squircle);
+        assert_eq!(camera_model(&p).shape, 1);
+        assert!(apply_camera_edit(&mut p.camera, "aspect", 4.0));
+        assert_eq!(p.camera.aspect, 9.0 / 16.0);
+        // The bubble's own corner, picked again: back from where it was moved to.
+        assert!(apply_camera_edit(&mut p.camera, "corner", 3.0));
+        assert_eq!(
+            (p.camera.center, p.camera.corner),
+            (None, Corner::BottomRight)
+        );
+        assert_eq!(camera_model(&p).corner, 3);
     }
 
     fn no_overlap(zooms: &[ZoomSegment]) -> bool {

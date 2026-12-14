@@ -128,11 +128,13 @@ export struct VideoCameraModel {
     // A webcam video was recorded next to this recording.
     available: bool,
     enabled: bool,
-    // 0 Circle, 1 Rounded, 2 Square.
+    // 0 Circle, 1 Squircle, 2 Rounded, 3 Square.
     shape: int,
+    // 0 1:1, 1 4:3, 2 3:4, 3 16:9, 4 9:16 (the nearest when set elsewhere).
+    aspect: int,
     // Fraction of the shorter side, 0.1–0.5.
     size: float,
-    // 0 top left, 1 top right, 2 bottom left, 3 bottom right.
+    // 0 top left, 1 top right, 2 bottom left, 3 bottom right; -1 when moved freely.
     corner: int,
     mirror: bool,
     // 0 Original, 1 Blur, 2 Remove (person cut out over the video), 3 Replace (with scene).
@@ -692,9 +694,18 @@ export component VideoInspector inherits Rectangle {
                     if root.camera.available && root.camera.enabled: Labeled {
                         label: "Shape";
                         Choice {
-                            items: ["Circle", "Rounded", "Square"];
+                            items: ["Circle", "Squircle", "Rounded", "Square"];
                             value: root.camera.shape;
                             changed(i) => { root.camera-edit("shape", i); }
+                        }
+                    }
+
+                    if root.camera.available && root.camera.enabled: Labeled {
+                        label: "Aspect";
+                        Choice {
+                            items: ["1:1", "4:3", "3:4", "16:9", "9:16"];
+                            value: root.camera.aspect;
+                            changed(i) => { root.camera-edit("aspect", i); }
                         }
                     }
 

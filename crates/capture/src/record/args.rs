@@ -343,7 +343,11 @@ pub(crate) fn segment_args(
             } else {
                 String::new()
             };
-            graph.push_str(&format!(";{ins}amix=inputs={n}:duration=longest{tail}[a]"));
+            // amix halves each of two inputs by default, so a voice over silent system sound
+            // came out 6 dB quieter than the Microphone track. Keep every input at full level.
+            graph.push_str(&format!(
+                ";{ins}amix=inputs={n}:duration=longest:normalize=0{tail}[a]"
+            ));
             Some(s("[a]"))
         }
     };
@@ -517,7 +521,7 @@ mod tests {
         );
         assert!(j.contains("-f pulse -i alsa_input.mic"));
         assert!(j.contains("-f pulse -i @DEFAULT_MONITOR@"));
-        assert!(j.contains("[1:a:0][2:a:0]amix=inputs=2:duration=longest[a]"));
+        assert!(j.contains("[1:a:0][2:a:0]amix=inputs=2:duration=longest:normalize=0[a]"));
         assert!(j.contains(
             "-map [a] -map 1:a:0 -metadata:s:a:1 handler_name=Microphone -disposition:a:1 0 \
              -map 2:a:0 -metadata:s:a:2 handler_name=System sound -disposition:a:2 0 \
@@ -589,7 +593,7 @@ mod tests {
         assert!(!j.contains("none:default"));
         assert!(!j.contains("use_wallclock_as_timestamps"));
         assert!(j.contains("-f f32le -ar 44100 -ac 1 -i tcp://127.0.0.1:12345"));
-        assert!(j.contains("[1:a:0][2:a:0]amix=inputs=2:duration=longest[a]"));
+        assert!(j.contains("[1:a:0][2:a:0]amix=inputs=2:duration=longest:normalize=0[a]"));
     }
 
     #[test]
@@ -614,7 +618,7 @@ mod tests {
         assert!(j.contains("[0:v]hwdownload,format=bgra,crop="));
         assert!(j.contains("-f f32le -ar 44100 -ac 1 -i tcp://127.0.0.1:12345"));
         assert!(j.contains("-f f32le -ar 48000 -ac 2 -i tcp://127.0.0.1:12346"));
-        assert!(j.contains("[1:a:0][2:a:0]amix=inputs=2:duration=longest[a]"));
+        assert!(j.contains("[1:a:0][2:a:0]amix=inputs=2:duration=longest:normalize=0[a]"));
 
         let g = VideoInput::GdiGrab {
             x: -1920,

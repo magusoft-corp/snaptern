@@ -284,6 +284,36 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
     shot("video-camera", w.window(), 1200, 1640);
     w.set_camera(plain);
 
+    // The bubble dragged off its corner, reshaped to a wide squircle and selected.
+    let super::Preview::Inline(renderer) = &editor.preview else {
+        unreachable!("demo editors render inline")
+    };
+    renderer.borrow_mut().styler.still_camera = Some(demo_person(640, 480));
+    let corner_camera = editor.state.borrow().project.camera;
+    {
+        let mut st = editor.state.borrow_mut();
+        let c = &mut st.project.camera;
+        c.enabled = true;
+        c.shape = snaptern_core::video::CameraShape::Squircle;
+        c.aspect = 16.0 / 9.0;
+        c.size = 0.3;
+        c.center = Some([0.34, 0.66]);
+        st.bubble.selected = true;
+    }
+    editor.sync_all();
+    editor.render_preview();
+    let mut camera = w.get_camera();
+    camera.available = true;
+    w.set_camera(camera);
+    shot("video-camera-moved", w.window(), 1200, 1640);
+    {
+        let mut st = editor.state.borrow_mut();
+        st.project.camera = corner_camera;
+        st.bubble.selected = false;
+    }
+    renderer.borrow_mut().styler.still_camera = None;
+    editor.sync_all();
+
     // Captions laid out from the transcript, step notes in the quiet stretches
     // (video/captions.rs).
     captions::demo(&editor);
@@ -381,4 +411,27 @@ pub fn shots(app: &std::rc::Rc<crate::app::App>, shot: crate::shots::Shot) {
         }
         shot("video-real", real.window.window(), 1200, 760);
     }
+}
+
+/// A stand-in webcam picture: a person in front of a warm wall.
+fn demo_person(width: u32, height: u32) -> RgbaImage {
+    let (w, h) = (width as f32, height as f32);
+    RgbaImage::from_fn(width, height, |x, y| {
+        let (x, y) = (x as f32, y as f32);
+        let head = ((x - w * 0.5) / (h * 0.15)).powi(2) + ((y - h * 0.42) / (h * 0.19)).powi(2);
+        let body = ((x - w * 0.5) / (h * 0.42)).powi(2) + ((y - h * 1.08) / (h * 0.42)).powi(2);
+        let c = if head < 1.0 {
+            [224, 172, 140]
+        } else if body < 1.0 {
+            [52, 72, 110]
+        } else {
+            let t = y / h;
+            [
+                (236.0 - 40.0 * t) as u8,
+                (206.0 - 40.0 * t) as u8,
+                (170.0 - 30.0 * t) as u8,
+            ]
+        };
+        image::Rgba([c[0], c[1], c[2], 255])
+    })
 }

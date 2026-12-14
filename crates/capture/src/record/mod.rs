@@ -348,8 +348,8 @@ impl Recorder {
                 if !p.is_running() {
                     return;
                 }
-                if p.stderr_tail().contains("Input #0") {
-                    clock.run_from(*segment_origin.get_or_init(Instant::now));
+                if let Some(began) = video_began(&p.stderr_tail()) {
+                    clock.run_from(*segment_origin.get_or_init(|| began));
                     return;
                 }
             }
@@ -430,8 +430,10 @@ impl Recorder {
                     )));
                 }
                 let tail = p.stderr_tail();
-                if origin.get().is_none() && tail.contains("Input #0") {
-                    origin.get_or_init(Instant::now);
+                if origin.get().is_none()
+                    && let Some(began) = video_began(&tail)
+                {
+                    origin.get_or_init(|| began);
                 }
                 if tail.contains("Output #0") {
                     break;
@@ -989,6 +991,45 @@ fn resolve_windows(config: &RecordConfig) -> Result<Plan, CaptureError> {
     Ok(plan)
 }
 
+/// When the video's first frame was captured, once FFmpeg reported its input (`None` before).
+/// The audio and the cursor track count from that frame. FFmpeg reports the input only after
+/// probing the frame, about 0.1 s later on macOS, where AVFoundation stamps frames with the
+/// host clock and the report carries the first stamp.
+fn video_began(tail: &str) -> Option<Instant> {
+    if !tail.contains("Input #0") {
+        return None;
+    }
+    let now = Instant::now();
+    #[cfg(target_os = "macos")]
+    if let Some(start) = input_start(tail) {
+        let host_now = unsafe {
+            objc2_core_media::CMClock::host_time_clock()
+                .time()
+                .seconds()
+        };
+        if let Ok(age) = Duration::try_from_secs_f64(host_now - start)
+            && age < Duration::from_secs(1)
+        {
+            return Some(now.checked_sub(age).unwrap_or(now));
+        }
+    }
+    Some(now)
+}
+
+/// The `start:` time FFmpeg reports for its first input, in seconds of the input's clock.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn input_start(tail: &str) -> Option<f64> {
+    let input = &tail[tail.find("Input #0")?..];
+    let input = input.find("Input #1").map_or(input, |end| &input[..end]);
+    input
+        .split("start: ")
+        .nth(1)?
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .next()?
+        .parse()
+        .ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -997,6 +1038,82 @@ mod tests {
     fn recorder_can_move_across_threads() {
         fn assert_send<T: Send>() {}
         assert_send::<Recorder>();
+    }
+
+    #[test]
+    fn reads_the_first_input_start_time() {
+        let tail = "Input #0, avfoundation, from '2:none':\n  Duration: N/A, start: 187832.911667, bitrate: N/A\n  Stream #0:0: Video: rawvideo\nInput #1, f32le, from 'tcp://127.0.0.1:5000':\n  Duration: N/A, start: 0.000000, bitrate: 3072 kb/s";
+        assert_eq!(input_start(tail), Some(187832.911667));
+        assert_eq!(input_start("Input #0, avfoundation, from '2:none':"), None);
+        assert_eq!(
+            input_start("Input #1, f32le\n  Duration: N/A, start: 0.000000,"),
+            None
+        );
+        assert!(video_began("[avfoundation @ 0x1] Configuration of video device done").is_none());
+        assert!(video_began(tail).is_some());
+    }
+
+    /// The real screen grabber: the recording's time 0 is the first frame's capture time, not
+    /// the later moment FFmpeg reports its input (about 0.1 s apart on Apple silicon).
+    /// `cargo test -p snaptern-capture -- --ignored origin_is_the_first --nocapture`
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "records the screen"]
+    fn origin_is_the_first_frame() {
+        use objc2_core_media::CMClock;
+        let host_now = || unsafe { CMClock::host_time_clock().time().seconds() };
+        let devs = devices::parse_avfoundation(&devices::list_devices("avfoundation"));
+        let screen = devs.screen(0).expect("Capture screen 0");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let args: Vec<String> = [
+            "-probesize",
+            "32",
+            "-analyzeduration",
+            "0",
+            "-f",
+            "avfoundation",
+            "-framerate",
+            "30",
+            "-capture_cursor",
+            "0",
+            "-i",
+            &format!("{screen}:none"),
+            "-copyts",
+            "-vf",
+            "showinfo",
+            "-frames:v",
+            "5",
+            "-f",
+            "null",
+            "-",
+        ]
+        .map(String::from)
+        .to_vec();
+        let mut p = FfmpegProcess::spawn_with(
+            &args,
+            snaptern_media::process::SpawnOptions {
+                frame_times: Some(tx),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (origin, seen) = loop {
+            if let Some(began) = video_began(&p.stderr_tail()) {
+                break (began, Instant::now());
+            }
+            assert!(p.is_running(), "{}", p.stderr_tail());
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        let origin_host = host_now() - origin.elapsed().as_secs_f64();
+        let seen_host = host_now() - seen.elapsed().as_secs_f64();
+        let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let _ = p.wait();
+        println!(
+            "origin {:+.1} ms from the first frame; FFmpeg reported the input {:+.1} ms after it",
+            (origin_host - first) * 1000.0,
+            (seen_host - first) * 1000.0
+        );
+        assert!((origin_host - first).abs() < 0.02);
     }
 
     #[test]
