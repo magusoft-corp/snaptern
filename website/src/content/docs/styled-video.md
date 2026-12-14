@@ -19,7 +19,7 @@ All styling fields are optional; any of them makes the export compose every fram
 | `motion_blur` | 0–1 (default 0.5) for zooms, pans and the cursor |
 | `zoom_scope` | `video` (default: only the video inside the backdrop zooms) or `frame` (the whole card zooms over the background) |
 | `speed` | `[[10, 14, 2.0]]`: play 10–14 s at double speed |
-| `camera` | Webcam bubble from `raw.camera.mp4` (shown by default when it exists): `{ "enabled": false }`, `"shape": "circle"`, `"size": 0.24`, `"corner": "bottom-right"` |
+| `camera` | Webcam bubble from `raw.camera.mp4` (shown by default when it exists): `{ "enabled": false }`, `"shape": "circle"` (also `squircle`, `rounded`, `square`), `"aspect": 1.78` (width over height, 0.5-2), `"size": 0.24`, `"corner": "bottom-right"` or `"position": [0.3, 0.25]` (centre as fractions of the video) |
 | `keystrokes` | Keyboard shortcuts from `raw.keys.json` (shown by default when it exists); `false` hides them |
 | `captions` | `true` transcribes the speech on this computer and burns in captions laid out by subtitle rules |
 | `caption_rules` | `standard` (default: up to two lines of 42 characters at a comfortable reading speed), `bbc` (two lines of 37) or `short` (one line, for vertical videos) |

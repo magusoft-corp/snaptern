@@ -845,6 +845,7 @@ fn apply_camera(
             shape,
             &[
                 ("circle", CameraShape::Circle),
+                ("squircle", CameraShape::Squircle),
                 ("rounded", CameraShape::Rounded),
                 ("square", CameraShape::Square),
             ],
@@ -855,6 +856,18 @@ fn apply_camera(
             bail!("camera size must be a positive fraction");
         }
         c.size = size.clamp(0.1, 0.5);
+    }
+    if let Some(aspect) = spec.aspect {
+        if !(aspect.is_finite() && aspect > 0.0) {
+            bail!("camera aspect must be a positive width / height ratio");
+        }
+        c.aspect = aspect.clamp(0.5, 2.0);
+    }
+    if let Some([x, y]) = spec.position {
+        if !(x.is_finite() && y.is_finite()) {
+            bail!("camera position must be two fractions of the video size");
+        }
+        c.center = Some([x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)]);
     }
     if let Some(corner) = &spec.corner {
         c.corner = parse_choice(

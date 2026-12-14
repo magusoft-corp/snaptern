@@ -4,48 +4,81 @@ use image::{GrayImage, RgbaImage, imageops};
 use snaptern_core::Rect;
 use snaptern_core::video::{CameraBackground, CameraOverlay, CameraShape, Corner};
 
-/// Where the bubble of `overlay` sits in a `width × height` output, in output pixels.
+/// Where the bubble of `overlay` sits in a `width × height` output, in output pixels. It
+/// always lies fully inside the output.
 pub fn camera_rect(overlay: &CameraOverlay, width: u32, height: u32) -> Rect {
     let short = width.min(height) as f32;
-    let side = (overlay.size.clamp(0.1, 0.5) * short).round().max(8.0);
+    let (bw, bh) = camera_size(overlay, short);
     let margin = (overlay.margin.clamp(0.0, 0.2) * short).round();
     let (w, h) = (width as f32, height as f32);
-    let x = match overlay.corner {
-        Corner::TopLeft | Corner::BottomLeft => margin,
-        Corner::TopRight | Corner::BottomRight => w - margin - side,
+    let (x, y) = match overlay.center {
+        Some([cx, cy]) => (cx * w - bw / 2.0, cy * h - bh / 2.0),
+        None => (
+            match overlay.corner {
+                Corner::TopLeft | Corner::BottomLeft => margin,
+                Corner::TopRight | Corner::BottomRight => w - margin - bw,
+            },
+            match overlay.corner {
+                Corner::TopLeft | Corner::TopRight => margin,
+                Corner::BottomLeft | Corner::BottomRight => h - margin - bh,
+            },
+        ),
     };
-    let y = match overlay.corner {
-        Corner::TopLeft | Corner::TopRight => margin,
-        Corner::BottomLeft | Corner::BottomRight => h - margin - side,
-    };
-    Rect::new(x, y, side, side)
+    Rect::new(
+        x.clamp(0.0, (w - bw).max(0.0)),
+        y.clamp(0.0, (h - bh).max(0.0)),
+        bw,
+        bh,
+    )
+}
+
+/// Width and height of the bubble: the area of a `size × short` square, reshaped to the
+/// bubble's aspect ratio.
+fn camera_size(overlay: &CameraOverlay, short: f32) -> (f32, f32) {
+    let side = overlay.size.clamp(0.1, 0.5) * short;
+    let k = overlay.aspect.clamp(0.5, 2.0).sqrt();
+    ((side * k).round().max(8.0), (side / k).round().max(8.0))
 }
 
 /// Signed distance (pixels, negative inside) from `(px, py)` to the bubble outline.
 fn distance(shape: CameraShape, r: Rect, px: f32, py: f32) -> f32 {
-    let (cx, cy) = (r.x + r.width / 2.0, r.y + r.height / 2.0);
-    let half = r.width / 2.0;
+    let (hw, hh) = (r.width / 2.0, r.height / 2.0);
+    let (x, y) = ((px - r.x - hw).abs(), (py - r.y - hh).abs());
+    let short = r.width.min(r.height);
     let radius = match shape {
-        CameraShape::Circle => half,
-        CameraShape::Rounded => r.width * 0.18,
-        CameraShape::Square => r.width * 0.04,
+        CameraShape::Circle => short / 2.0,
+        CameraShape::Squircle => return superellipse(hw, hh, x, y),
+        CameraShape::Rounded => short * 0.18,
+        CameraShape::Square => short * 0.04,
     };
-    let (dx, dy) = (
-        (px - cx).abs() - (half - radius),
-        (py - cy).abs() - (half - radius),
-    );
+    let (dx, dy) = (x - (hw - radius), y - (hh - radius));
     let outside = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt();
     outside + dx.max(dy).min(0.0) - radius
 }
 
+/// Approximate signed distance from `(x, y)` (both >= 0, from the centre) to the
+/// superellipse `|x/a|^5 + |y/b|^5 = 1`: its implicit value over its gradient, exact on
+/// the outline, which is where anti-aliasing and the rim need it.
+fn superellipse(a: f32, b: f32, x: f32, y: f32) -> f32 {
+    const N: i32 = 5;
+    let (u, v) = (x / a, y / b);
+    let (un, vn) = (u.powi(N - 1), v.powi(N - 1));
+    let g = (un * u + vn * v).powf(1.0 / N as f32);
+    let grad = ((un / a).powi(2) + (vn / b).powi(2)).sqrt();
+    if grad < 1e-12 {
+        return -a.min(b);
+    }
+    (g - 1.0) * g.powi(N - 1) / grad
+}
 /// What is known about the person in a camera frame, from `snaptern_core::framing` and a matte.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CameraLook<'a> {
     /// Person matte of the camera frame (any resolution, same aspect; 255 = person).
     /// Without it the background options fall back to showing the room.
     pub matte: Option<&'a GrayImage>,
-    /// The square of the camera frame to show (fractions of its width and height, see
-    /// `snaptern_core::framing`); `None` = the centre square.
+    /// The square of the camera frame to frame the person with (fractions of its width and
+    /// height, see `snaptern_core::framing`); `None` = the centre square. A bubble that is
+    /// not square shows the part of the same size around its centre with its own aspect.
     pub view: Option<Rect>,
     /// The picture behind the person with [`CameraBackground::Replace`] (any size, it
     /// covers the bubble), from [`camera_scene`].
@@ -108,12 +141,16 @@ pub fn draw_camera_look(
     let view = look
         .view
         .unwrap_or_else(|| snaptern_core::framing::centered_view(camera.width(), camera.height()));
-    let crop = (view.width * cw)
+    let side = (view.width * cw)
         .min(view.height * ch)
         .clamp(1.0, cw.min(ch));
-    let sx0 = (view.x * cw).clamp(0.0, cw - crop);
-    let sy0 = (view.y * ch).clamp(0.0, ch - crop);
-    let k = crop / r.width;
+    let aspect = (r.width / r.height).sqrt();
+    let (crop_w, crop_h) = (side * aspect, side / aspect);
+    let fit = (cw / crop_w).min(ch / crop_h).min(1.0);
+    let (crop_w, crop_h) = (crop_w * fit, crop_h * fit);
+    let sx0 = (view.x * cw + (side - crop_w) / 2.0).clamp(0.0, cw - crop_w);
+    let sy0 = (view.y * ch + (side - crop_h) / 2.0).clamp(0.0, ch - crop_h);
+    let (kx, ky) = (crop_w / r.width, crop_h / r.height);
     // Camera pixel → matte pixel.
     let (mx, my) = matte.map_or((0.0, 0.0), |m| {
         (m.width() as f32 / cw, m.height() as f32 / ch)
@@ -122,26 +159,26 @@ pub fn draw_camera_look(
     let shadow_matte = (background == CameraBackground::Remove)
         .then(|| matte.map(|m| imageops::blur(&imageops::thumbnail(m, 64, 64), 2.0)))
         .flatten();
-    let shadow = (r.width * 0.06).max(2.0);
+    let shadow = (r.width.min(r.height) * 0.06).max(2.0);
     let x0 = (r.x - shadow * 2.0).floor().max(0.0) as u32;
     let y0 = (r.y - shadow * 1.5).floor().max(0.0) as u32;
     let x1 = ((r.right() + shadow * 2.0).ceil() as u32).min(width);
     let y1 = ((r.bottom() + shadow * 3.0).ceil() as u32).min(height);
     let cut_out = background == CameraBackground::Remove;
-    // The cut-out person keeps the bubble's square, fading out over its bottom eighth.
+    // The cut-out person keeps the bubble's box, fading out over its bottom eighth.
     let shape = if cut_out {
         CameraShape::Square
     } else {
         overlay.shape
     };
-    let fade = r.width / 8.0;
+    let fade = r.height / 8.0;
     // Camera position (pixels) of an output pixel.
     let source = |px: f32, py: f32| {
-        let mut u = (px - r.x) * k;
+        let mut u = (px - r.x) * kx;
         if overlay.mirror {
-            u = crop - u;
+            u = crop_w - u;
         }
-        (sx0 + u, sy0 + (py - r.y) * k)
+        (sx0 + u, sy0 + (py - r.y) * ky)
     };
     for y in y0..y1 {
         for x in x0..x1 {
@@ -162,11 +199,10 @@ pub fn draw_camera_look(
                 }
             } else {
                 // Shadow below the bubble (offset down a little), under everything else.
+                // Solid under the offset outline, or the strip just below the bubble stays light.
                 let ds = distance(shape, r, px, py - shadow * 0.5);
-                if ds > -1.0 {
-                    let a = 0.32 * (-(ds.max(0.0) / shadow).powi(2)).exp();
-                    blend(dst, [0, 0, 0], a);
-                }
+                let a = 0.32 * (-(ds.max(0.0) / shadow).powi(2)).exp();
+                blend(dst, [0, 0, 0], a);
             }
             let cover = (0.5 - d).clamp(0.0, 1.0);
             if cover <= 0.0 {
@@ -177,9 +213,11 @@ pub fn draw_camera_look(
             let person = matte.map_or(1.0, |m| gray(m, u * mx - 0.5, v * my - 0.5));
             match (&blurred, scene) {
                 (_, Some(scene)) => {
+                    // The square scene covers the bubble, centred.
+                    let span = r.width.max(r.height);
                     let (sx, sy) = (
-                        (px - r.x) / r.width * scene.width() as f32,
-                        (py - r.y) / r.height * scene.height() as f32,
+                        (px - r.x + (span - r.width) / 2.0) / span * scene.width() as f32,
+                        (py - r.y + (span - r.height) / 2.0) / span * scene.height() as f32,
                     );
                     let b = crate::pixels::bilinear(scene, sx - 0.5, sy - 0.5, true);
                     let mixed: [u8; 3] = std::array::from_fn(|i| {
@@ -364,6 +402,131 @@ mod tests {
     }
 
     #[test]
+    fn reshaped_bubble_keeps_its_area() {
+        let o = CameraOverlay {
+            size: 0.25,
+            aspect: 16.0 / 9.0,
+            ..Default::default()
+        };
+        let r = camera_rect(&o, 1920, 1080);
+        assert_eq!((r.width, r.height), (360.0, 203.0));
+        let square = 270.0f32 * 270.0;
+        assert!((r.width * r.height - square).abs() / square < 0.01);
+        let tall = camera_rect(
+            &CameraOverlay {
+                aspect: 9.0 / 16.0,
+                ..o
+            },
+            1920,
+            1080,
+        );
+        assert_eq!((tall.width, tall.height), (203.0, 360.0));
+    }
+
+    #[test]
+    fn moved_bubble_stays_inside_the_output() {
+        let o = CameraOverlay {
+            size: 0.25,
+            aspect: 2.0,
+            center: Some([0.5, 0.5]),
+            ..Default::default()
+        };
+        let r = camera_rect(&o, 1920, 1080);
+        assert_eq!((r.x + r.width / 2.0, r.y + r.height / 2.0), (960.0, 540.0));
+        let r = camera_rect(
+            &CameraOverlay {
+                center: Some([0.99, 0.01]),
+                ..o
+            },
+            1920,
+            1080,
+        );
+        assert_eq!((r.right(), r.y), (1920.0, 0.0));
+        let r = camera_rect(
+            &CameraOverlay {
+                center: Some([-3.0, 4.0]),
+                ..o
+            },
+            1920,
+            1080,
+        );
+        assert_eq!((r.x, r.bottom()), (0.0, 1080.0));
+        for (w, h) in [(1080, 1920), (300, 200), (1920, 1080)] {
+            for aspect in [0.5, 2.0] {
+                let r = camera_rect(
+                    &CameraOverlay {
+                        size: 0.5,
+                        aspect,
+                        center: Some([1.0, 1.0]),
+                        ..o
+                    },
+                    w,
+                    h,
+                );
+                assert!(
+                    r.x >= 0.0 && r.y >= 0.0 && r.right() <= w as f32 && r.bottom() <= h as f32,
+                    "{w}x{h} aspect {aspect}: {r:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn outlines_of_a_wide_bubble() {
+        // 200 × 100 with its centre at (100, 50); points are offsets from the centre.
+        let r = Rect::new(0.0, 0.0, 200.0, 100.0);
+        let at = |shape, x: f32, y: f32| distance(shape, r, 100.0 + x, 50.0 + y);
+        // A pill: round ends of radius 50.
+        assert!((at(CameraShape::Circle, 99.0, 0.0) + 1.0).abs() < 1e-4);
+        assert!((at(CameraShape::Circle, 0.0, 51.0) - 1.0).abs() < 1e-4);
+        assert!(at(CameraShape::Circle, 85.0, 40.0) > 3.0);
+        // The squircle fills that corner, but not as far as a rounded box does.
+        assert!((at(CameraShape::Squircle, 98.0, 0.0) + 2.0).abs() < 1e-3);
+        assert!((at(CameraShape::Squircle, 0.0, 52.0) - 2.0).abs() < 1e-3);
+        assert!(at(CameraShape::Squircle, 85.0, 40.0) < -1.0);
+        assert!(at(CameraShape::Squircle, 92.0, 42.0) > 0.5);
+        assert!(at(CameraShape::Rounded, 92.0, 42.0) < -1.0);
+        assert!(at(CameraShape::Squircle, 0.0, 0.0) < -40.0);
+        assert!(at(CameraShape::Squircle, 99.0, 49.0) > 1.0);
+    }
+
+    #[test]
+    fn wide_bubble_shows_a_wide_part_of_the_camera() {
+        // Red columns at the far left, a blue band along the top, green elsewhere.
+        let frame = RgbaImage::from_fn(96, 48, |x, y| {
+            image::Rgba(match (x, y) {
+                (0..20, _) => [220, 30, 30, 255],
+                (_, 0..6) => [30, 30, 220, 255],
+                _ => [30, 200, 30, 255],
+            })
+        });
+        let draw = |aspect| {
+            let o = CameraOverlay {
+                size: 0.5,
+                aspect,
+                mirror: false,
+                shape: CameraShape::Square,
+                center: Some([0.5, 0.5]),
+                ..Default::default()
+            };
+            let (w, h) = (400u32, 300u32);
+            let mut out = vec![0u8; (w * h * 4) as usize];
+            draw_camera(&mut out, w, h, &frame, &o);
+            let r = camera_rect(&o, w, h);
+            let (mx, my) = (r.x + r.width / 2.0, r.y + r.height / 2.0);
+            (pixel(&out, w, r.x + 4.0, my), pixel(&out, w, mx, r.y + 3.0))
+        };
+        // Square: the centre square (columns 24..72) reaches the blue band, not the red.
+        let (left, top) = draw(1.0);
+        assert!(left[1] > 150, "{left:?}");
+        assert!(top[2] > 150, "{top:?}");
+        // 2:1 shows more width and less height, not the same square stretched.
+        let (left, top) = draw(2.0);
+        assert!(left[0] > 150, "{left:?}");
+        assert!(top[1] > 150, "{top:?}");
+    }
+
+    #[test]
     fn draws_the_camera_inside_a_circle_only() {
         let (w, h) = (400u32, 300u32);
         let mut out = vec![0u8; (w * h * 4) as usize];
@@ -385,6 +548,26 @@ mod tests {
         assert!(corner[0] < 40, "corner stays background: {corner:?}");
         // Far away is untouched.
         assert_eq!(at(5.0, 5.0), [10, 20, 30]);
+    }
+
+    #[test]
+    fn shadow_is_darkest_right_under_the_bubble() {
+        let (w, h) = (400u32, 300u32);
+        let mut out = vec![255u8; (w * h * 4) as usize];
+        let camera = RgbaImage::from_pixel(64, 48, image::Rgba([200, 40, 40, 255]));
+        let o = CameraOverlay {
+            corner: Corner::TopLeft,
+            size: 0.5,
+            ..CameraOverlay::default()
+        };
+        draw_camera(&mut out, w, h, &camera, &o);
+        let r = camera_rect(&o, w, h);
+        let shadow = (r.width * 0.06).max(2.0);
+        let x = r.x + r.width / 2.0;
+        let gray = |y: f32| out[((y as u32 * w + x as u32) * 4) as usize];
+        let (near, far) = (gray(r.bottom() + 2.0), gray(r.bottom() + shadow * 1.5));
+        assert!(near < 200, "strip under the bubble is shadowed: {near}");
+        assert!(near < far, "shadow fades with distance: {near} then {far}");
     }
 
     /// A camera frame with a red person (left half) in a green room, and its matte.

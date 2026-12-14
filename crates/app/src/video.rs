@@ -2,6 +2,7 @@
 //! Owner: home-settings-video agent.
 
 mod audio;
+mod bubble;
 mod captions;
 mod decoder;
 mod demo;
@@ -140,6 +141,8 @@ struct State {
     guides: Vec<Guide>,
     /// Show the grid and snap markups to it.
     grid: bool,
+    /// The webcam bubble being selected or dragged on the preview.
+    bubble: bubble::Bubble,
     lanes: HashMap<AnnotationId, i32>,
     mark_in: Option<f64>,
     mark_out: Option<f64>,
@@ -195,6 +198,7 @@ impl State {
             drag: None,
             guides: Vec::new(),
             grid: false,
+            bubble: bubble::Bubble::default(),
             lanes: HashMap::new(),
             mark_in: None,
             mark_out: None,
@@ -1032,6 +1036,22 @@ impl Editor {
         if st.playing && !w.get_selection_visible() {
             return;
         }
+        if st.bubble.selected && st.project.camera.enabled && !st.playing {
+            let (ow, oh) = style::canvas_size(&st.project, None);
+            let r = snaptern_render::camera_rect(&st.project.camera, ow, oh);
+            let (fw, fh) = (ow as f32, oh as f32);
+            w.set_selection_x(r.x / fw);
+            w.set_selection_y(r.y / fh);
+            w.set_selection_width(r.width / fw);
+            w.set_selection_height(r.height / fh);
+            w.set_selection_visible(true);
+            let handles = bubble::handles(r).map(|p| VideoHandle {
+                x: p.x / fw,
+                y: p.y / fh,
+            });
+            w.set_handles(ModelRc::from(handles.as_slice()));
+            return;
+        }
         let selected = st
             .selected
             .and_then(|id| st.project.markups.iter().find(|m| m.id == id))
@@ -1120,6 +1140,7 @@ impl Editor {
             let mut st = self.state.borrow_mut();
             st.gesture = None;
             st.drag = None;
+            st.bubble.drag = None;
             let Some(other) = (if redo { st.redo.pop() } else { st.undo.pop() }) else {
                 return;
             };
@@ -1311,6 +1332,26 @@ impl Editor {
                 Axis::Horizontal => line(Point::new(g.from, g.at), Point::new(g.to, g.at)),
             })
             .collect();
+        // The bubble's guides are in output pixels: the preview shows the whole output.
+        let (ow, oh) = style::canvas_size(&st.project, None);
+        let (ow, oh) = (ow.max(1) as f32, oh.max(1) as f32);
+        let guides: Vec<VideoLine> = guides
+            .into_iter()
+            .chain(st.bubble.guides.iter().map(|g| match g.axis {
+                Axis::Vertical => VideoLine {
+                    x1: g.at / ow,
+                    y1: g.from / oh,
+                    x2: g.at / ow,
+                    y2: g.to / oh,
+                },
+                Axis::Horizontal => VideoLine {
+                    x1: g.from / ow,
+                    y1: g.at / oh,
+                    x2: g.to / ow,
+                    y2: g.at / oh,
+                },
+            }))
+            .collect();
         w.set_grid_lines(ModelRc::from(grid.as_slice()));
         w.set_guide_lines(ModelRc::from(guides.as_slice()));
     }
@@ -1378,6 +1419,9 @@ impl Editor {
     }
 
     fn canvas_pointer(&self, kind: i32, x: f32, y: f32, display_width: f32, free: bool) {
+        if self.bubble_pointer(kind, x, y, display_width, free) {
+            return;
+        }
         let (x, y) = self.view_to_source(x, y);
         let (point, tolerance) = {
             let st = self.state.borrow();
@@ -1398,6 +1442,76 @@ impl Editor {
             1 => self.canvas_drag(point, snap),
             _ => self.canvas_release(point, tolerance),
         }
+    }
+
+    /// Presses, drags and releases that move or resize the webcam bubble; `x` and `y` are
+    /// 0..1 of the preview, which shows the whole output. Returns whether it took them.
+    fn bubble_pointer(&self, kind: i32, x: f32, y: f32, display_width: f32, free: bool) -> bool {
+        let (camera, out, drag) = {
+            let st = self.state.borrow();
+            if !st.loaded {
+                return false;
+            }
+            let out = style::canvas_size(&st.project, None);
+            (st.project.camera, out, st.bubble.drag)
+        };
+        let p = Point::new(x * out.0 as f32, y * out.1 as f32);
+        // Eight points on screen, in output pixels.
+        let tolerance = 8.0 * out.0 as f32 / display_width.max(1.0);
+        match (kind, drag) {
+            (0, _) => {
+                let hit = {
+                    let st = self.state.borrow();
+                    let shown = camera.enabled
+                        && st.tool == Tool::Select
+                        && st.text_at.is_none()
+                        && snaptern_core::video::camera_path(&st.project.source).is_file();
+                    shown
+                        .then(|| {
+                            bubble::press(&camera, out, p, st.bubble.selected, tolerance * 1.4)
+                        })
+                        .flatten()
+                };
+                let Some(hit) = hit else {
+                    self.state.borrow_mut().bubble.selected = false;
+                    return false;
+                };
+                self.pause();
+                self.begin_gesture();
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.selected = None;
+                    st.bubble.selected = true;
+                    st.bubble.drag = Some(hit);
+                }
+                self.sync_markups();
+            }
+            (1, Some(drag)) => {
+                let snap = (!free).then_some(tolerance * 0.75);
+                let (moved, guides) = bubble::drag(&camera, out, drag, p, snap);
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.project.camera = moved;
+                    st.bubble.guides = guides;
+                }
+                self.window
+                    .set_camera(style::camera_model(&self.state.borrow().project));
+                self.sync_selection();
+                self.render_preview();
+            }
+            (_, Some(_)) => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.bubble.drag = None;
+                    st.bubble.guides.clear();
+                }
+                self.end_gesture();
+                self.sync_history();
+                self.sync_selection();
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn canvas_press(&self, p: Point, tolerance: f32, snap: Option<f32>) {
@@ -1794,7 +1908,11 @@ impl Editor {
     }
 
     fn select_markup(&self, id: AnnotationId) {
-        self.state.borrow_mut().selected = Some(id);
+        {
+            let mut st = self.state.borrow_mut();
+            st.selected = Some(id);
+            st.bubble.selected = false;
+        }
         self.sync_markups();
     }
 
@@ -1890,7 +2008,10 @@ impl Editor {
             // First Escape leaves the tool and selection, the next one clears the I/O marks.
             let idle = {
                 let st = self.state.borrow();
-                st.selected.is_none() && st.tool == Tool::Select && st.text_at.is_none()
+                st.selected.is_none()
+                    && !st.bubble.selected
+                    && st.tool == Tool::Select
+                    && st.text_at.is_none()
             };
             if idle {
                 let mut st = self.state.borrow_mut();
@@ -1901,7 +2022,11 @@ impl Editor {
             }
             self.cancel_text();
             self.set_tool(Tool::Select);
-            self.state.borrow_mut().selected = None;
+            {
+                let mut st = self.state.borrow_mut();
+                st.selected = None;
+                st.bubble.selected = false;
+            }
             self.sync_markups();
         } else if is(Key::Home) {
             self.jump(false);
@@ -2459,7 +2584,11 @@ fn connect(editor: &Rc<Editor>) {
     on!(on_cycle_rate, |e| e.cycle_rate());
     on!(on_toggle_clicks, |e| e.toggle_clicks());
     on!(on_deselect, |e| {
-        e.state.borrow_mut().selected = None;
+        {
+            let mut st = e.state.borrow_mut();
+            st.selected = None;
+            st.bubble.selected = false;
+        }
         e.sync_markups();
     });
     on!(on_export_cancel, |e| e.cancel_export());
