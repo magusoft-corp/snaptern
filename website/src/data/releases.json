@@ -1,5 +1,40 @@
 [
   {
+    "version": "0.14.0",
+    "tag": "v0.14.0",
+    "date": "2026-12-20T21:44:56+01:00",
+    "changes": [
+      {
+        "kind": "New",
+        "text": "On GNOME, screen recording no longer asks to share the screen: Snaptern records the screen or region directly, without the sharing dialog or indicator"
+      },
+      {
+        "kind": "New",
+        "text": "Move and resize the camera bubble in the video editor, and pick its shape and aspect"
+      },
+      {
+        "kind": "New",
+        "text": "While recording on Linux, the tray icon turns red and its menu can pause and resume the recording"
+      },
+      {
+        "kind": "Fixed",
+        "text": "On Wayland, recording starts right when the countdown ends, and stopping screen sharing from the top bar stops and saves the recording"
+      },
+      {
+        "kind": "Fixed",
+        "text": "The screen-sharing choice is remembered between launches, so the dialog no longer comes back every time"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Camera, screen and microphone stay in sync, and the microphone no longer crackles"
+      },
+      {
+        "kind": "Faster",
+        "text": "Screenshots, video editing and packaging are faster on Windows"
+      }
+    ]
+  },
+  {
     "version": "0.13.0",
     "tag": "v0.13.0",
     "date": "2026-12-13T04:38:30+01:00",
