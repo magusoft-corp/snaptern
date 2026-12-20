@@ -4,6 +4,7 @@
 
 use super::SharedProcess;
 use super::cursor::{CursorFeed, FeedState, shape_from_bitmap};
+use super::mutter;
 use crate::wayland::portal_err;
 use crate::{CaptureError, RecordCursor};
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
@@ -15,8 +16,11 @@ use pipewire::spa::param::video::{VideoFormat, VideoInfoRaw};
 use pipewire::spa::pod::{self, Pod, serialize::PodSerializer};
 use pipewire::spa::sys as spa_sys;
 use pipewire::spa::utils::{Direction, Fraction, Rectangle, SpaTypes};
+use pipewire::stream::StreamState as PwState;
+use std::cell::Cell;
 use std::io::Write;
 use std::os::fd::OwnedFd;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -34,6 +38,8 @@ pub(crate) struct CastInfo {
     pub logical_size: Option<(i32, i32)>,
     /// How the compositor delivers the cursor.
     pub cursor: CastCursor,
+    /// The stream shows exactly the recorded area (no crop needed).
+    pub exact: bool,
 }
 
 /// Cursor mode the portal session ended up with.
@@ -60,30 +66,69 @@ pub(crate) fn set_restore_token(token: Option<String>) {
     *RESTORE_TOKEN.lock().unwrap_or_else(|e| e.into_inner()) = token;
 }
 
+/// Where the stream comes from.
+pub(crate) enum CastSource {
+    /// The xdg-desktop-portal ScreenCast (picker dialog, screen-sharing indicator).
+    Portal { window: bool },
+    /// Mutter's own ScreenCast API (GNOME, unsandboxed).
+    Mutter {
+        conn: zbus::blocking::Connection,
+        source: mutter::Source,
+    },
+}
+
+enum Opened {
+    Portal(Screencast, Session<Screencast>),
+    Mutter(mutter::Session),
+}
+
 pub(crate) struct Cast {
-    proxy: Screencast,
-    session: Session<Screencast>,
+    session: Option<Opened>,
     quit: pipewire::channel::Sender<()>,
     pw_thread: Option<JoinHandle<()>>,
     writer_stop: Arc<AtomicBool>,
     writer: Option<JoinHandle<()>>,
+    /// Set when the session or its stream ends from outside (e.g. stopped from the top bar).
+    ended: Arc<AtomicBool>,
     /// Cursor position and shape from the stream metadata (metadata mode only).
     pub feed: Option<CursorFeed>,
 }
 
 impl Cast {
-    /// Opens the portal (showing its picker unless a restore token is accepted), then waits
-    /// for the PipeWire stream to negotiate a format.
+    /// Opens the session (the portal shows its picker unless a restore token is accepted),
+    /// then waits for the PipeWire stream to negotiate a format.
     /// `Editable` asks for cursor metadata and falls back to an embedded cursor when the
     /// compositor doesn't offer it.
     pub fn start(
-        window: bool,
+        source: CastSource,
         cursor: RecordCursor,
         fps: u32,
         sink: SharedProcess,
     ) -> Result<(Cast, CastInfo), CaptureError> {
-        let (proxy, session, stream, fd, mode) = pollster::block_on(open_portal(window, cursor))?;
-        let node = stream.pipe_wire_node_id();
+        let ended = Arc::new(AtomicBool::new(false));
+        let (session, fd, node, mode, position, logical_size, exact) = match source {
+            CastSource::Portal { window } => {
+                let (proxy, session, stream, fd, mode) =
+                    pollster::block_on(open_portal(window, cursor))?;
+                let node = stream.pipe_wire_node_id();
+                let session = Opened::Portal(proxy, session);
+                (
+                    session,
+                    Some(fd),
+                    node,
+                    mode,
+                    stream.position(),
+                    stream.size(),
+                    false,
+                )
+            }
+            CastSource::Mutter { conn, source } => {
+                let (code, mode) = mutter::cursor_mode(cursor);
+                let (session, node) =
+                    mutter::Session::open(conn, &source, code, Arc::clone(&ended))?;
+                (Opened::Mutter(session), None, node, mode, None, None, true)
+            }
+        };
         let feed = (mode == CastCursor::Metadata).then(CursorFeed::default);
         let pw_feed = feed.clone();
 
@@ -91,25 +136,32 @@ impl Cast {
         let (frame_tx, frame_rx) = mpsc::sync_channel::<Vec<u8>>(2);
         let (recycle_tx, recycle_rx) = mpsc::sync_channel::<Vec<u8>>(3);
         let (quit, quit_rx) = pipewire::channel::channel::<()>();
+        let pw_ended = Arc::clone(&ended);
         let pw_thread = std::thread::Builder::new()
             .name("pipewire-cast".into())
             .spawn(move || {
-                if let Err(e) = run_pipewire(
-                    fd, node, fps, format_tx, frame_tx, recycle_rx, quit_rx, pw_feed,
-                ) {
+                let channels = Channels {
+                    format: format_tx,
+                    frames: frame_tx,
+                    recycle: recycle_rx,
+                    quit: quit_rx,
+                    ended: Arc::clone(&pw_ended),
+                };
+                if let Err(e) = run_pipewire(fd, node, fps, channels, pw_feed) {
                     log::error!("PipeWire stream failed: {e}");
+                    pw_ended.store(true, Ordering::Relaxed);
                 }
             })
             .map_err(|e| CaptureError::Other(e.to_string()))?;
 
         let writer_stop = Arc::new(AtomicBool::new(false));
         let mut cast = Cast {
-            proxy,
-            session,
+            session: Some(session),
             quit,
             pw_thread: Some(pw_thread),
             writer_stop: Arc::clone(&writer_stop),
             writer: None,
+            ended: Arc::clone(&ended),
             feed,
         };
         let (width, height, format) = match format_rx.recv_timeout(Duration::from_secs(10)) {
@@ -130,18 +182,24 @@ impl Cast {
         cast.writer = Some(
             std::thread::Builder::new()
                 .name("cast-writer".into())
-                .spawn(move || write_frames(frame_rx, recycle_tx, sink, fps, writer_stop))
+                .spawn(move || write_frames(frame_rx, recycle_tx, sink, fps, writer_stop, ended))
                 .map_err(|e| CaptureError::Other(e.to_string()))?,
         );
         let info = CastInfo {
             width,
             height,
             pix_fmt,
-            position: stream.position(),
-            logical_size: stream.size(),
+            position,
+            logical_size,
             cursor: mode,
+            exact,
         };
         Ok((cast, info))
+    }
+
+    /// Whether the session or its stream ended from outside.
+    pub fn ended(&self) -> bool {
+        self.ended.load(Ordering::Relaxed)
     }
 
     pub fn stop(&mut self) {
@@ -153,14 +211,19 @@ impl Cast {
         if let Some(t) = self.writer.take() {
             let _ = t.join();
         }
-        let _ = pollster::block_on(self.session.close());
-        let _ = &self.proxy;
+        match self.session.take() {
+            Some(Opened::Portal(_proxy, session)) => {
+                let _ = pollster::block_on(session.close());
+            }
+            Some(Opened::Mutter(mut session)) => session.stop(),
+            None => {}
+        }
     }
 }
 
 impl Drop for Cast {
     fn drop(&mut self) {
-        if self.pw_thread.is_some() || self.writer.is_some() {
+        if self.pw_thread.is_some() || self.writer.is_some() || self.session.is_some() {
             self.stop();
         }
     }
@@ -247,28 +310,45 @@ async fn open_portal(window: bool, cursor: RecordCursor) -> Result<Portal, Captu
     Ok((proxy, session, stream, fd, mode))
 }
 
-struct StreamState {
+struct Receiving {
     info: VideoInfoRaw,
     target: Option<(u32, u32)>,
     format_tx: Option<mpsc::Sender<(u32, u32, VideoFormat)>>,
     frames: SyncSender<Vec<u8>>,
     recycle: Receiver<Vec<u8>>,
     cursor: Option<CursorFeed>,
+    ended: Arc<AtomicBool>,
+    quitting: Rc<Cell<bool>>,
+}
+
+/// The PipeWire thread's links to the rest of the recorder.
+struct Channels {
+    format: mpsc::Sender<(u32, u32, VideoFormat)>,
+    frames: SyncSender<Vec<u8>>,
+    recycle: Receiver<Vec<u8>>,
+    quit: pipewire::channel::Receiver<()>,
+    ended: Arc<AtomicBool>,
 }
 
 fn pw_err(e: impl std::fmt::Display) -> CaptureError {
     CaptureError::Other(format!("PipeWire: {e}"))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Whether a stream state change means the producer went away.
+fn source_gone(old: &PwState, new: &PwState) -> bool {
+    match new {
+        PwState::Error(_) => true,
+        PwState::Unconnected => !matches!(old, PwState::Unconnected),
+        _ => false,
+    }
+}
+
+/// Receives the stream `node` (through the portal's `fd`, else the default PipeWire daemon).
 fn run_pipewire(
-    fd: OwnedFd,
+    fd: Option<OwnedFd>,
     node: u32,
     fps: u32,
-    format_tx: mpsc::Sender<(u32, u32, VideoFormat)>,
-    frames: SyncSender<Vec<u8>>,
-    recycle: Receiver<Vec<u8>>,
-    quit_rx: pipewire::channel::Receiver<()>,
+    channels: Channels,
     cursor: Option<CursorFeed>,
 ) -> Result<(), CaptureError> {
     use pipewire::context::ContextRc;
@@ -280,7 +360,11 @@ fn run_pipewire(
     pipewire::init();
     let main_loop = MainLoopRc::new(None).map_err(pw_err)?;
     let context = ContextRc::new(&main_loop, None).map_err(pw_err)?;
-    let core = context.connect_fd_rc(fd, None).map_err(pw_err)?;
+    let core = match fd {
+        Some(fd) => context.connect_fd_rc(fd, None),
+        None => context.connect_rc(None),
+    }
+    .map_err(pw_err)?;
     let stream = StreamRc::new(
         core.clone(),
         "snaptern",
@@ -292,16 +376,25 @@ fn run_pipewire(
     )
     .map_err(pw_err)?;
 
-    let state = StreamState {
+    let quitting = Rc::new(Cell::new(false));
+    let state = Receiving {
         info: VideoInfoRaw::default(),
         target: None,
-        format_tx: Some(format_tx),
-        frames,
-        recycle,
+        format_tx: Some(channels.format),
+        frames: channels.frames,
+        recycle: channels.recycle,
         cursor,
+        ended: channels.ended,
+        quitting: Rc::clone(&quitting),
     };
     let _listener = stream
         .add_local_listener_with_user_data(state)
+        .state_changed(|_, st, old, new| {
+            log::debug!("PipeWire stream: {old:?} -> {new:?}");
+            if !st.quitting.get() && source_gone(&old, &new) {
+                st.ended.store(true, Ordering::Relaxed);
+            }
+        })
         .param_changed(|stream, st, id, param| {
             let Some(param) = param else { return };
             if id != ParamType::Format.as_raw() {
@@ -459,7 +552,10 @@ fn run_pipewire(
         .map_err(pw_err)?;
 
     let ml = main_loop.clone();
-    let _quit = quit_rx.attach(main_loop.loop_(), move |_| ml.quit());
+    let _quit = channels.quit.attach(main_loop.loop_(), move |_| {
+        quitting.set(true);
+        ml.quit();
+    });
     main_loop.run();
     let _ = stream.disconnect();
     Ok(())
@@ -626,12 +722,14 @@ pub(crate) fn parse_cursor_meta(b: &[u8]) -> Option<CursorUpdate> {
 
 /// Writes the newest frame into the current ffmpeg segment `fps` times per second
 /// (repeating the last frame when the compositor sends none, e.g. a static screen).
+/// Nothing is written while no segment runs (paused, or prepared but not started).
 fn write_frames(
     frames: Receiver<Vec<u8>>,
     recycle: SyncSender<Vec<u8>>,
     sink: SharedProcess,
     fps: u32,
     stop: Arc<AtomicBool>,
+    ended: Arc<AtomicBool>,
 ) {
     let interval = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
     let mut latest: Option<Vec<u8>> = None;
@@ -641,7 +739,8 @@ fn write_frames(
             let _ = recycle.try_send(old);
         }
     };
-    while !stop.load(Ordering::Relaxed) {
+    // Once the source has ended, repeating its last frame would only pad the recording.
+    while !stop.load(Ordering::Relaxed) && !ended.load(Ordering::Relaxed) {
         let now = Instant::now();
         if now < next {
             match frames.recv_timeout(next - now) {

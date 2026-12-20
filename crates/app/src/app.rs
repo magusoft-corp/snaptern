@@ -14,8 +14,10 @@ pub struct App {
 
 impl App {
     pub fn new() -> Rc<Self> {
+        let settings = Settings::load();
+        snaptern_capture::set_wayland_restore_token(settings.wayland_restore_token.clone());
         Rc::new(Self {
-            settings: RefCell::new(Settings::load()),
+            settings: RefCell::new(settings),
             recent: RefCell::new(load_recent()),
         })
     }

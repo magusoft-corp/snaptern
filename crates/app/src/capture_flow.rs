@@ -503,13 +503,12 @@ pub fn start_recording(app: &Rc<App>, delay: Option<u32>) {
 /// Countdown (as chosen in `start_recording`), then recording of `target`.
 pub fn record(app: &Rc<App>, target: RecordTarget) {
     let hint = crate::recording::hidden_hud_hint(app, &target);
-    let app = app.clone();
     let delay = record_countdown(RECORD_DELAY.with(|d| d.take()));
-    if delay == 0 {
-        crate::recording::start(&app, target);
-    } else {
-        crate::countdown::run_with_hint(delay, hint, move || crate::recording::start(&app, target));
-    }
+    let Some(prepared) = crate::recording::prepare(app, target) else {
+        crate::recording::release_unused_camera();
+        return;
+    };
+    crate::recording::start_after(app, prepared, delay, hint);
 }
 
 fn record_countdown(requested: Option<u32>) -> u32 {
