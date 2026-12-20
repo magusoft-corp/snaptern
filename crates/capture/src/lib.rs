@@ -40,7 +40,8 @@ pub use record::cursor::{CursorSample, CursorTrack, cursor_track_path};
 pub use record::keys::{KeyRecorder, keystrokes_supported};
 pub use record::{
     PreparedRecording, Recorder, cursor_tracking_supported, set_wayland_restore_token,
-    system_audio_supported, warm_up, wayland_restore_token,
+    set_wayland_window_restore_token, system_audio_supported, warm_up, wayland_restore_token,
+    wayland_window_restore_token,
 };
 pub use shadow::{ShadowPadding, add_window_shadow, shadow_padding};
 pub use snaptern_core::cursor::{CURSOR_TRACK_VERSION, RecordCursor, shape};

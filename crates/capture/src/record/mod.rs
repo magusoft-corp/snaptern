@@ -129,7 +129,7 @@ pub fn warm_up() {
 pub fn wayland_restore_token() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
-        wayland_cast::restore_token()
+        wayland_cast::restore_token(false)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -139,7 +139,27 @@ pub fn wayland_restore_token() -> Option<String> {
 
 pub fn set_wayland_restore_token(token: Option<String>) {
     #[cfg(target_os = "linux")]
-    wayland_cast::set_restore_token(token);
+    wayland_cast::set_restore_token(false, token);
+    #[cfg(not(target_os = "linux"))]
+    let _ = token;
+}
+
+/// Like [`wayland_restore_token`], for window sources (the portal keeps them apart from
+/// monitor sources).
+pub fn wayland_window_restore_token() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        wayland_cast::restore_token(true)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+pub fn set_wayland_window_restore_token(token: Option<String>) {
+    #[cfg(target_os = "linux")]
+    wayland_cast::set_restore_token(true, token);
     #[cfg(not(target_os = "linux"))]
     let _ = token;
 }

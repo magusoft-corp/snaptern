@@ -49,6 +49,16 @@ thread_local! {
     static PENDING: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
     /// A stopped recording whose files are being finished on a worker thread.
     static FINISHING: RefCell<Option<Finishing>> = const { RefCell::new(None) };
+    /// The worker finishing the last stopped recording, joined on quit.
+    static FINISH_WORKER: RefCell<Option<std::thread::JoinHandle<()>>> =
+        const { RefCell::new(None) };
+}
+
+/// Waits for a recording still being finished, so quitting never cuts its file short.
+pub fn wait_finishing() {
+    if let Some(worker) = FINISH_WORKER.with(|w| w.borrow_mut().take()) {
+        let _ = worker.join();
+    }
 }
 
 struct Finishing {
@@ -194,11 +204,21 @@ pub fn prepare(app: &Rc<App>, target: RecordTarget) -> Option<Prepared> {
 
 /// Keeps the portal's restore token (new after its dialog) so the next recording skips it.
 fn save_restore_token(app: &Rc<App>) {
-    let token = snaptern_capture::wayland_restore_token();
-    if token == app.settings.borrow().wayland_restore_token {
-        return;
+    let monitor = snaptern_capture::wayland_restore_token();
+    let window = snaptern_capture::wayland_window_restore_token();
+    {
+        let settings = app.settings.borrow();
+        if monitor == settings.wayland_restore_token
+            && window == settings.wayland_window_restore_token
+        {
+            return;
+        }
     }
-    app.settings.borrow_mut().wayland_restore_token = token;
+    {
+        let mut settings = app.settings.borrow_mut();
+        settings.wayland_restore_token = monitor;
+        settings.wayland_window_restore_token = window;
+    }
     app.save_settings();
 }
 
@@ -604,7 +624,7 @@ fn finish(slow: &'static str, done: impl FnOnce(Result<PathBuf, String>) + 'stat
         return;
     };
     let Active {
-        mut recorder,
+        recorder,
         camera,
         keys,
         hud,
@@ -625,6 +645,31 @@ fn finish(slow: &'static str, done: impl FnOnce(Result<PathBuf, String>) + 'stat
         })
     });
     let work = move || {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            finish_recording(recorder, camera, keys, warnings_shown)
+        }));
+        let (result, warnings) =
+            outcome.unwrap_or_else(|_| (Err("finishing the recording failed".into()), Vec::new()));
+        let _ = slint::invoke_from_event_loop(move || finished(result, warnings));
+    };
+    match std::thread::Builder::new()
+        .name("record-finish".into())
+        .spawn(work)
+    {
+        Ok(handle) => FINISH_WORKER.with(|w| *w.borrow_mut() = Some(handle)),
+        Err(e) => finished(Err(e.to_string()), Vec::new()),
+    }
+}
+
+type Finished = (Result<PathBuf, String>, Vec<String>);
+
+fn finish_recording(
+    mut recorder: Recorder,
+    camera: Option<snaptern_capture::CameraRecorder>,
+    keys: Option<snaptern_capture::KeyRecorder>,
+    warnings_shown: usize,
+) -> Finished {
+    {
         recorder.end_capture();
         recorder.refresh_audio_warnings();
         let warnings = recorder
@@ -643,13 +688,7 @@ fn finish(slow: &'static str, done: impl FnOnce(Result<PathBuf, String>) + 'stat
             log::warn!("keyboard shortcuts: {e}");
         }
         let result = recorder.stop().map_err(|e| e.to_string());
-        let _ = slint::invoke_from_event_loop(move || finished(result, warnings));
-    };
-    if let Err(e) = std::thread::Builder::new()
-        .name("record-finish".into())
-        .spawn(work)
-    {
-        finished(Err(e.to_string()), Vec::new());
+        (result, warnings)
     }
 }
 

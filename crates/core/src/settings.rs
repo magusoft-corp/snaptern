@@ -284,8 +284,10 @@ pub struct Settings {
     pub show_grid: bool,
     pub launch_at_login: bool,
     pub counter: u32,
-    /// Screen-cast restore token of the Wayland portal, so it can skip its picker.
+    /// Screen-cast restore token of the Wayland portal for monitors, so it can skip its picker.
     pub wayland_restore_token: Option<String>,
+    /// The same for window sources.
+    pub wayland_window_restore_token: Option<String>,
     pub default_stroke_width: f32,
     pub default_color: String,
     pub updates: UpdateCheck,
@@ -373,6 +375,7 @@ impl Default for Settings {
             launch_at_login: true,
             counter: 0,
             wayland_restore_token: None,
+            wayland_window_restore_token: None,
             default_stroke_width: 8.0,
             default_color: "#FF3B30".into(),
             updates: UpdateCheck::default(),

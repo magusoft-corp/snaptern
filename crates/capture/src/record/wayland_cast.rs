@@ -56,17 +56,14 @@ pub(crate) enum CastCursor {
     Hidden,
 }
 
-static RESTORE_TOKEN: Mutex<Option<String>> = Mutex::new(None);
+static RESTORE_TOKENS: Mutex<[Option<String>; 2]> = Mutex::new([None, None]);
 
-pub(crate) fn restore_token() -> Option<String> {
-    RESTORE_TOKEN
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
+pub(crate) fn restore_token(window: bool) -> Option<String> {
+    RESTORE_TOKENS.lock().unwrap_or_else(|e| e.into_inner())[usize::from(window)].clone()
 }
 
-pub(crate) fn set_restore_token(token: Option<String>) {
-    *RESTORE_TOKEN.lock().unwrap_or_else(|e| e.into_inner()) = token;
+pub(crate) fn set_restore_token(window: bool, token: Option<String>) {
+    RESTORE_TOKENS.lock().unwrap_or_else(|e| e.into_inner())[usize::from(window)] = token;
 }
 
 /// How long a stream may stay paused after streaming before its source counts as gone
@@ -86,16 +83,26 @@ impl SourceEnd {
         self.ended.store(true, Ordering::Relaxed);
     }
 
+    /// Once true, stays true: the writer exits for good when it sees this.
     pub fn is_ended(&self) -> bool {
-        self.ended.load(Ordering::Relaxed)
-            || self
-                .paused_since
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_some_and(|t| t.elapsed() > PAUSE_GRACE)
+        if self.ended.load(Ordering::Relaxed) {
+            return true;
+        }
+        let expired = self
+            .paused_since
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|t| t.elapsed() > PAUSE_GRACE);
+        if expired {
+            self.end();
+        }
+        expired
     }
 
     fn set_streaming(&self, streaming: bool) {
+        if streaming && self.is_ended() {
+            return;
+        }
         let mut since = self.paused_since.lock().unwrap_or_else(|e| e.into_inner());
         *since = if streaming {
             None
@@ -352,7 +359,7 @@ async fn open_portal(window: bool, cursor: RecordCursor) -> Result<Portal, Captu
     } else {
         SourceType::MONITOR
     };
-    let token = restore_token();
+    let token = restore_token(window);
     let mut opts = SelectSourcesOptions::default()
         .set_sources(kind)
         .set_multiple(false);
@@ -382,7 +389,7 @@ async fn open_portal(window: bool, cursor: RecordCursor) -> Result<Portal, Captu
         .response()
         .map_err(portal_err)?;
     if let Some(t) = streams.restore_token() {
-        set_restore_token(Some(t.to_string()));
+        set_restore_token(window, Some(t.to_string()));
     }
     let stream = streams
         .streams()
@@ -867,12 +874,23 @@ fn write_frames(
             next = now + interval;
         }
         let Some(frame) = &latest else { continue };
-        let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(stdin) = guard.as_mut().and_then(|p| p.stdin())
-            && let Err(e) = stdin.write_all(frame)
+        // Write through a duplicate of the pipe so a stalled ffmpeg never holds the process
+        // lock; the segment's end of input only arrives once the duplicate is dropped.
+        let pipe = {
+            let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .as_mut()
+                .and_then(|p| p.stdin())
+                .and_then(|stdin| std::os::fd::AsFd::as_fd(&*stdin).try_clone_to_owned().ok())
+        };
+        if let Some(pipe) = pipe
+            && let Err(e) = std::fs::File::from(pipe).write_all(frame)
         {
             log::debug!("dropping frame: ffmpeg stdin closed ({e})");
         }
+    }
+    if !stop.load(Ordering::Relaxed) {
+        ended.end();
     }
 }
 
@@ -903,8 +921,14 @@ mod tests {
         *end.paused_since.lock().unwrap() = Some(Instant::now() - PAUSE_GRACE * 2);
         assert!(end.is_ended());
         end.set_streaming(true);
+        assert!(end.is_ended());
+
+        let end = SourceEnd::default();
+        end.set_streaming(false);
+        end.set_streaming(true);
         assert!(!end.is_ended());
         end.end();
+        end.set_streaming(true);
         assert!(end.is_ended());
     }
 
