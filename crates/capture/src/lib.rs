@@ -11,8 +11,9 @@
 //! steps `Recorder::prepare(RecordConfig) -> Result<PreparedRecording, CaptureError>` (opens
 //! the source, e.g. the portal dialog, before a countdown) then
 //! `PreparedRecording::start(self) -> Result<Recorder, CaptureError>`.
-//! `Recorder`: `pause`, `resume`, `is_paused`, `elapsed`, `warnings`, `refresh_audio_warnings`,
-//! `encoder_name`, `source_ended` (Wayland session stopped from outside), `stop -> PathBuf`.
+//! `Recorder`: `pause`, `end_capture` (pause with stop's patience), `resume`, `is_paused`,
+//! `elapsed`, `warnings`, `refresh_audio_warnings`, `encoder_name`, `source_ended` (Wayland
+//! session stopped from outside), `stop -> PathBuf`.
 //!
 //! [`CursorTrack`], [`CursorSample`], [`cursor_track_path`] and [`RecordCursor`] are defined
 //! in `snaptern_core::cursor` and re-exported here; [`RecordConfig::cursor`] selects

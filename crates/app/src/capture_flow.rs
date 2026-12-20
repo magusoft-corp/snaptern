@@ -500,15 +500,30 @@ pub fn start_recording(app: &Rc<App>, delay: Option<u32>) {
     crate::overlay::open(app, Mode::Record);
 }
 
-/// Countdown (as chosen in `start_recording`), then recording of `target`.
+/// Countdown (as chosen in `start_recording`), then recording of `target`. On Wayland the
+/// screen-cast session opens before the countdown (the portal may ask what to share); elsewhere
+/// after it, so a window's geometry is read when the recording starts.
 pub fn record(app: &Rc<App>, target: RecordTarget) {
     let hint = crate::recording::hidden_hud_hint(app, &target);
     let delay = record_countdown(RECORD_DELAY.with(|d| d.take()));
-    let Some(prepared) = crate::recording::prepare(app, target) else {
-        crate::recording::release_unused_camera();
+    if snaptern_capture::is_wayland() {
+        let Some(prepared) = crate::recording::prepare(app, target) else {
+            crate::recording::release_unused_camera();
+            return;
+        };
+        crate::recording::start_after(app, prepared, delay, hint);
         return;
+    }
+    let app = app.clone();
+    let go = move || match crate::recording::prepare(&app, target) {
+        Some(prepared) => crate::recording::start(&app, prepared),
+        None => crate::recording::release_unused_camera(),
     };
-    crate::recording::start_after(app, prepared, delay, hint);
+    if delay == 0 {
+        go();
+    } else {
+        crate::countdown::run_with_hint(delay, hint, go);
+    }
 }
 
 fn record_countdown(requested: Option<u32>) -> u32 {

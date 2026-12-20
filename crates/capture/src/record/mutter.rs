@@ -3,11 +3,13 @@
 //! No dialog, a recording indicator instead of screen sharing, and a stream of exactly the
 //! recorded monitor or area. Only for unsandboxed apps (Flatpak and Snap must use the portal).
 
-use super::wayland_cast::CastCursor;
+use super::wayland_cast::{CastCursor, SourceEnd};
 use crate::{CaptureError, DisplayInfo, RecordCursor};
+use futures_channel::oneshot;
+use futures_util::StreamExt;
+use futures_util::future::{Either, select};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 use zbus::blocking::{Connection, MessageIterator, Proxy};
@@ -54,13 +56,28 @@ pub(crate) enum Source {
     },
 }
 
-/// One logical monitor from `org.gnome.Mutter.DisplayConfig.GetCurrentState`.
+/// One logical monitor from `org.gnome.Mutter.DisplayConfig.GetCurrentState`, in stage
+/// coordinates.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LogicalMonitor {
     pub x: i32,
     pub y: i32,
-    pub scale: f64,
+    pub width: u32,
+    pub height: u32,
     pub connectors: Vec<String>,
+}
+
+/// Stage size of a monitor whose current mode is `mode` pixels: the mode in the physical
+/// layout mode, divided by the scale in the logical one; rotated by `transform`.
+fn stage_size(mode: (i32, i32), scale: f64, transform: u32, physical: bool) -> (u32, u32) {
+    let (w, h) = if transform % 2 == 1 {
+        (mode.1, mode.0)
+    } else {
+        mode
+    };
+    let k = if physical || scale <= 0.0 { 1.0 } else { scale };
+    let size = |v: i32| (v.max(0) as f64 / k).round() as u32;
+    (size(w), size(h))
 }
 
 /// Monitor layout: in the physical layout mode stage coordinates are physical pixels.
@@ -102,13 +119,25 @@ pub(crate) fn source_for(
     };
     let (x, y, w, h) =
         super::clip_to(x, y, w, h, display.width, display.height).ok_or_else(super::outside)?;
-    let k = if layout.physical { m.scale } else { 1.0 };
-    let px = |v: u32| (v as f64 * k).round() as i32;
+    // The display's units differ from the stage's (xcap divides every monitor by the largest
+    // scale of all of them), so scale by the monitor's stage size over the display's size.
+    let ratio = |stage: u32, shown: u32| {
+        if stage == 0 || shown == 0 {
+            1.0
+        } else {
+            stage as f64 / shown as f64
+        }
+    };
+    let (kx, ky) = (
+        ratio(m.width, display.width),
+        ratio(m.height, display.height),
+    );
+    let px = |v: u32, k: f64| (v as f64 * k).round() as i32;
     Ok(Source::Area {
-        x: m.x + px(x),
-        y: m.y + px(y),
-        width: px(w),
-        height: px(h),
+        x: m.x + px(x, kx),
+        y: m.y + px(y, ky),
+        width: px(w, kx),
+        height: px(h, ky),
     })
 }
 
@@ -160,17 +189,41 @@ pub(crate) fn layout(conn: &Connection) -> Result<Layout, CaptureError> {
         "org.gnome.Mutter.DisplayConfig",
     )
     .map_err(dbus_err)?;
-    let (_, _, logical, props): State = proxy.call("GetCurrentState", &()).map_err(dbus_err)?;
+    let (_, monitors, logical, props): State =
+        proxy.call("GetCurrentState", &()).map_err(dbus_err)?;
     let physical = props.get("layout-mode").and_then(|v| u32::try_from(v).ok()) == Some(2);
+    let current_mode = |connector: &str| {
+        monitors
+            .iter()
+            .find(|m| m.0.0 == connector)
+            .and_then(|m| {
+                m.1.iter().find(|mode| {
+                    mode.6
+                        .get("is-current")
+                        .and_then(|v| bool::try_from(v).ok())
+                        .unwrap_or(false)
+                })
+            })
+            .map(|mode| (mode.1, mode.2))
+    };
     Ok(Layout {
         physical,
         monitors: logical
             .into_iter()
-            .map(|(x, y, scale, _, _, monitors, _)| LogicalMonitor {
-                x,
-                y,
-                scale,
-                connectors: monitors.into_iter().map(|m| m.0).collect(),
+            .map(|(x, y, scale, transform, _, monitors, _)| {
+                let connectors: Vec<String> = monitors.into_iter().map(|m| m.0).collect();
+                let mode = connectors
+                    .iter()
+                    .find_map(|c| current_mode(c))
+                    .unwrap_or((0, 0));
+                let (width, height) = stage_size(mode, scale, transform, physical);
+                LogicalMonitor {
+                    x,
+                    y,
+                    width,
+                    height,
+                    connectors,
+                }
             })
             .collect(),
     })
@@ -181,6 +234,8 @@ pub(crate) struct Session {
     conn: Connection,
     path: OwnedObjectPath,
     stopped: bool,
+    /// Ends the signal thread (dropping it does too).
+    stop_watch: Option<oneshot::Sender<()>>,
 }
 
 impl Session {
@@ -190,7 +245,7 @@ impl Session {
         conn: Connection,
         source: &Source,
         cursor_mode: u32,
-        ended: Arc<AtomicBool>,
+        ended: Arc<SourceEnd>,
     ) -> Result<(Session, u32), CaptureError> {
         let root = Proxy::new(&conn, BUS, ROOT, "org.gnome.Mutter.ScreenCast").map_err(dbus_err)?;
         let path: OwnedObjectPath = root
@@ -200,6 +255,7 @@ impl Session {
             conn,
             path,
             stopped: false,
+            stop_watch: None,
         };
         let node = session.record(source, cursor_mode, ended)?;
         Ok((session, node))
@@ -209,7 +265,7 @@ impl Session {
         &mut self,
         source: &Source,
         cursor_mode: u32,
-        ended: Arc<AtomicBool>,
+        ended: Arc<SourceEnd>,
     ) -> Result<u32, CaptureError> {
         let proxy =
             Proxy::new(&self.conn, BUS, self.path.as_str(), SESSION_IFACE).map_err(dbus_err)?;
@@ -234,14 +290,26 @@ impl Session {
             .path_namespace(ROOT)
             .map_err(dbus_err)?
             .build();
-        let signals =
-            MessageIterator::for_match_rule(rule, &self.conn, Some(16)).map_err(dbus_err)?;
+        let signals = MessageIterator::for_match_rule(rule, &self.conn, Some(16))
+            .map_err(dbus_err)?
+            .into_inner();
         let (node_tx, node_rx) = mpsc::channel();
+        let (stop_tx, stop_rx) = oneshot::channel();
         let session_path = self.path.clone();
         std::thread::Builder::new()
             .name("mutter-cast".into())
-            .spawn(move || watch(signals, &session_path, &stream, node_tx, &ended))
+            .spawn(move || {
+                pollster::block_on(watch(
+                    signals,
+                    &session_path,
+                    &stream,
+                    node_tx,
+                    stop_rx,
+                    &ended,
+                ))
+            })
             .map_err(|e| CaptureError::Other(e.to_string()))?;
+        self.stop_watch = Some(stop_tx);
         proxy.call::<_, _, ()>("Start", &()).map_err(dbus_err)?;
         node_rx
             .recv_timeout(NODE_TIMEOUT)
@@ -257,6 +325,9 @@ impl Session {
         if let Err(e) = result {
             log::debug!("Mutter screen cast: stopping the session: {e}");
         }
+        if let Some(stop) = self.stop_watch.take() {
+            let _ = stop.send(());
+        }
     }
 }
 
@@ -267,16 +338,20 @@ impl Drop for Session {
 }
 
 /// Forwards the stream's node id and flags the session's end. Returns when the session closes
-/// (Mutter also emits `Closed` after our own `Stop`).
-fn watch(
-    signals: MessageIterator,
+/// (Mutter also emits `Closed` after our own `Stop`) or `stop` fires or is dropped.
+async fn watch(
+    mut signals: zbus::MessageStream,
     session: &OwnedObjectPath,
     stream: &OwnedObjectPath,
     node: mpsc::Sender<u32>,
-    ended: &AtomicBool,
+    mut stop: oneshot::Receiver<()>,
+    ended: &SourceEnd,
 ) {
-    for msg in signals {
-        let Ok(msg) = msg else { break };
+    loop {
+        let msg = match select(signals.next(), &mut stop).await {
+            Either::Left((Some(Ok(msg)), _)) => msg,
+            _ => break,
+        };
         let header = msg.header();
         let (Some(path), Some(member)) = (header.path(), header.member()) else {
             continue;
@@ -293,7 +368,7 @@ fn watch(
             && iface == Some(SESSION_IFACE)
             && member == "Closed"
         {
-            ended.store(true, Ordering::Relaxed);
+            ended.end();
             break;
         }
     }
@@ -316,11 +391,12 @@ mod tests {
         }
     }
 
-    fn monitor(connector: &str, x: i32, y: i32, scale: f64) -> LogicalMonitor {
+    fn monitor(connector: &str, x: i32, y: i32, (width, height): (u32, u32)) -> LogicalMonitor {
         LogicalMonitor {
             x,
             y,
-            scale,
+            width,
+            height,
             connectors: vec![connector.into()],
         }
     }
@@ -348,7 +424,10 @@ mod tests {
     fn displays_record_their_connector() {
         let layout = Layout {
             physical: false,
-            monitors: vec![monitor("eDP-1", 0, 0, 2.0), monitor("DP-2", 1440, 0, 1.0)],
+            monitors: vec![
+                monitor("eDP-1", 0, 0, (1440, 900)),
+                monitor("DP-2", 1440, 0, (1920, 1080)),
+            ],
         };
         let by_name = display("DP-2", 1440, 0, 1920, 1080);
         assert_eq!(
@@ -367,7 +446,10 @@ mod tests {
     fn regions_become_stage_areas() {
         let logical = Layout {
             physical: false,
-            monitors: vec![monitor("eDP-1", 0, 0, 2.0), monitor("DP-2", 1440, 0, 1.0)],
+            monitors: vec![
+                monitor("eDP-1", 0, 0, (1440, 900)),
+                monitor("DP-2", 1440, 0, (1920, 1080)),
+            ],
         };
         let d = display("DP-2", 1440, 0, 1920, 1080);
         assert_eq!(
@@ -391,7 +473,10 @@ mod tests {
         );
         let physical = Layout {
             physical: true,
-            monitors: vec![monitor("eDP-1", 0, 0, 2.0), monitor("DP-2", 2880, 0, 1.0)],
+            monitors: vec![
+                monitor("eDP-1", 0, 0, (2880, 1800)),
+                monitor("DP-2", 2880, 0, (1920, 1080)),
+            ],
         };
         let e = display("eDP-1", 0, 0, 1440, 900);
         assert_eq!(
@@ -404,5 +489,77 @@ mod tests {
             }
         );
         assert!(source_for(&logical, &d, Some((5000, 0, 10, 10))).is_err());
+    }
+
+    #[test]
+    fn stage_sizes_follow_the_layout_mode() {
+        assert_eq!(stage_size((2880, 1800), 2.0, 0, false), (1440, 900));
+        assert_eq!(stage_size((2880, 1800), 2.0, 0, true), (2880, 1800));
+        assert_eq!(stage_size((2880, 1800), 1.5, 0, false), (1920, 1200));
+        assert_eq!(stage_size((1920, 1080), 1.0, 1, false), (1080, 1920));
+    }
+
+    /// A 2x laptop panel next to a 1x monitor: xcap divides both by the largest scale (2),
+    /// so the region is scaled by each monitor's stage size over the display's size.
+    #[test]
+    fn mixed_scales_record_the_selected_rect() {
+        let laptop = (2880, 1800);
+        let external = (1920, 1080);
+        let shown_laptop = display("eDP-1", 0, 0, 1440, 900);
+        let shown_external = display("DP-2", 720, 0, 960, 540);
+        let region = Some((100, 50, 320, 240));
+
+        let logical = Layout {
+            physical: false,
+            monitors: vec![
+                monitor("eDP-1", 0, 0, stage_size(laptop, 2.0, 0, false)),
+                monitor("DP-2", 1440, 0, stage_size(external, 1.0, 0, false)),
+            ],
+        };
+        let shown_laptop_logical = display("eDP-1", 0, 0, 720, 450);
+        assert_eq!(
+            source_for(&logical, &shown_laptop_logical, region).unwrap(),
+            Source::Area {
+                x: 200,
+                y: 100,
+                width: 640,
+                height: 480
+            }
+        );
+        assert_eq!(
+            source_for(&logical, &shown_external, region).unwrap(),
+            Source::Area {
+                x: 1640,
+                y: 100,
+                width: 640,
+                height: 480
+            }
+        );
+
+        let physical = Layout {
+            physical: true,
+            monitors: vec![
+                monitor("eDP-1", 0, 0, stage_size(laptop, 2.0, 0, true)),
+                monitor("DP-2", 2880, 0, stage_size(external, 1.0, 0, true)),
+            ],
+        };
+        assert_eq!(
+            source_for(&physical, &shown_laptop, region).unwrap(),
+            Source::Area {
+                x: 200,
+                y: 100,
+                width: 640,
+                height: 480
+            }
+        );
+        assert_eq!(
+            source_for(&physical, &shown_external, region).unwrap(),
+            Source::Area {
+                x: 3080,
+                y: 100,
+                width: 640,
+                height: 480
+            }
+        );
     }
 }

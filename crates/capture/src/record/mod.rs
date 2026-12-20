@@ -37,10 +37,24 @@ pub(crate) type SharedProcess = Arc<Mutex<Option<FfmpegProcess>>>;
 /// How long a new segment may take to report its output before we assume it is running.
 const START_TIMEOUT: Duration = Duration::from_secs(4);
 /// A piped segment finishing after its input closed is killed only when its output stops
-/// growing this long (a fragment is written every keyframe interval, 2 s of video)…
-const DRAIN_STALL: Duration = Duration::from_secs(10);
-/// …or when it is still busy after this long.
-const DRAIN_LIMIT: Duration = Duration::from_secs(120);
+/// growing for `stall` (a fragment is written every keyframe interval, 2 s of video), or
+/// when it is still busy after `limit`.
+#[derive(Debug, Clone, Copy)]
+struct DrainLimits {
+    stall: Duration,
+    limit: Duration,
+}
+
+/// When the recording stops (the app finishes it off the UI thread).
+const STOP_DRAIN: DrainLimits = DrainLimits {
+    stall: Duration::from_secs(10),
+    limit: Duration::from_secs(120),
+};
+/// When the recording pauses (the UI waits for it).
+const PAUSE_DRAIN: DrainLimits = DrainLimits {
+    stall: Duration::from_secs(3),
+    limit: Duration::from_secs(10),
+};
 
 /// `args` as the installed ffmpeg takes them: without the input queue sizes it rejects.
 pub(crate) fn for_this_ffmpeg(args: Vec<String>) -> Vec<String> {
@@ -515,7 +529,7 @@ impl Recorder {
         self.process.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn stop_segment(&mut self) {
+    fn stop_segment(&mut self, limits: DrainLimits) {
         let Some(mut p) = self.lock_process().take() else {
             return;
         };
@@ -526,7 +540,7 @@ impl Recorder {
         }
         let result = if self.video.reads_stdin() {
             // Frames arrive on stdin, so end of input (not `q`) finishes the file.
-            drain(&mut p, self.segments.last().map(PathBuf::as_path));
+            drain(&mut p, self.segments.last().map(PathBuf::as_path), limits);
             p.wait()
         } else {
             p.quit()
@@ -541,12 +555,22 @@ impl Recorder {
     }
 
     pub fn pause(&mut self) {
+        self.pause_with(PAUSE_DRAIN);
+    }
+
+    /// Ends capturing like [`pause`](Self::pause), but gives the encoder as long to finish
+    /// as [`stop`](Self::stop) does. Lets other tracks (e.g. a camera) end before `stop`.
+    pub fn end_capture(&mut self) {
+        self.pause_with(STOP_DRAIN);
+    }
+
+    fn pause_with(&mut self, limits: DrainLimits) {
         if self.paused {
             return;
         }
         // The segment stops capturing as soon as ffmpeg sees `q`, so pause the clock first.
         self.clock.pause();
-        self.stop_segment();
+        self.stop_segment(limits);
         self.paused = true;
     }
 
@@ -609,7 +633,7 @@ impl Recorder {
     /// Ends capture threads and the current segment. Idempotent.
     fn shutdown(&mut self) -> Option<cursor::CursorTrack> {
         self.clock.pause();
-        self.stop_segment();
+        self.stop_segment(STOP_DRAIN);
         #[cfg(target_os = "linux")]
         if let Some(mut cast) = self.cast.take() {
             cast.stop();
@@ -647,7 +671,7 @@ impl Drop for Recorder {
 
 /// Lets a segment whose stdin is closed finish encoding what it has queued. A healthy encoder
 /// keeps writing fragments; killing it would lose everything after the last one.
-fn drain(p: &mut FfmpegProcess, output: Option<&Path>) {
+fn drain(p: &mut FfmpegProcess, output: Option<&Path>, limits: DrainLimits) {
     p.close_stdin();
     let size = || {
         output
@@ -662,7 +686,7 @@ fn drain(p: &mut FfmpegProcess, output: Option<&Path>) {
         if s != last.0 {
             last = (s, now);
         }
-        if drain_expired(started, last.1, now) {
+        if drain_expired(started, last.1, now, limits) {
             log::warn!(
                 "ffmpeg did not finish the segment within {:.1} s; stopping it",
                 now.duration_since(started).as_secs_f64()
@@ -678,8 +702,8 @@ fn drain(p: &mut FfmpegProcess, output: Option<&Path>) {
     );
 }
 
-fn drain_expired(started: Instant, progress: Instant, now: Instant) -> bool {
-    now.duration_since(progress) > DRAIN_STALL || now.duration_since(started) > DRAIN_LIMIT
+fn drain_expired(started: Instant, progress: Instant, now: Instant, limits: DrainLimits) -> bool {
+    now.duration_since(progress) > limits.stall || now.duration_since(started) > limits.limit
 }
 
 fn last_lines(s: &str, n: usize) -> String {
@@ -1178,11 +1202,19 @@ mod tests {
         let t0 = Instant::now();
         let s = |secs| t0 + Duration::from_secs(secs);
         // Busy for 30 s but writing fragments: keep waiting.
-        assert!(!drain_expired(t0, s(28), s(30)));
+        assert!(!drain_expired(t0, s(28), s(30), STOP_DRAIN));
         // No new output for longer than the stall limit.
-        assert!(drain_expired(t0, s(5), s(16)));
+        assert!(drain_expired(t0, s(5), s(16), STOP_DRAIN));
         // Still writing, but past the hard limit.
-        assert!(drain_expired(t0, s(121), s(121) + Duration::from_millis(1)));
+        assert!(drain_expired(
+            t0,
+            s(121),
+            s(121) + Duration::from_millis(1),
+            STOP_DRAIN
+        ));
+        // A pause gives up sooner.
+        assert!(drain_expired(t0, s(1), s(5), PAUSE_DRAIN));
+        assert!(!drain_expired(t0, s(4), s(5), PAUSE_DRAIN));
     }
 
     #[test]

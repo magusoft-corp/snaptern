@@ -21,11 +21,10 @@ struct Tray {
     _icon: TrayIcon,
     menu: Menu,
     record_item: IconMenuItem,
-    /// "Pause Recording" and "Discard Recording": in the menu only while recording.
+    /// "Pause Recording" / "Resume Recording": in the menu only while recording.
     pause_item: IconMenuItem,
-    discard_item: IconMenuItem,
-    /// Last title and tooltip set while recording.
-    label: String,
+    /// Whether the pause item shows "Resume Recording".
+    paused: bool,
     /// "Receive from Nearby Devices" (nearby.rs).
     nearby_item: CheckMenuItem,
     /// Items with a global shortcut, and the shortcuts their hints show.
@@ -130,8 +129,6 @@ fn build(app: &Rc<App>) -> anyhow::Result<()> {
     );
     let pause_item = item("pause-recording", "Pause Recording", None);
     set_icon(&pause_item, "pause");
-    let discard_item = item("discard-recording", "Discard Recording", None);
-    set_icon(&discard_item, "discard");
     menu.append_items(&[
         find("area"),
         find("screen"),
@@ -173,8 +170,7 @@ fn build(app: &Rc<App>) -> anyhow::Result<()> {
             menu,
             record_item,
             pause_item,
-            discard_item,
-            label: String::new(),
+            paused: false,
             nearby_item,
             accelerated,
             shown: hk,
@@ -229,7 +225,6 @@ fn handle(id: &str) {
         }
         "receive-qr" => return crate::nearby::open_receive_qr(&app),
         "pause-recording" => return crate::recording::toggle_pause(),
-        "discard-recording" => return crate::recording::discard(),
         "home" => Command::Home,
         "settings" => Command::Settings,
         "quit" => return app.quit(),
@@ -278,8 +273,10 @@ fn menu_on_screen() -> bool {
     })
 }
 
-/// Switches the tray to its recording state: a red icon, "Stop Recording" with "Pause" and
-/// "Discard" next to it, and the elapsed time as title and tooltip (see [`set_elapsed`]).
+/// Switches the tray to its recording state: a red icon and "Stop Recording" with "Pause"
+/// next to it (see [`set_paused`]). Panels show neither the title nor the tooltip reliably
+/// (GNOME's AppIndicator extension only shows `XAyatanaLabel`, which tray-icon doesn't
+/// publish), so the elapsed time stays in the HUD.
 pub fn set_recording(recording: bool) {
     TRAY.with(|t| {
         let mut t = t.borrow_mut();
@@ -297,14 +294,12 @@ pub fn set_recording(recording: bool) {
             .position(|i| i.id() == t.record_item.id())
             .map_or(0, |i| i + 1);
         let _ = t.menu.remove(&t.pause_item);
-        let _ = t.menu.remove(&t.discard_item);
         if recording {
             let _ = t.menu.insert(&t.pause_item, at);
-            let _ = t.menu.insert(&t.discard_item, at + 1);
         }
         t.pause_item.set_text("Pause Recording");
         set_icon(&t.pause_item, "pause");
-        t.label.clear();
+        t.paused = false;
         let (rgba, size) = if recording {
             recording_icon_pixels(tray_icon_size())
         } else {
@@ -320,40 +315,33 @@ pub fn set_recording(recording: bool) {
             #[cfg(not(target_os = "macos"))]
             let _ = t._icon.set_icon(Some(icon));
         }
-        let title = recording.then(|| "Snaptern: recording".to_string());
-        t._icon.set_title(title.as_deref().or(Some("Snaptern")));
-        let _ = t._icon.set_tooltip(Some("Snaptern"));
+        // Only Linux has a title (macOS would show it as text in the menu bar).
+        if cfg!(target_os = "linux") {
+            t._icon.set_title(Some(if recording {
+                "Snaptern: recording"
+            } else {
+                "Snaptern"
+            }));
+        }
     });
 }
 
-/// Shows the elapsed time of the recording as the tray's title and tooltip (where the panel
-/// renders them) and switches the pause item between "Pause" and "Resume".
-pub fn set_elapsed(elapsed: &str, paused: bool) {
+/// Switches the pause item between "Pause Recording" and "Resume Recording".
+pub fn set_paused(paused: bool) {
     TRAY.with(|t| {
         let mut t = t.borrow_mut();
         let Some(t) = t.as_mut() else { return };
-        let label = recording_label(elapsed, paused);
-        if t.label == label {
+        if t.paused == paused {
             return;
         }
-        t._icon.set_title(Some(&label));
-        let _ = t._icon.set_tooltip(Some(&label));
         t.pause_item.set_text(if paused {
             "Resume Recording"
         } else {
             "Pause Recording"
         });
         set_icon(&t.pause_item, if paused { "play" } else { "pause" });
-        t.label = label;
+        t.paused = paused;
     });
-}
-
-fn recording_label(elapsed: &str, paused: bool) -> String {
-    if paused {
-        format!("Snaptern: paused {elapsed}")
-    } else {
-        format!("Snaptern: recording {elapsed}")
-    }
 }
 
 fn tray_icon_size() -> u32 {
@@ -569,7 +557,6 @@ mod menu_icon {
             "quit" => lucide!("power"),
             "pause" => lucide!("pause"),
             "play" => lucide!("play"),
-            "discard" => lucide!("trash-2"),
             _ => return None,
         })
     }
@@ -623,18 +610,6 @@ mod tests {
     }
 
     #[test]
-    fn recording_label_shows_state_and_time() {
-        assert_eq!(
-            super::recording_label("01:05", false),
-            "Snaptern: recording 01:05"
-        );
-        assert_eq!(
-            super::recording_label("01:05", true),
-            "Snaptern: paused 01:05"
-        );
-    }
-
-    #[test]
     fn halo_outlines_the_glyph() {
         let px = super::glyph_pixels(32, [0xf2, 0xf2, 0xf2], Some([0, 0, 0, 0x8c]));
         let at = |x: usize, y: usize| &px[(y * 32 + x) * 4..(y * 32 + x) * 4 + 4];
@@ -653,7 +628,6 @@ mod tests {
             "stop",
             "pause",
             "play",
-            "discard",
             "paste",
             "open",
             "receive-qr",
