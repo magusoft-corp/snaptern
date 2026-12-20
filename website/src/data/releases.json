@@ -1,5 +1,28 @@
 [
   {
+    "version": "0.13.0",
+    "tag": "v0.13.0",
+    "date": "2026-12-13T04:38:30+01:00",
+    "changes": [
+      {
+        "kind": "Faster",
+        "text": "Video markups draw 4x faster and exporting a video uses 28% less CPU"
+      },
+      {
+        "kind": "Faster",
+        "text": "The macOS app takes 46% less disk space"
+      },
+      {
+        "kind": "Fixed",
+        "text": "The microphone track on macOS no longer has silent gaps, and Snaptern warns when macOS gives the microphone only silence"
+      },
+      {
+        "kind": "Fixed",
+        "text": "Recording from snaptern-cli on macOS works again"
+      }
+    ]
+  },
+  {
     "version": "0.12.0",
     "tag": "v0.12.0",
     "date": "2026-12-09T16:03:49+01:00",

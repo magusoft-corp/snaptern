@@ -263,7 +263,6 @@ mod tests {
             {"name": "Snaptern-1.4.2-linux-x64.tar.gz", "size": 11, "browser_download_url": "https://github.com/a/b/releases/download/v1.4.2/Snaptern-1.4.2-linux-x64.tar.gz"},
             {"name": "Snaptern-1.4.2-linux-arm64.tar.gz", "size": 12, "browser_download_url": "https://github.com/a/b/c"},
             {"name": "Snaptern-1.4.2-macos-arm64.zip", "size": 13, "browser_download_url": "https://github.com/a/b/d"},
-            {"name": "Snaptern-1.4.2-macos-x64.dmg", "size": 14, "browser_download_url": "https://github.com/a/b/e"},
             {"name": "Snaptern-1.4.2-windows-x64.msi", "size": 15, "browser_download_url": "https://github.com/a/b/f"},
             {"name": "Snaptern-1.4.2-windows-arm64.zip", "size": 16, "browser_download_url": "https://github.com/a/b/g"},
             {"name": "Snaptern-1.4.2-SHA256SUMS.txt", "size": 17, "browser_download_url": "https://github.com/a/b/sums"}
@@ -289,7 +288,7 @@ mod tests {
         assert_eq!(r.version, "1.4.2");
         assert!(r.url.ends_with("/releases/tag/v1.4.2"));
         assert_eq!(r.notes, "What's Changed\n• feat: in-app updates");
-        assert_eq!(r.assets.len(), 8);
+        assert_eq!(r.assets.len(), 7);
         assert_eq!(r.assets[0].size, 10);
         let draft = RELEASE.replace(r#""draft": false"#, r#""draft": true"#);
         assert!(parse_release(draft.as_bytes()).is_err());
@@ -350,8 +349,8 @@ mod tests {
             name(Package::WindowsZip, "aarch64").unwrap().0,
             "Snaptern-1.4.2-windows-arm64.zip"
         );
-        // Missing from this release: no AppImage for ARM, no zip for Intel Macs (only the
-        // .dmg), no Windows x64 zip, no MSI for ARM.
+        // Missing from this release: no AppImage for ARM, no macOS package for Intel,
+        // no Windows x64 zip, no MSI for ARM.
         assert_eq!(name(Package::AppImage, "aarch64"), None);
         assert_eq!(name(Package::MacZip, "x86_64"), None);
         assert_eq!(name(Package::WindowsZip, "x86_64"), None);

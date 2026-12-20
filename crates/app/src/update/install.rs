@@ -71,11 +71,8 @@ pub fn prepare(install: &Install, package: &Path, version: &str) -> Result<Stage
             if !app.join("Contents/MacOS/snaptern").is_file() {
                 return Err("the download doesn't contain Snaptern.app".into());
             }
-            run(Command::new("/usr/bin/codesign")
-                .args(["--verify", "--deep", "--strict"])
-                .arg(&app))
-            .map_err(|e| format!("the new app's signature is broken ({e})"))?;
-            app
+            verify_bundle(&app)?;
+            compress_bundle(app, &staging)
         }
         Install::Msi { .. } => package.to_path_buf(),
     };
@@ -84,6 +81,35 @@ pub fn prepare(install: &Install, package: &Path, version: &str) -> Result<Stage
         install: install.clone(),
         path,
     })
+}
+
+fn verify_bundle(app: &Path) -> Result<(), String> {
+    run(Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(app))
+    .map_err(|e| format!("the new app's signature is broken ({e})"))
+}
+
+// ditto cannot compress while extracting a ZIP, and an APFS clone would
+// keep the uncompressed blocks. Keep the verified app until the copy passes
+// the same signature check, including on volumes short of space.
+fn compress_bundle(app: PathBuf, staging: &Path) -> PathBuf {
+    let copy = staging.join("compressed.app");
+    if copy.exists() {
+        return app;
+    }
+    let result = run(Command::new("/usr/bin/ditto")
+        .args(["--noclone", "--hfsCompression"])
+        .arg(&app)
+        .arg(&copy))
+    .and_then(|()| verify_bundle(&copy));
+    if let Err(error) = result {
+        log::info!("keeping the uncompressed update: {error}");
+        let _ = fs::remove_dir_all(copy);
+        return app;
+    }
+    let _ = fs::remove_dir_all(app);
+    copy
 }
 
 /// Switches to the staged version. Returns what to delete on the next start. On error
@@ -713,6 +739,46 @@ mod tests {
         write(&dir.join("snaptern-cli"), version);
         write(&dir.join("THIRD_PARTY_LICENSES"), version);
         write(&dir.join("models/det.onnx"), version);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unusable_bundle_copy_leaves_original_in_staging() {
+        let staging = tempfile::tempdir().unwrap();
+        let app = staging.path().join("Snaptern.app");
+        let binary = app.join("Contents/MacOS/snaptern");
+        write(&binary, "unsigned");
+        assert_eq!(compress_bundle(app.clone(), staging.path()), app);
+        assert_eq!(read(&binary), "unsigned");
+        assert!(!staging.path().join("compressed.app").exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires SNAPTERN_TEST_MAC_ZIP pointing to a signed macOS release package"]
+    fn install_mac_release_zip() {
+        let zip = PathBuf::from(std::env::var_os("SNAPTERN_TEST_MAC_ZIP").unwrap());
+        let tmp = tempfile::tempdir().unwrap();
+        let bundle = tmp.path().join("Snaptern.app");
+        let binary = bundle.join("Contents/MacOS/snaptern");
+        write(&binary, "previous");
+        let install = Install::MacApp {
+            bundle: bundle.clone(),
+        };
+        let staged = prepare(&install, &zip, "2.0.0").unwrap();
+        assert_eq!(read(&binary), "previous");
+        let old = apply(&staged).unwrap();
+        cleanup(&old);
+        assert!(binary.is_file());
+        assert!(!tmp.path().join(".snaptern-update-2.0.0").exists());
+        verify_bundle(&bundle).unwrap();
+        let size = Command::new("/usr/bin/du")
+            .arg("-sk")
+            .arg(&bundle)
+            .output()
+            .unwrap();
+        assert!(size.status.success());
+        eprintln!("Installed KiB: {}", String::from_utf8_lossy(&size.stdout));
     }
 
     #[test]

@@ -29,10 +29,6 @@ case "$target" in
     aarch64-pc-windows-msvc)
         archive=$build-winarm64-gpl-8.1.zip
         hash=40029da82e02abf0d12491e23666e710b7a8943d13501594cf38e6135b95efba ;;
-    x86_64-apple-darwin)
-        mac_build=amd64/1783018342_8.1.2
-        ffmpeg_hash=a52ef43883f44c219766d4b3bdde4e635b35465d0b704c01c3a0566b59775df9
-        ffprobe_hash=5408ca588c8c72b0dde3afe676d0a7acf25ef97e55ae6eba5c7bede1cda42695 ;;
     aarch64-apple-darwin)
         mac_build=arm64/1783011502_8.1.2
         ffmpeg_hash=ef1aa60006c7b77ce170c1608c08d8e4ba1c30c5746f2ac986ded932d0ac2c3c
@@ -47,8 +43,8 @@ if [[ $target == *-apple-darwin ]]; then
     url=https://ffmpeg.martin-riedl.de/download/macos/$mac_build
     download_verified "$url/ffmpeg.zip" "$tmp/ffmpeg.zip" "$ffmpeg_hash"
     download_verified "$url/ffprobe.zip" "$tmp/ffprobe.zip" "$ffprobe_hash"
-    unzip -p "$tmp/ffmpeg.zip" ffmpeg > "$tmp/ffmpeg"
-    unzip -p "$tmp/ffprobe.zip" ffprobe > "$tmp/ffprobe"
+    unzip_member "$tmp/ffmpeg.zip" ffmpeg "$tmp/ffmpeg"
+    unzip_member "$tmp/ffprobe.zip" ffprobe "$tmp/ffprobe"
     cat > "$tmp/SOURCE.txt" <<SOURCE
 FFmpeg 8.1.2 (GPL-3.0-or-later)
 Binary build: $url
@@ -63,9 +59,9 @@ else
         suffix=.exe
         root=${archive%.zip}
         for name in ffmpeg ffprobe; do
-            unzip -p "$tmp/$archive" "$root/bin/$name.exe" > "$tmp/$name.exe"
+            unzip_member "$tmp/$archive" "$root/bin/$name.exe" "$tmp/$name.exe"
         done
-        unzip -p "$tmp/$archive" "$root/LICENSE.txt" > "$tmp/LICENSE.txt"
+        unzip_member "$tmp/$archive" "$root/LICENSE.txt" "$tmp/LICENSE.txt"
     else
         root=${archive%.tar.xz}
         tar -xJf "$tmp/$archive" --directory "$tmp" \

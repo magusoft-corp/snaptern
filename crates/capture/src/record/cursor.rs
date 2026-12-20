@@ -690,22 +690,31 @@ impl PointerSource {
         Some(h.finish())
     }
 
-    #[allow(deprecated)]
     fn standard_shapes() -> Vec<(u64, u8)> {
+        use objc2::rc::Retained;
+        use objc2::{ClassType, msg_send};
         use objc2_app_kit::NSCursor;
+        // Without an NSApplication (snaptern-cli, snaptern-mcp) AppKit returns nil for
+        // the standard cursors, which the generated bindings turn into a panic.
+        macro_rules! cursor {
+            ($name:ident) => {{
+                let c: Option<Retained<NSCursor>> = unsafe { msg_send![NSCursor::class(), $name] };
+                c
+            }};
+        }
         let list = [
-            (NSCursor::arrowCursor(), shape::ARROW),
-            (NSCursor::pointingHandCursor(), shape::POINTER),
-            (NSCursor::IBeamCursor(), shape::TEXT),
-            (NSCursor::crosshairCursor(), shape::CROSSHAIR),
-            (NSCursor::openHandCursor(), shape::GRAB),
-            (NSCursor::closedHandCursor(), shape::GRABBING),
-            (NSCursor::resizeLeftRightCursor(), shape::RESIZE_H),
-            (NSCursor::resizeUpDownCursor(), shape::RESIZE_V),
-            (NSCursor::operationNotAllowedCursor(), shape::NOT_ALLOWED),
+            (cursor!(arrowCursor), shape::ARROW),
+            (cursor!(pointingHandCursor), shape::POINTER),
+            (cursor!(IBeamCursor), shape::TEXT),
+            (cursor!(crosshairCursor), shape::CROSSHAIR),
+            (cursor!(openHandCursor), shape::GRAB),
+            (cursor!(closedHandCursor), shape::GRABBING),
+            (cursor!(resizeLeftRightCursor), shape::RESIZE_H),
+            (cursor!(resizeUpDownCursor), shape::RESIZE_V),
+            (cursor!(operationNotAllowedCursor), shape::NOT_ALLOWED),
         ];
         list.iter()
-            .filter_map(|(c, s)| Some((Self::image_hash(c)?, *s)))
+            .filter_map(|(c, s)| Some((Self::image_hash(c.as_deref()?)?, *s)))
             .collect()
     }
 

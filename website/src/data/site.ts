@@ -20,7 +20,7 @@ export const platforms = [
   {
     id: 'macos',
     name: 'macOS',
-    requirement: 'macOS 13 or later · Apple silicon and Intel',
+    requirement: 'macOS 13 or later · Apple silicon',
     packages: '.dmg',
     docs: '/docs/install-macos/',
   },

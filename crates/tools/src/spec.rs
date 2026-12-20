@@ -449,15 +449,23 @@ pub struct CameraSpec {
     /// Show the webcam (default true when the camera video exists).
     #[serde(default)]
     pub enabled: Option<bool>,
-    /// circle (default), rounded or square.
+    /// circle (default; a pill when the bubble is not square), squircle, rounded or square.
     #[serde(default)]
     pub shape: Option<String>,
+    /// Width over height of the bubble, 0.5 to 2 (default 1). The bubble keeps the area
+    /// `size` gives it.
+    #[serde(default)]
+    pub aspect: Option<f32>,
     /// Bubble size as a fraction of the shorter side, 0.1–0.5 (default 0.24).
     #[serde(default)]
     pub size: Option<f32>,
     /// top-left, top-right, bottom-left or bottom-right (default).
     #[serde(default)]
     pub corner: Option<String>,
+    /// Centre of the bubble as [x, y] fractions (0-1) of the video width and height, in place
+    /// of a corner. The bubble always stays inside the video.
+    #[serde(default)]
+    pub position: Option<[f32; 2]>,
     /// Mirror the camera (default true).
     #[serde(default)]
     pub mirror: Option<bool>,

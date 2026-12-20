@@ -577,6 +577,72 @@ pub(crate) fn copy_region(dst: &mut RgbaImage, src: &RgbaImage, bounds: Bounds) 
 
 /// Writes `patch` into `dst` with its top-left corner at `bounds.x, bounds.y`,
 /// copying only the part inside `bounds`. `patch` covers `area`.
+/// Runs `(row, first, end)` of pixels in `layer` that are not fully transparent.
+pub(crate) fn visible_runs(layer: &RgbaImage) -> Vec<(u32, u32, u32)> {
+    let mut runs = Vec::new();
+    for (y, row) in layer.rows().enumerate() {
+        let mut open = None;
+        for (x, px) in row.enumerate() {
+            match (px[3] != 0, open) {
+                (true, None) => open = Some(x),
+                (false, Some(first)) => {
+                    runs.push((y as u32, first as u32, x as u32));
+                    open = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(first) = open {
+            runs.push((y as u32, first as u32, layer.width()));
+        }
+    }
+    runs
+}
+
+/// Source-over of the `runs` (see [`visible_runs`]) of premultiplied `layer`, placed at
+/// `bounds` inside `dst`, onto straight-alpha `dst`.
+pub(crate) fn blend_layer(
+    dst: &mut RgbaImage,
+    layer: &RgbaImage,
+    runs: &[(u32, u32, u32)],
+    bounds: Bounds,
+) {
+    let stride = dst.width() as usize * 4;
+    let layer_stride = layer.width() as usize * 4;
+    let (dst, src) = (dst.as_mut(), layer.as_raw());
+    for &(y, a, b) in runs {
+        let (y, a, b) = (y as usize, a as usize, b as usize);
+        let at = (bounds.y as usize + y) * stride + (bounds.x as usize + a) * 4;
+        let from = y * layer_stride + a * 4;
+        let row = &mut dst[at..at + (b - a) * 4];
+        let layer = &src[from..from + (b - a) * 4];
+        for (dst, src) in row
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(layer.as_chunks::<4>().0)
+        {
+            match src[3] {
+                0 => {}
+                255 => *dst = *src,
+                _ => {
+                    let mut px = premultiply(*dst);
+                    over(&mut px, *src, 255);
+                    let [r, g, b, a] = &mut px;
+                    if *a != 0 && *a != 255 {
+                        for channel in [r, g, b] {
+                            *channel = ((255 * u32::from(*channel) + u32::from(*a) / 2)
+                                / u32::from(*a))
+                            .min(255) as u8;
+                        }
+                    }
+                    *dst = px;
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn blit(dst: &mut RgbaImage, patch: &RgbaImage, area: Bounds, bounds: Bounds) {
     let Some(bounds) = bounds
         .intersect(area)

@@ -279,8 +279,11 @@ pub struct SpeedSegment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CameraShape {
+    /// Round ends: a circle when the bubble is square, a pill when it is not.
     #[default]
     Circle,
+    /// A superellipse: flat sides that bend into soft corners.
+    Squircle,
     Rounded,
     Square,
 }
@@ -318,10 +321,16 @@ pub struct CameraOverlay {
     pub enabled: bool,
     pub shape: CameraShape,
     /// Bubble size as a fraction of the output's shorter side (0.1..=0.5).
+    /// The bubble covers the area of a square this size; [`Self::aspect`] reshapes it.
     pub size: f32,
+    /// Width over height of the bubble (0.5..=2).
+    pub aspect: f32,
     pub corner: Corner,
     /// Gap to the output edges as a fraction of the shorter side.
     pub margin: f32,
+    /// Centre of the bubble as fractions of the output width and height, once the user
+    /// moved it freely. `None` places it in [`Self::corner`].
+    pub center: Option<[f32; 2]>,
     /// Show the camera like a mirror (what people expect of their own face).
     pub mirror: bool,
     /// Seconds the camera starts after the screen recording (usually ~0).
@@ -347,8 +356,10 @@ impl Default for CameraOverlay {
             enabled: false,
             shape: CameraShape::Circle,
             size: 0.24,
+            aspect: 1.0,
             corner: Corner::BottomRight,
             margin: 0.04,
+            center: None,
             mirror: true,
             offset: 0.0,
             background: CameraBackground::Original,
@@ -802,6 +813,24 @@ mod tests {
         assert_eq!(camera_offset(&source), 1.25);
         save_camera_offset(&source, 99.0).unwrap();
         assert_eq!(camera_offset(&source), 10.0);
+    }
+
+    #[test]
+    fn camera_from_before_free_placement() {
+        let old = r#"{"enabled":true,"shape":"rounded","size":0.3,"corner":"top-left"}"#;
+        let camera: CameraOverlay = serde_json::from_str(old).unwrap();
+        assert_eq!(camera.aspect, 1.0);
+        assert_eq!(camera.center, None);
+        assert_eq!(camera.corner, Corner::TopLeft);
+        let moved = CameraOverlay {
+            shape: CameraShape::Squircle,
+            aspect: 16.0 / 9.0,
+            center: Some([0.3, 0.6]),
+            ..camera
+        };
+        let json = serde_json::to_string(&moved).unwrap();
+        assert!(json.contains(r#""shape":"squircle""#), "{json}");
+        assert_eq!(serde_json::from_str::<CameraOverlay>(&json).unwrap(), moved);
     }
 
     #[test]

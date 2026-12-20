@@ -17,8 +17,19 @@ try {
         # Extract into a single folder named like the archive.
         $Root = Join-Path $TempDir.FullName (Split-Path -Leaf $OutputPrefix)
         Copy-Item -LiteralPath $Payload -Destination $Root -Recurse
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        [System.IO.Compression.ZipFile]::CreateFromDirectory($Root, $Output, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+        # Compress files in parallel while keeping standard ZIP/Deflate for Explorer
+        # and the in-app updater. Local builds without 7-Zip still work.
+        $SevenZip = Get-Command 7z.exe -CommandType Application -ErrorAction SilentlyContinue
+        if (!$SevenZip) {
+            $SevenZip = Get-Command "$env:ProgramFiles/7-Zip/7z.exe" -CommandType Application -ErrorAction SilentlyContinue
+        }
+        if ($SevenZip) {
+            & $SevenZip.Source a -tzip -mm=Deflate -mx=1 -mmt=6 $Output $Root
+            if ($LASTEXITCODE -ne 0) { throw "7-Zip failed with exit code $LASTEXITCODE" }
+        } else {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            [System.IO.Compression.ZipFile]::CreateFromDirectory($Root, $Output, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+        }
     } else {
         # Windows Installer uses a numeric major.minor.patch version.
         $MsiVersion = ($Version -split '[-+]', 2)[0]

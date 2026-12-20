@@ -13,3 +13,25 @@ download_verified() {
         return 1
     fi
 }
+
+# Writes one member of a ZIP archive to output. Runner images can lack unzip
+# (Git for Windows on windows-11-arm), so fall back to bsdtar, which reads ZIP
+# files and ships with Windows as tar.exe.
+unzip_member() {
+    local archive=$1 member=$2 output=$3 bsdtar dir status
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -p "$archive" "$member" > "$output"
+        return
+    fi
+    if [[ -n ${SYSTEMROOT:-} ]]; then
+        bsdtar=$(cygpath -u "$SYSTEMROOT")/System32/tar.exe
+    else
+        bsdtar=bsdtar
+    fi
+    dir=$(mktemp -d) || return
+    # Extract to a file, not stdout, so Windows never writes the member in text mode.
+    "$bsdtar" -xf "$archive" -C "$dir" "$member" && mv "$dir/$member" "$output"
+    status=$?
+    rm -rf "$dir"
+    return "$status"
+}

@@ -10,8 +10,15 @@
 use std::sync::OnceLock;
 use std::sync::mpsc::{Sender, channel};
 
+// On Windows the notification, cache writer and clipboard worker can all
+// read the same screenshot. Only the clipboard's DIB conversion mutates pixels.
+#[cfg(windows)]
+pub type CaptureImage = std::sync::Arc<image::RgbaImage>;
+#[cfg(not(windows))]
+pub type CaptureImage = image::RgbaImage;
+
 enum Request {
-    Image(image::RgbaImage),
+    Image(CaptureImage),
     Text(String),
     Files(Vec<std::path::PathBuf>),
     PasteImage(Sender<Option<image::RgbaImage>>),
@@ -50,6 +57,12 @@ fn worker() -> anyhow::Result<&'static Sender<Request>> {
                         match req {
                             Request::Image(img) => {
                                 let (w, h) = img.dimensions();
+                                #[cfg(windows)]
+                                let fingerprint = image_hash(&img);
+                                // arboard flips the Windows DIB in place. Give it
+                                // ownership, copying only if another reader is live.
+                                #[cfg(windows)]
+                                let img = std::sync::Arc::unwrap_or_clone(img);
                                 let data = arboard::ImageData {
                                     width: w as usize,
                                     height: h as usize,
@@ -57,7 +70,11 @@ fn worker() -> anyhow::Result<&'static Sender<Request>> {
                                 };
                                 if let Err(e) = clipboard.set_image(data) {
                                     log::warn!("copying image failed: {e}");
+                                    continue;
                                 }
+                                // Clipboard reads are serialized behind this write.
+                                #[cfg(windows)]
+                                remember_image(fingerprint);
                             }
                             Request::Text(text) => {
                                 if let Err(e) = clipboard.set_text(text) {
@@ -96,9 +113,11 @@ fn worker() -> anyhow::Result<&'static Sender<Request>> {
         .ok_or_else(|| anyhow::anyhow!("clipboard thread could not start"))
 }
 
-/// Puts the image on the clipboard. Returns once the request is queued; the encoding
-/// happens on the clipboard thread.
+#[cfg(windows)]
+pub use snaptern_capture::clipboard_fingerprint as image_hash;
+
 /// Fingerprint of an image's pixels (to recognise one Snaptern copied itself).
+#[cfg(not(windows))]
 pub fn image_hash(img: &image::RgbaImage) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -114,8 +133,21 @@ pub fn is_own_image(hash: u64) -> bool {
     *OWN_IMAGE.lock().unwrap_or_else(|e| e.into_inner()) == Some(hash)
 }
 
+fn remember_image(hash: u64) {
+    *OWN_IMAGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(hash);
+}
+
+/// Queue an image borrowed from an editor, pin or other mutable source.
 pub fn copy_image(image: &image::RgbaImage) -> anyhow::Result<()> {
-    *OWN_IMAGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(image_hash(image));
+    #[cfg(windows)]
+    return copy_capture(&CaptureImage::new(image.clone()));
+    #[cfg(not(windows))]
+    copy_capture(image)
+}
+
+pub fn copy_capture(image: &CaptureImage) -> anyhow::Result<()> {
+    #[cfg(not(windows))]
+    remember_image(image_hash(image));
     worker()?
         .send(Request::Image(image.clone()))
         .map_err(|_| anyhow::anyhow!("clipboard unavailable"))

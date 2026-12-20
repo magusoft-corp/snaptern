@@ -832,6 +832,42 @@ fn camera_bubble_from_the_camera_video() {
         )
         .0;
     assert!(!(c[0] > 200 && c[1] < 60 && c[2] < 60), "no bubble: {c:?}");
+
+    let placed = video_ops::edit(&EditParams {
+        end: Some(1.0),
+        output: out("withcam-placed.mp4"),
+        style: VideoStyleSpec {
+            camera: Some(snaptern_tools::spec::CameraSpec {
+                shape: Some("squircle".into()),
+                aspect: Some(2.0),
+                position: Some([0.3, 0.25]),
+                ..Default::default()
+            }),
+            ..VideoStyleSpec::default()
+        },
+        ..edit(&source)
+    })
+    .unwrap();
+    let f = frame_at(&placed.path, 0.5);
+    let red = |x: f32, y: f32| {
+        let c = f.get_pixel(x as u32, y as u32).0;
+        c[0] > 200 && c[1] < 60 && c[2] < 60
+    };
+    let moved = snaptern_render::camera_rect(
+        &snaptern_core::video::CameraOverlay {
+            aspect: 2.0,
+            center: Some([0.3, 0.25]),
+            ..o
+        },
+        f.width(),
+        f.height(),
+    );
+    let (cx, cy) = (moved.x + moved.width / 2.0, moved.y + moved.height / 2.0);
+    assert!(moved.width > 1.9 * moved.height);
+    assert!(red(cx, cy), "the bubble moved");
+    assert!(!red(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0));
+    assert!(red(moved.x + moved.width - 6.0, cy), "wide bubble");
+    assert!(!red(cx, moved.y - 6.0) && !red(cx, moved.y + moved.height + 6.0));
 }
 
 /// Shortcuts recorded next to the video show as a label at the bottom while they're fresh.

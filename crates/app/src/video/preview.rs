@@ -34,7 +34,7 @@ pub struct Rendered {
 /// Draws preview frames; keeps the compositor, timelines and webcam caches between frames.
 #[derive(Default)]
 pub struct Renderer {
-    styler: Styler,
+    pub(super) styler: Styler,
 }
 
 impl Renderer {
