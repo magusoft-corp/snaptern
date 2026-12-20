@@ -12,11 +12,19 @@ use std::time::Duration;
 const SETTLE: Duration = Duration::from_millis(180);
 
 thread_local! {
-    static ACTIVE: RefCell<Option<(CountdownWindow, slint::Timer)>> = const { RefCell::new(None) };
+    /// The countdown on screen, its timer and its id.
+    static ACTIVE: RefCell<Option<(CountdownWindow, slint::Timer, u64)>> =
+        const { RefCell::new(None) };
+    static NEXT_ID: Cell<u64> = const { Cell::new(1) };
 }
 
 pub fn is_running() -> bool {
     ACTIVE.with(|a| a.borrow().is_some())
+}
+
+/// The id of the countdown on screen (each [`run_with_hint`] starts a new one).
+pub fn current() -> Option<u64> {
+    ACTIVE.with(|a| a.borrow().as_ref().map(|(_, _, id)| *id))
 }
 
 /// Shows a `seconds` countdown (1–10) centered on the display under the cursor, then runs
@@ -79,13 +87,21 @@ pub fn run_with_hint(seconds: u32, hint: Option<String>, then: impl FnOnce() + '
             }
         },
     );
-    ACTIVE.with(|a| *a.borrow_mut() = Some((window, timer)));
+    let id = NEXT_ID.with(|n| n.replace(n.get() + 1));
+    ACTIVE.with(|a| *a.borrow_mut() = Some((window, timer, id)));
 }
 
 pub fn cancel() {
-    if let Some((w, timer)) = ACTIVE.with(|a| a.borrow_mut().take()) {
+    if let Some((w, timer, _)) = ACTIVE.with(|a| a.borrow_mut().take()) {
         timer.stop();
         let _ = w.hide();
+    }
+}
+
+/// Cancels the countdown `id` if it is still the one on screen.
+pub fn cancel_if(id: u64) {
+    if current() == Some(id) {
+        cancel();
     }
 }
 

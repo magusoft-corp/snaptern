@@ -4,10 +4,14 @@
 
 use super::SharedProcess;
 use super::cursor::{CursorFeed, FeedState, shape_from_bitmap};
+use super::mutter;
 use crate::wayland::portal_err;
 use crate::{CaptureError, RecordCursor};
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::{PersistMode, Session};
+use futures_channel::oneshot;
+use futures_util::StreamExt;
+use futures_util::future::{Either, select};
 use pipewire::spa::param::ParamType;
 use pipewire::spa::param::format::{FormatProperties, MediaSubtype, MediaType};
 use pipewire::spa::param::format_utils;
@@ -15,8 +19,11 @@ use pipewire::spa::param::video::{VideoFormat, VideoInfoRaw};
 use pipewire::spa::pod::{self, Pod, serialize::PodSerializer};
 use pipewire::spa::sys as spa_sys;
 use pipewire::spa::utils::{Direction, Fraction, Rectangle, SpaTypes};
+use pipewire::stream::StreamState as PwState;
+use std::cell::Cell;
 use std::io::Write;
 use std::os::fd::OwnedFd;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -34,6 +41,8 @@ pub(crate) struct CastInfo {
     pub logical_size: Option<(i32, i32)>,
     /// How the compositor delivers the cursor.
     pub cursor: CastCursor,
+    /// The stream shows exactly the recorded area (no crop needed).
+    pub exact: bool,
 }
 
 /// Cursor mode the portal session ended up with.
@@ -47,43 +56,135 @@ pub(crate) enum CastCursor {
     Hidden,
 }
 
-static RESTORE_TOKEN: Mutex<Option<String>> = Mutex::new(None);
+static RESTORE_TOKENS: Mutex<[Option<String>; 2]> = Mutex::new([None, None]);
 
-pub(crate) fn restore_token() -> Option<String> {
-    RESTORE_TOKEN
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
+pub(crate) fn restore_token(window: bool) -> Option<String> {
+    RESTORE_TOKENS.lock().unwrap_or_else(|e| e.into_inner())[usize::from(window)].clone()
 }
 
-pub(crate) fn set_restore_token(token: Option<String>) {
-    *RESTORE_TOKEN.lock().unwrap_or_else(|e| e.into_inner()) = token;
+pub(crate) fn set_restore_token(window: bool, token: Option<String>) {
+    RESTORE_TOKENS.lock().unwrap_or_else(|e| e.into_inner())[usize::from(window)] = token;
+}
+
+/// How long a stream may stay paused after streaming before its source counts as gone
+/// (PipeWire pauses a stream whose producer node was removed; renegotiation pauses briefly).
+const PAUSE_GRACE: Duration = Duration::from_secs(3);
+
+/// Whether the session or its stream ended from outside (e.g. stopped from the top bar).
+#[derive(Default)]
+pub(crate) struct SourceEnd {
+    ended: AtomicBool,
+    /// Since when the stream is paused after it was streaming.
+    paused_since: Mutex<Option<Instant>>,
+}
+
+impl SourceEnd {
+    pub fn end(&self) {
+        self.ended.store(true, Ordering::Relaxed);
+    }
+
+    /// Once true, stays true: the writer exits for good when it sees this.
+    pub fn is_ended(&self) -> bool {
+        if self.ended.load(Ordering::Relaxed) {
+            return true;
+        }
+        let expired = self
+            .paused_since
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|t| t.elapsed() > PAUSE_GRACE);
+        if expired {
+            self.end();
+        }
+        expired
+    }
+
+    fn set_streaming(&self, streaming: bool) {
+        if streaming && self.is_ended() {
+            return;
+        }
+        let mut since = self.paused_since.lock().unwrap_or_else(|e| e.into_inner());
+        *since = if streaming {
+            None
+        } else {
+            Some(since.unwrap_or_else(Instant::now))
+        };
+    }
+}
+
+/// Where the stream comes from.
+pub(crate) enum CastSource {
+    /// The xdg-desktop-portal ScreenCast (picker dialog, screen-sharing indicator).
+    Portal { window: bool },
+    /// Mutter's own ScreenCast API (GNOME, unsandboxed).
+    Mutter {
+        conn: zbus::blocking::Connection,
+        source: mutter::Source,
+    },
+}
+
+enum Opened {
+    /// The portal session lives on a thread that watches for its `Closed` signal and closes
+    /// it when told to stop (or when the sender is dropped).
+    Portal {
+        stop: oneshot::Sender<()>,
+        thread: JoinHandle<()>,
+    },
+    Mutter(mutter::Session),
 }
 
 pub(crate) struct Cast {
-    proxy: Screencast,
-    session: Session<Screencast>,
+    session: Option<Opened>,
     quit: pipewire::channel::Sender<()>,
     pw_thread: Option<JoinHandle<()>>,
     writer_stop: Arc<AtomicBool>,
     writer: Option<JoinHandle<()>>,
+    ended: Arc<SourceEnd>,
     /// Cursor position and shape from the stream metadata (metadata mode only).
     pub feed: Option<CursorFeed>,
 }
 
 impl Cast {
-    /// Opens the portal (showing its picker unless a restore token is accepted), then waits
-    /// for the PipeWire stream to negotiate a format.
+    /// Opens the session (the portal shows its picker unless a restore token is accepted),
+    /// then waits for the PipeWire stream to negotiate a format.
     /// `Editable` asks for cursor metadata and falls back to an embedded cursor when the
     /// compositor doesn't offer it.
     pub fn start(
-        window: bool,
+        source: CastSource,
         cursor: RecordCursor,
         fps: u32,
         sink: SharedProcess,
     ) -> Result<(Cast, CastInfo), CaptureError> {
-        let (proxy, session, stream, fd, mode) = pollster::block_on(open_portal(window, cursor))?;
-        let node = stream.pipe_wire_node_id();
+        let ended = Arc::new(SourceEnd::default());
+        let (session, fd, node, mode, position, logical_size, exact) = match source {
+            CastSource::Portal { window } => {
+                let (proxy, session, stream, fd, mode) =
+                    pollster::block_on(open_portal(window, cursor))?;
+                let node = stream.pipe_wire_node_id();
+                let (stop, stop_rx) = oneshot::channel();
+                let portal_ended = Arc::clone(&ended);
+                let thread = std::thread::Builder::new()
+                    .name("portal-session".into())
+                    .spawn(move || watch_portal(proxy, session, stop_rx, &portal_ended))
+                    .map_err(|e| CaptureError::Other(e.to_string()))?;
+                let session = Opened::Portal { stop, thread };
+                (
+                    session,
+                    Some(fd),
+                    node,
+                    mode,
+                    stream.position(),
+                    stream.size(),
+                    false,
+                )
+            }
+            CastSource::Mutter { conn, source } => {
+                let (code, mode) = mutter::cursor_mode(cursor);
+                let (session, node) =
+                    mutter::Session::open(conn, &source, code, Arc::clone(&ended))?;
+                (Opened::Mutter(session), None, node, mode, None, None, true)
+            }
+        };
         let feed = (mode == CastCursor::Metadata).then(CursorFeed::default);
         let pw_feed = feed.clone();
 
@@ -91,25 +192,32 @@ impl Cast {
         let (frame_tx, frame_rx) = mpsc::sync_channel::<Vec<u8>>(2);
         let (recycle_tx, recycle_rx) = mpsc::sync_channel::<Vec<u8>>(3);
         let (quit, quit_rx) = pipewire::channel::channel::<()>();
+        let pw_ended = Arc::clone(&ended);
         let pw_thread = std::thread::Builder::new()
             .name("pipewire-cast".into())
             .spawn(move || {
-                if let Err(e) = run_pipewire(
-                    fd, node, fps, format_tx, frame_tx, recycle_rx, quit_rx, pw_feed,
-                ) {
+                let channels = Channels {
+                    format: format_tx,
+                    frames: frame_tx,
+                    recycle: recycle_rx,
+                    quit: quit_rx,
+                    ended: Arc::clone(&pw_ended),
+                };
+                if let Err(e) = run_pipewire(fd, node, fps, channels, pw_feed) {
                     log::error!("PipeWire stream failed: {e}");
+                    pw_ended.end();
                 }
             })
             .map_err(|e| CaptureError::Other(e.to_string()))?;
 
         let writer_stop = Arc::new(AtomicBool::new(false));
         let mut cast = Cast {
-            proxy,
-            session,
+            session: Some(session),
             quit,
             pw_thread: Some(pw_thread),
             writer_stop: Arc::clone(&writer_stop),
             writer: None,
+            ended: Arc::clone(&ended),
             feed,
         };
         let (width, height, format) = match format_rx.recv_timeout(Duration::from_secs(10)) {
@@ -130,18 +238,24 @@ impl Cast {
         cast.writer = Some(
             std::thread::Builder::new()
                 .name("cast-writer".into())
-                .spawn(move || write_frames(frame_rx, recycle_tx, sink, fps, writer_stop))
+                .spawn(move || write_frames(frame_rx, recycle_tx, sink, fps, writer_stop, ended))
                 .map_err(|e| CaptureError::Other(e.to_string()))?,
         );
         let info = CastInfo {
             width,
             height,
             pix_fmt,
-            position: stream.position(),
-            logical_size: stream.size(),
+            position,
+            logical_size,
             cursor: mode,
+            exact,
         };
         Ok((cast, info))
+    }
+
+    /// Whether the session or its stream ended from outside.
+    pub fn ended(&self) -> bool {
+        self.ended.is_ended()
     }
 
     pub fn stop(&mut self) {
@@ -153,17 +267,59 @@ impl Cast {
         if let Some(t) = self.writer.take() {
             let _ = t.join();
         }
-        let _ = pollster::block_on(self.session.close());
-        let _ = &self.proxy;
+        match self.session.take() {
+            Some(Opened::Portal { stop, thread }) => {
+                let _ = stop.send(());
+                let _ = thread.join();
+            }
+            Some(Opened::Mutter(mut session)) => session.stop(),
+            None => {}
+        }
     }
 }
 
 impl Drop for Cast {
     fn drop(&mut self) {
-        if self.pw_thread.is_some() || self.writer.is_some() {
+        if self.pw_thread.is_some() || self.writer.is_some() || self.session.is_some() {
             self.stop();
         }
     }
+}
+
+/// Owns the portal session: flags `ended` when the portal closes it (sharing stopped from the
+/// system's indicator), and closes it once `stop` fires or is dropped.
+fn watch_portal(
+    _proxy: Screencast,
+    session: Session<Screencast>,
+    mut stop: oneshot::Receiver<()>,
+    ended: &SourceEnd,
+) {
+    pollster::block_on(async {
+        let closed_by_portal = match session.receive_closed().await {
+            Ok(closed) => {
+                let mut closed = std::pin::pin!(closed);
+                match select(closed.next(), &mut stop).await {
+                    Either::Left((Some(_), _)) => true,
+                    Either::Left((None, _)) => {
+                        let _ = (&mut stop).await;
+                        false
+                    }
+                    Either::Right(_) => false,
+                }
+            }
+            Err(e) => {
+                log::debug!("portal session: no Closed signal: {e}");
+                let _ = (&mut stop).await;
+                false
+            }
+        };
+        if closed_by_portal {
+            log::info!("the portal closed the screen-cast session");
+            ended.end();
+        } else {
+            let _ = session.close().await;
+        }
+    });
 }
 
 /// The portal cursor mode for a recording mode, given the modes the compositor offers.
@@ -203,7 +359,7 @@ async fn open_portal(window: bool, cursor: RecordCursor) -> Result<Portal, Captu
     } else {
         SourceType::MONITOR
     };
-    let token = restore_token();
+    let token = restore_token(window);
     let mut opts = SelectSourcesOptions::default()
         .set_sources(kind)
         .set_multiple(false);
@@ -233,7 +389,7 @@ async fn open_portal(window: bool, cursor: RecordCursor) -> Result<Portal, Captu
         .response()
         .map_err(portal_err)?;
     if let Some(t) = streams.restore_token() {
-        set_restore_token(Some(t.to_string()));
+        set_restore_token(window, Some(t.to_string()));
     }
     let stream = streams
         .streams()
@@ -247,28 +403,58 @@ async fn open_portal(window: bool, cursor: RecordCursor) -> Result<Portal, Captu
     Ok((proxy, session, stream, fd, mode))
 }
 
-struct StreamState {
+struct Receiving {
     info: VideoInfoRaw,
     target: Option<(u32, u32)>,
     format_tx: Option<mpsc::Sender<(u32, u32, VideoFormat)>>,
     frames: SyncSender<Vec<u8>>,
     recycle: Receiver<Vec<u8>>,
     cursor: Option<CursorFeed>,
+    ended: Arc<SourceEnd>,
+    quitting: Rc<Cell<bool>>,
+}
+
+/// The PipeWire thread's links to the rest of the recorder.
+struct Channels {
+    format: mpsc::Sender<(u32, u32, VideoFormat)>,
+    frames: SyncSender<Vec<u8>>,
+    recycle: Receiver<Vec<u8>>,
+    quit: pipewire::channel::Receiver<()>,
+    ended: Arc<SourceEnd>,
 }
 
 fn pw_err(e: impl std::fmt::Display) -> CaptureError {
     CaptureError::Other(format!("PipeWire: {e}"))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What a stream state change says about the producer.
+#[derive(Debug, PartialEq)]
+enum Change {
+    /// It went away.
+    Gone,
+    /// The stream paused after streaming: the producer may be gone (see [`PAUSE_GRACE`]).
+    Stalled,
+    Streaming,
+    Other,
+}
+
+fn change(old: &PwState, new: &PwState) -> Change {
+    match (old, new) {
+        (_, PwState::Error(_)) => Change::Gone,
+        (PwState::Unconnected, PwState::Unconnected) => Change::Other,
+        (_, PwState::Unconnected) => Change::Gone,
+        (PwState::Streaming, PwState::Paused) => Change::Stalled,
+        (_, PwState::Streaming) => Change::Streaming,
+        _ => Change::Other,
+    }
+}
+
+/// Receives the stream `node` (through the portal's `fd`, else the default PipeWire daemon).
 fn run_pipewire(
-    fd: OwnedFd,
+    fd: Option<OwnedFd>,
     node: u32,
     fps: u32,
-    format_tx: mpsc::Sender<(u32, u32, VideoFormat)>,
-    frames: SyncSender<Vec<u8>>,
-    recycle: Receiver<Vec<u8>>,
-    quit_rx: pipewire::channel::Receiver<()>,
+    channels: Channels,
     cursor: Option<CursorFeed>,
 ) -> Result<(), CaptureError> {
     use pipewire::context::ContextRc;
@@ -280,7 +466,11 @@ fn run_pipewire(
     pipewire::init();
     let main_loop = MainLoopRc::new(None).map_err(pw_err)?;
     let context = ContextRc::new(&main_loop, None).map_err(pw_err)?;
-    let core = context.connect_fd_rc(fd, None).map_err(pw_err)?;
+    let core = match fd {
+        Some(fd) => context.connect_fd_rc(fd, None),
+        None => context.connect_rc(None),
+    }
+    .map_err(pw_err)?;
     let stream = StreamRc::new(
         core.clone(),
         "snaptern",
@@ -292,16 +482,31 @@ fn run_pipewire(
     )
     .map_err(pw_err)?;
 
-    let state = StreamState {
+    let quitting = Rc::new(Cell::new(false));
+    let state = Receiving {
         info: VideoInfoRaw::default(),
         target: None,
-        format_tx: Some(format_tx),
-        frames,
-        recycle,
+        format_tx: Some(channels.format),
+        frames: channels.frames,
+        recycle: channels.recycle,
         cursor,
+        ended: channels.ended,
+        quitting: Rc::clone(&quitting),
     };
     let _listener = stream
         .add_local_listener_with_user_data(state)
+        .state_changed(|_, st, old, new| {
+            log::debug!("PipeWire stream: {old:?} -> {new:?}");
+            if st.quitting.get() {
+                return;
+            }
+            match change(&old, &new) {
+                Change::Gone => st.ended.end(),
+                Change::Stalled => st.ended.set_streaming(false),
+                Change::Streaming => st.ended.set_streaming(true),
+                Change::Other => {}
+            }
+        })
         .param_changed(|stream, st, id, param| {
             let Some(param) = param else { return };
             if id != ParamType::Format.as_raw() {
@@ -459,7 +664,10 @@ fn run_pipewire(
         .map_err(pw_err)?;
 
     let ml = main_loop.clone();
-    let _quit = quit_rx.attach(main_loop.loop_(), move |_| ml.quit());
+    let _quit = channels.quit.attach(main_loop.loop_(), move |_| {
+        quitting.set(true);
+        ml.quit();
+    });
     main_loop.run();
     let _ = stream.disconnect();
     Ok(())
@@ -626,12 +834,14 @@ pub(crate) fn parse_cursor_meta(b: &[u8]) -> Option<CursorUpdate> {
 
 /// Writes the newest frame into the current ffmpeg segment `fps` times per second
 /// (repeating the last frame when the compositor sends none, e.g. a static screen).
+/// Nothing is written while no segment runs (paused, or prepared but not started).
 fn write_frames(
     frames: Receiver<Vec<u8>>,
     recycle: SyncSender<Vec<u8>>,
     sink: SharedProcess,
     fps: u32,
     stop: Arc<AtomicBool>,
+    ended: Arc<SourceEnd>,
 ) {
     let interval = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
     let mut latest: Option<Vec<u8>> = None;
@@ -641,7 +851,8 @@ fn write_frames(
             let _ = recycle.try_send(old);
         }
     };
-    while !stop.load(Ordering::Relaxed) {
+    // Once the source has ended, repeating its last frame would only pad the recording.
+    while !stop.load(Ordering::Relaxed) && !ended.is_ended() {
         let now = Instant::now();
         if now < next {
             match frames.recv_timeout(next - now) {
@@ -663,12 +874,23 @@ fn write_frames(
             next = now + interval;
         }
         let Some(frame) = &latest else { continue };
-        let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(stdin) = guard.as_mut().and_then(|p| p.stdin())
-            && let Err(e) = stdin.write_all(frame)
+        // Write through a duplicate of the pipe so a stalled ffmpeg never holds the process
+        // lock; the segment's end of input only arrives once the duplicate is dropped.
+        let pipe = {
+            let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .as_mut()
+                .and_then(|p| p.stdin())
+                .and_then(|stdin| std::os::fd::AsFd::as_fd(&*stdin).try_clone_to_owned().ok())
+        };
+        if let Some(pipe) = pipe
+            && let Err(e) = std::fs::File::from(pipe).write_all(frame)
         {
             log::debug!("dropping frame: ffmpeg stdin closed ({e})");
         }
+    }
+    if !stop.load(Ordering::Relaxed) {
+        ended.end();
     }
 }
 
@@ -676,6 +898,39 @@ fn write_frames(
 mod tests {
     use super::*;
     use crate::record::cursor::shape;
+
+    #[test]
+    fn stream_states_that_end_the_source() {
+        use PwState::*;
+        // Normal startup.
+        assert_eq!(change(&Unconnected, &Connecting), Change::Other);
+        assert_eq!(change(&Connecting, &Paused), Change::Other);
+        assert_eq!(change(&Paused, &Streaming), Change::Streaming);
+        // Node removed, or the connection lost.
+        assert_eq!(change(&Streaming, &Paused), Change::Stalled);
+        assert_eq!(change(&Streaming, &Unconnected), Change::Gone);
+        assert_eq!(change(&Paused, &Error("x".into())), Change::Gone);
+        assert_eq!(change(&Unconnected, &Unconnected), Change::Other);
+    }
+
+    #[test]
+    fn a_stall_ends_the_source_only_after_the_grace() {
+        let end = SourceEnd::default();
+        end.set_streaming(false);
+        assert!(!end.is_ended());
+        *end.paused_since.lock().unwrap() = Some(Instant::now() - PAUSE_GRACE * 2);
+        assert!(end.is_ended());
+        end.set_streaming(true);
+        assert!(end.is_ended());
+
+        let end = SourceEnd::default();
+        end.set_streaming(false);
+        end.set_streaming(true);
+        assert!(!end.is_ended());
+        end.end();
+        end.set_streaming(true);
+        assert!(end.is_ended());
+    }
 
     /// Builds a `spa_meta_cursor` block like a compositor writes it, with an optional
     /// RGBA/ARGB bitmap drawn from `rows` (`#` opaque).

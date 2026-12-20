@@ -19,7 +19,12 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 struct Tray {
     app: Weak<App>,
     _icon: TrayIcon,
+    menu: Menu,
     record_item: IconMenuItem,
+    /// "Pause Recording" / "Resume Recording": in the menu only while recording.
+    pause_item: IconMenuItem,
+    /// Whether the pause item shows "Resume Recording".
+    paused: bool,
     /// "Receive from Nearby Devices" (nearby.rs).
     nearby_item: CheckMenuItem,
     /// Items with a global shortcut, and the shortcuts their hints show.
@@ -122,6 +127,8 @@ fn build(app: &Rc<App>) -> anyhow::Result<()> {
         crate::nearby::is_receiving(),
         None,
     );
+    let pause_item = item("pause-recording", "Pause Recording", None);
+    set_icon(&pause_item, "pause");
     menu.append_items(&[
         find("area"),
         find("screen"),
@@ -147,20 +154,23 @@ fn build(app: &Rc<App>) -> anyhow::Result<()> {
         let _ = slint::invoke_from_event_loop(move || handle(&id));
     })));
 
-    let (rgba, size) = icon_pixels(if cfg!(target_os = "macos") { 44 } else { 32 });
+    let (rgba, size) = icon_pixels(tray_icon_size());
     let icon = Icon::from_rgba(rgba, size, size)?;
     let tray = TrayIconBuilder::new()
         .with_id("snaptern")
         .with_title_if_linux()
         .with_tooltip("Snaptern")
         .with_platform_icon(icon)
-        .with_menu(Box::new(menu))
+        .with_menu(Box::new(menu.clone()))
         .build()?;
     TRAY.with(|t| {
         *t.borrow_mut() = Some(Tray {
             app: Rc::downgrade(app),
             _icon: tray,
+            menu,
             record_item,
+            pause_item,
+            paused: false,
             nearby_item,
             accelerated,
             shown: hk,
@@ -214,6 +224,7 @@ fn handle(id: &str) {
             return;
         }
         "receive-qr" => return crate::nearby::open_receive_qr(&app),
+        "pause-recording" => return crate::recording::toggle_pause(),
         "home" => Command::Home,
         "settings" => Command::Settings,
         "quit" => return app.quit(),
@@ -262,18 +273,79 @@ fn menu_on_screen() -> bool {
     })
 }
 
-/// Switches the Record item to "Stop Recording" while a recording runs.
+/// Switches the tray to its recording state: a red icon and "Stop Recording" with "Pause"
+/// next to it (see [`set_paused`]). Panels show neither the title nor the tooltip reliably
+/// (GNOME's AppIndicator extension only shows `XAyatanaLabel`, which tray-icon doesn't
+/// publish), so the elapsed time stays in the HUD.
 pub fn set_recording(recording: bool) {
     TRAY.with(|t| {
-        if let Some(t) = t.borrow().as_ref() {
-            t.record_item.set_text(if recording {
-                "Stop Recording"
+        let mut t = t.borrow_mut();
+        let Some(t) = t.as_mut() else { return };
+        t.record_item.set_text(if recording {
+            "Stop Recording"
+        } else {
+            "Record Screen"
+        });
+        set_icon(&t.record_item, if recording { "stop" } else { "record" });
+        let at = t
+            .menu
+            .items()
+            .iter()
+            .position(|i| i.id() == t.record_item.id())
+            .map_or(0, |i| i + 1);
+        let _ = t.menu.remove(&t.pause_item);
+        if recording {
+            let _ = t.menu.insert(&t.pause_item, at);
+        }
+        t.pause_item.set_text("Pause Recording");
+        set_icon(&t.pause_item, "pause");
+        t.paused = false;
+        let (rgba, size) = if recording {
+            recording_icon_pixels(tray_icon_size())
+        } else {
+            icon_pixels(tray_icon_size())
+        };
+        if let Ok(icon) = Icon::from_rgba(rgba, size, size) {
+            #[cfg(target_os = "macos")]
+            let _ = if recording {
+                t._icon.set_icon(Some(icon))
             } else {
-                "Record Screen"
-            });
-            set_icon(&t.record_item, if recording { "stop" } else { "record" });
+                t._icon.set_icon_templated(Some(icon))
+            };
+            #[cfg(not(target_os = "macos"))]
+            let _ = t._icon.set_icon(Some(icon));
+        }
+        // Only Linux has a title (macOS would show it as text in the menu bar).
+        if cfg!(target_os = "linux") {
+            t._icon.set_title(Some(if recording {
+                "Snaptern: recording"
+            } else {
+                "Snaptern"
+            }));
         }
     });
+}
+
+/// Switches the pause item between "Pause Recording" and "Resume Recording".
+pub fn set_paused(paused: bool) {
+    TRAY.with(|t| {
+        let mut t = t.borrow_mut();
+        let Some(t) = t.as_mut() else { return };
+        if t.paused == paused {
+            return;
+        }
+        t.pause_item.set_text(if paused {
+            "Resume Recording"
+        } else {
+            "Pause Recording"
+        });
+        set_icon(&t.pause_item, if paused { "play" } else { "pause" });
+        t.paused = paused;
+    });
+}
+
+fn tray_icon_size() -> u32 {
+    if cfg!(target_os = "macos") { 44 } else { 32 }
 }
 
 /// Shows whether Snaptern is visible to nearby devices (the check mark of the item).
@@ -333,6 +405,12 @@ fn light_taskbar() -> bool {
 pub fn icon_pixels(size: u32) -> (Vec<u8>, u32) {
     let (color, halo) = icon_colors();
     (glyph_pixels(size, color, halo), size)
+}
+
+/// The tray glyph in red, shown while recording.
+fn recording_icon_pixels(size: u32) -> (Vec<u8>, u32) {
+    let (_, halo) = icon_colors();
+    (glyph_pixels(size, [0xff, 0x3b, 0x30], halo), size)
 }
 
 fn glyph_pixels(size: u32, color: [u8; 3], halo: Option<[u8; 4]>) -> Vec<u8> {
@@ -477,6 +555,8 @@ mod menu_icon {
             "home" => lucide!("house"),
             "settings" => lucide!("settings"),
             "quit" => lucide!("power"),
+            "pause" => lucide!("pause"),
+            "play" => lucide!("play"),
             _ => return None,
         })
     }
@@ -522,6 +602,14 @@ mod tests {
     }
 
     #[test]
+    fn recording_icon_is_red() {
+        let (px, size) = super::recording_icon_pixels(32);
+        assert_eq!(px.len(), (size * size * 4) as usize);
+        let c = (16 * 32 + 16) * 4;
+        assert_eq!(&px[c..c + 4], [0xff, 0x3b, 0x30, 255]);
+    }
+
+    #[test]
     fn halo_outlines_the_glyph() {
         let px = super::glyph_pixels(32, [0xf2, 0xf2, 0xf2], Some([0, 0, 0, 0x8c]));
         let at = |x: usize, y: usize| &px[(y * 32 + x) * 4..(y * 32 + x) * 4 + 4];
@@ -538,6 +626,8 @@ mod tests {
         let rest = [
             "scroll",
             "stop",
+            "pause",
+            "play",
             "paste",
             "open",
             "receive-qr",

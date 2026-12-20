@@ -5,13 +5,16 @@ use crate::RecordingHud;
 use crate::app::App;
 use crate::window_flags::{Flags, with_flags};
 use slint::ComponentHandle;
-use snaptern_capture::{DisplayInfo, RecordConfig, RecordTarget, Recorder};
+use snaptern_capture::{DisplayInfo, PreparedRecording, RecordConfig, RecordTarget, Recorder};
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Approximate HUD window size (logical px) used for placement before it is shown.
 const HUD_SIZE: (f32, f32) = (262.0, 72.0);
+/// Finishing a recording that takes longer than this shows a toast.
+const SLOW_FINISH: Duration = Duration::from_millis(800);
 
 struct Active {
     recorder: Recorder,
@@ -44,11 +47,31 @@ thread_local! {
         const { RefCell::new(None) };
     /// A recording waiting for its camera's first frame before the screen starts.
     static PENDING: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
+    /// A stopped recording whose files are being finished on a worker thread.
+    static FINISHING: RefCell<Option<Finishing>> = const { RefCell::new(None) };
+    /// The worker finishing the last stopped recording, joined on quit.
+    static FINISH_WORKER: RefCell<Option<std::thread::JoinHandle<()>>> =
+        const { RefCell::new(None) };
 }
 
-/// Whether a recording runs or waits for its camera.
+/// Waits for a recording still being finished, so quitting never cuts its file short.
+pub fn wait_finishing() {
+    if let Some(worker) = FINISH_WORKER.with(|w| w.borrow_mut().take()) {
+        let _ = worker.join();
+    }
+}
+
+struct Finishing {
+    /// Shows a toast when finishing takes a while.
+    _slow: slint::Timer,
+    done: Box<dyn FnOnce(Result<PathBuf, String>)>,
+}
+
+/// Whether a recording runs, waits for its camera or is still being finished.
 pub fn is_active() -> bool {
-    ACTIVE.with(|a| a.borrow().is_some()) || PENDING.with(|p| p.borrow().is_some())
+    ACTIVE.with(|a| a.borrow().is_some())
+        || PENDING.with(|p| p.borrow().is_some())
+        || FINISHING.with(|f| f.borrow().is_some())
 }
 
 /// Opens the webcam ahead of a recording when "Record camera" is on (it takes a moment to
@@ -85,14 +108,14 @@ pub fn release_unused_camera() {
 /// Starts recording `target` with the recording settings and shows the HUD. With "Record
 /// camera" on, the screen starts once the webcam delivers frames, so the camera covers the
 /// whole recording.
-pub fn start(app: &Rc<App>, target: RecordTarget) {
-    if is_active() {
+pub fn start(app: &Rc<App>, prepared: Prepared) {
+    if is_active() || cancelled_by_source(&prepared) {
         return;
     }
     let warm = WARM_CAMERA.with(|c| c.borrow_mut().take());
     if !app.settings.borrow().record_camera {
         drop(warm);
-        begin(app, target, None);
+        begin(app, prepared, None);
         return;
     }
     let camera = match warm {
@@ -103,26 +126,164 @@ pub fn start(app: &Rc<App>, target: RecordTarget) {
         Ok(c) => c,
         Err(e) => {
             crate::toast::show_error(&format!("The camera isn't recorded: {e}"));
-            begin(app, target, None);
+            begin(app, prepared, None);
             return;
         }
     };
     match camera.is_ready() {
-        Ok(true) => begin(app, target, Some(camera)),
-        Ok(false) => wait_for_camera(app, target, camera),
+        Ok(true) => begin(app, prepared, Some(camera)),
+        Ok(false) => wait_for_camera(app, prepared, camera),
         Err(e) => {
             crate::toast::show_error(&format!("The camera isn't recorded: {e}"));
-            begin(app, target, None);
+            begin(app, prepared, None);
         }
     }
 }
 
+/// Shows why `prepared` can't start when its source ended (sharing stopped) before it did.
+fn cancelled_by_source(prepared: &Prepared) -> bool {
+    if !prepared.recording.source_ended() {
+        return false;
+    }
+    crate::toast::show_error("Recording cancelled: screen sharing ended");
+    release_unused_camera();
+    true
+}
+
+/// A recording whose capture source is open (on Wayland: the portal or compositor session)
+/// but not started yet.
+pub struct Prepared {
+    target: RecordTarget,
+    output: std::path::PathBuf,
+    recording: PreparedRecording,
+}
+
+/// Opens the capture source of `target` (this is where the Wayland portal asks what to
+/// share), so the countdown that follows runs right before the first frame. Errors are shown.
+pub fn prepare(app: &Rc<App>, target: RecordTarget) -> Option<Prepared> {
+    let settings = app.settings.borrow().clone();
+    let size = match &target {
+        RecordTarget::Region { width, height, .. } => (*width, *height),
+        _ => (0, 0),
+    };
+    let output =
+        crate::capture_flow::save_path(&settings, "Recording", "mp4", size, chrono::Local::now());
+    if let Some(dir) = output.parent()
+        && let Err(e) = std::fs::create_dir_all(dir)
+    {
+        crate::toast::show_error(&format!(
+            "Can't create the recordings folder {}: {e}",
+            crate::settings_window::display_path(dir)
+        ));
+        return None;
+    }
+    let config = RecordConfig {
+        target: target.clone(),
+        fps: settings.record_fps.clamp(1, 120),
+        microphone: settings.record_microphone,
+        system_audio: settings.record_system_audio,
+        show_cursor: true,
+        cursor: Some(settings.record_cursor),
+        output: output.clone(),
+    };
+    match Recorder::prepare(config) {
+        Ok(recording) => {
+            save_restore_token(app);
+            Some(Prepared {
+                target,
+                output,
+                recording,
+            })
+        }
+        Err(e) => {
+            crate::capture_flow::handle_error(app, e);
+            None
+        }
+    }
+}
+
+/// Keeps the portal's restore token (new after its dialog) so the next recording skips it.
+fn save_restore_token(app: &Rc<App>) {
+    let monitor = snaptern_capture::wayland_restore_token();
+    let window = snaptern_capture::wayland_window_restore_token();
+    {
+        let settings = app.settings.borrow();
+        if monitor == settings.wayland_restore_token
+            && window == settings.wayland_window_restore_token
+        {
+            return;
+        }
+    }
+    {
+        let mut settings = app.settings.borrow_mut();
+        settings.wayland_restore_token = monitor;
+        settings.wayland_window_restore_token = window;
+    }
+    app.save_settings();
+}
+
+thread_local! {
+    /// Watches a prepared recording during its countdown.
+    static WATCH: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
+}
+
+/// Counts down `delay` seconds (none when 0), then starts `prepared`. Cancelling the
+/// countdown, or the source ending meanwhile, drops `prepared`.
+pub fn start_after(app: &Rc<App>, prepared: Prepared, delay: u32, hint: Option<String>) {
+    if delay == 0 {
+        start(app, prepared);
+        return;
+    }
+    let slot = Rc::new(RefCell::new(Some(prepared)));
+    let watched = slot.clone();
+    let then = {
+        let app = app.clone();
+        move || {
+            stop_watch();
+            if let Some(prepared) = slot.borrow_mut().take() {
+                start(&app, prepared);
+            }
+        }
+    };
+    crate::countdown::run_with_hint(delay, hint, then);
+    // `None` when the countdown couldn't show and `then` already ran.
+    let Some(countdown) = crate::countdown::current() else {
+        return;
+    };
+    let timer = slint::Timer::default();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(250),
+        move || {
+            if crate::countdown::current() != Some(countdown) {
+                // Finished (`then` takes it), or cancelled or replaced (dropping the watch
+                // drops it).
+                return stop_watch();
+            }
+            let ended = watched.borrow().as_ref().is_some_and(cancelled_by_source);
+            if ended {
+                watched.borrow_mut().take();
+                crate::countdown::cancel_if(countdown);
+                stop_watch();
+            }
+        },
+    );
+    WATCH.with(|w| *w.borrow_mut() = Some(timer));
+}
+
+/// Dropping the timer from inside its own callback is not allowed.
+fn stop_watch() {
+    slint::Timer::single_shot(Duration::ZERO, || {
+        drop(WATCH.with(|w| w.borrow_mut().take()))
+    });
+}
+
 /// Polls `camera` until it delivers frames, then starts the screen (without the camera when
 /// it fails or takes too long).
-fn wait_for_camera(app: &Rc<App>, target: RecordTarget, camera: snaptern_capture::CameraRecorder) {
+fn wait_for_camera(app: &Rc<App>, prepared: Prepared, camera: snaptern_capture::CameraRecorder) {
     crate::toast::show_info("Starting the camera…");
     let deadline = Instant::now() + snaptern_capture::CAMERA_START_TIMEOUT;
-    let waiting = RefCell::new(Some((app.clone(), target, camera)));
+    let waiting = RefCell::new(Some((app.clone(), prepared, camera)));
     let timer = slint::Timer::default();
     timer.start(
         slint::TimerMode::Repeated,
@@ -143,7 +304,7 @@ fn wait_for_camera(app: &Rc<App>, target: RecordTarget, camera: snaptern_capture
                 }
             };
             let Some(ready) = ready else { return };
-            let Some((app, target, camera)) = waiting.borrow_mut().take() else {
+            let Some((app, prepared, camera)) = waiting.borrow_mut().take() else {
                 return;
             };
             // Dropping the timer from inside its own callback is not allowed.
@@ -158,7 +319,7 @@ fn wait_for_camera(app: &Rc<App>, target: RecordTarget, camera: snaptern_capture
                         None
                     }
                 };
-                begin(&app, target, camera);
+                begin(&app, prepared, camera);
             });
         },
     );
@@ -175,38 +336,18 @@ fn cancel_pending() -> bool {
 }
 
 /// Starts the screen recording (and ties the live `camera` to it).
-fn begin(
-    app: &Rc<App>,
-    target: RecordTarget,
-    mut camera: Option<snaptern_capture::CameraRecorder>,
-) {
-    let settings = app.settings.borrow().clone();
-    let size = match &target {
-        RecordTarget::Region { width, height, .. } => (*width, *height),
-        _ => (0, 0),
-    };
-    let output =
-        crate::capture_flow::save_path(&settings, "Recording", "mp4", size, chrono::Local::now());
-    if let Some(dir) = output.parent()
-        && let Err(e) = std::fs::create_dir_all(dir)
-    {
-        crate::toast::show_error(&format!(
-            "Can't create the recordings folder {}: {e}",
-            crate::settings_window::display_path(dir)
-        ));
+fn begin(app: &Rc<App>, prepared: Prepared, mut camera: Option<snaptern_capture::CameraRecorder>) {
+    // E.g. sharing stopped while the camera was starting.
+    if cancelled_by_source(&prepared) {
         return;
     }
-    let config = RecordConfig {
-        target: target.clone(),
-        fps: settings.record_fps.clamp(1, 120),
-        microphone: settings.record_microphone,
-        system_audio: settings.record_system_audio,
-        show_cursor: true,
-        cursor: Some(settings.record_cursor),
-        output,
-    };
-    let screen_output = config.output.clone();
-    let recorder = match Recorder::start(config) {
+    let settings = app.settings.borrow().clone();
+    let Prepared {
+        target,
+        output: screen_output,
+        recording,
+    } = prepared;
+    let recorder = match recording.start() {
         Ok(r) => r,
         Err(e) => {
             crate::capture_flow::handle_error(app, e);
@@ -259,21 +400,33 @@ fn begin(
     }
 
     let blink = Rc::new(Cell::new(true));
+    let app = app.clone();
     let timer = slint::Timer::default();
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(500),
         move || {
-            ACTIVE.with(|a| {
-                if let Some(a) = a.borrow_mut().as_mut() {
-                    blink.set(!blink.get());
-                    a.hud.set_blink(blink.get());
-                    a.hud.set_paused(a.recorder.is_paused());
-                    a.hud
-                        .set_elapsed(format_elapsed(a.recorder.elapsed()).into());
-                    a.show_new_warnings();
-                }
-            })
+            let ended = ACTIVE.with(|a| {
+                let mut a = a.borrow_mut();
+                let a = a.as_mut()?;
+                blink.set(!blink.get());
+                let elapsed = format_elapsed(a.recorder.elapsed());
+                a.hud.set_blink(blink.get());
+                a.hud.set_paused(a.recorder.is_paused());
+                a.hud.set_elapsed(elapsed.as_str().into());
+                crate::tray::set_paused(a.recorder.is_paused());
+                a.show_new_warnings();
+                Some(a.recorder.source_ended())
+            });
+            if ended == Some(true) {
+                let app = app.clone();
+                slint::Timer::single_shot(Duration::ZERO, move || {
+                    if ACTIVE.with(|a| a.borrow().is_some()) {
+                        crate::toast::show_info("Recording stopped: screen sharing ended");
+                        stop(&app);
+                    }
+                });
+            }
         },
     );
     let warnings_shown = recorder.warnings().len();
@@ -429,7 +582,7 @@ pub fn format_elapsed(d: Duration) -> String {
     }
 }
 
-fn toggle_pause() {
+pub(crate) fn toggle_pause() {
     ACTIVE.with(|a| {
         if let Some(a) = a.borrow_mut().as_mut() {
             if a.recorder.is_paused() {
@@ -454,52 +607,116 @@ fn toggle_pause() {
                 }
             }
             a.hud.set_paused(a.recorder.is_paused());
+            crate::tray::set_paused(a.recorder.is_paused());
         }
     });
 }
 
-/// Ends the recording session; the screen capture ends, then the camera (if any) is stopped
-/// and its file finished before the screen's, so the video editor finds it.
-fn take() -> Option<Recorder> {
+/// Ends the recording session: the HUD and the tray right away, then on a worker thread
+/// (the encoder may take a while to drain) the screen capture, the camera (if any, after the
+/// screen so it covers it to the last frame) and the files. `done` runs on the UI thread with
+/// the finished recording; `slow` is shown meanwhile when that takes a while.
+fn finish(slow: &'static str, done: impl FnOnce(Result<PathBuf, String>) + 'static) {
     if cancel_pending() {
-        return None;
+        return;
     }
-    let mut active = ACTIVE.with(|a| a.borrow_mut().take())?;
-    active.timer.stop();
-    // The screen ends first, so the camera covers it to the last frame.
-    active.recorder.pause();
-    active.show_new_warnings();
-    let _ = active.hud.hide();
+    let Some(active) = ACTIVE.with(|a| a.borrow_mut().take()) else {
+        return;
+    };
+    let Active {
+        recorder,
+        camera,
+        keys,
+        hud,
+        timer,
+        warnings_shown,
+    } = active;
+    timer.stop();
+    let _ = hud.hide();
     crate::tray::set_recording(false);
-    if let Some(camera) = active.camera
-        && let Err(e) = camera.stop()
+    let slow_timer = slint::Timer::default();
+    slow_timer.start(slint::TimerMode::SingleShot, SLOW_FINISH, move || {
+        crate::toast::show_info(slow)
+    });
+    FINISHING.with(|f| {
+        *f.borrow_mut() = Some(Finishing {
+            _slow: slow_timer,
+            done: Box::new(done),
+        })
+    });
+    let work = move || {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            finish_recording(recorder, camera, keys, warnings_shown)
+        }));
+        let (result, warnings) =
+            outcome.unwrap_or_else(|_| (Err("finishing the recording failed".into()), Vec::new()));
+        let _ = slint::invoke_from_event_loop(move || finished(result, warnings));
+    };
+    match std::thread::Builder::new()
+        .name("record-finish".into())
+        .spawn(work)
     {
-        log::warn!("camera: {e}");
+        Ok(handle) => FINISH_WORKER.with(|w| *w.borrow_mut() = Some(handle)),
+        Err(e) => finished(Err(e.to_string()), Vec::new()),
     }
-    if let Some(keys) = active.keys
-        && let Err(e) = keys.stop()
+}
+
+type Finished = (Result<PathBuf, String>, Vec<String>);
+
+fn finish_recording(
+    mut recorder: Recorder,
+    camera: Option<snaptern_capture::CameraRecorder>,
+    keys: Option<snaptern_capture::KeyRecorder>,
+    warnings_shown: usize,
+) -> Finished {
     {
-        log::warn!("keyboard shortcuts: {e}");
+        recorder.end_capture();
+        recorder.refresh_audio_warnings();
+        let warnings = recorder
+            .warnings()
+            .get(warnings_shown..)
+            .unwrap_or_default()
+            .to_vec();
+        if let Some(camera) = camera
+            && let Err(e) = camera.stop()
+        {
+            log::warn!("camera: {e}");
+        }
+        if let Some(keys) = keys
+            && let Err(e) = keys.stop()
+        {
+            log::warn!("keyboard shortcuts: {e}");
+        }
+        let result = recorder.stop().map_err(|e| e.to_string());
+        (result, warnings)
     }
-    Some(active.recorder)
+}
+
+fn finished(result: Result<PathBuf, String>, warnings: Vec<String>) {
+    let Some(finishing) = FINISHING.with(|f| f.borrow_mut().take()) else {
+        return;
+    };
+    if !warnings.is_empty() {
+        crate::toast::show_error(&format!("Recording: {}", warnings.join(". ")));
+    }
+    (finishing.done)(result);
 }
 
 /// Stops the recording and opens it in the video editor.
 pub fn stop(app: &Rc<App>) {
-    let Some(recorder) = take() else { return };
-    match recorder.stop() {
+    let app = app.clone();
+    finish("Saving recording…", move |result| match result {
         Ok(path) => {
             app.add_recent(path.clone());
-            crate::video::open(app, &path);
+            crate::video::open(&app, &path);
         }
         Err(e) => crate::toast::show_error(&format!("Recording failed: {e}")),
-    }
+    });
 }
 
 /// Stops the recording and deletes the file.
 pub fn discard() {
-    let Some(recorder) = take() else { return };
-    match recorder.stop() {
+    finish("Discarding recording…", |result| match result {
         Ok(path) => {
             let _ = std::fs::remove_file(&path);
             let _ = std::fs::remove_file(snaptern_core::video::camera_path(&path));
@@ -508,7 +725,7 @@ pub fn discard() {
             crate::toast::show_info("Recording discarded");
         }
         Err(e) => log::warn!("discarding recording: {e}"),
-    }
+    });
 }
 
 /// Demo state for `--screenshots` (see shots.rs).

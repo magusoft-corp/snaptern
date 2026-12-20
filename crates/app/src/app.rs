@@ -14,8 +14,13 @@ pub struct App {
 
 impl App {
     pub fn new() -> Rc<Self> {
+        let settings = Settings::load();
+        snaptern_capture::set_wayland_restore_token(settings.wayland_restore_token.clone());
+        snaptern_capture::set_wayland_window_restore_token(
+            settings.wayland_window_restore_token.clone(),
+        );
         Rc::new(Self {
-            settings: RefCell::new(Settings::load()),
+            settings: RefCell::new(settings),
             recent: RefCell::new(load_recent()),
         })
     }
@@ -106,6 +111,7 @@ impl App {
             let app = self.clone();
             crate::wl_clipboard::start_early(move || app.dispatch(command));
             slint::run_event_loop_until_quit()?;
+            crate::recording::wait_finishing();
             crate::image_save::wait_pending();
             crate::nearby::on_exit();
             crate::update::on_exit();
@@ -124,6 +130,7 @@ impl App {
             self.dispatch(command);
         }
         slint::run_event_loop_until_quit()?;
+        crate::recording::wait_finishing();
         crate::image_save::wait_pending();
         crate::nearby::on_exit();
         crate::update::on_exit();

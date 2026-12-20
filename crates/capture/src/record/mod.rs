@@ -12,6 +12,8 @@ pub(crate) mod keys;
 #[allow(dead_code)]
 mod devices;
 mod encoder;
+#[cfg(target_os = "linux")]
+mod mutter;
 #[cfg(any(test, target_os = "macos", target_os = "windows"))]
 mod native_audio;
 #[cfg(target_os = "linux")]
@@ -34,6 +36,25 @@ pub(crate) type SharedProcess = Arc<Mutex<Option<FfmpegProcess>>>;
 
 /// How long a new segment may take to report its output before we assume it is running.
 const START_TIMEOUT: Duration = Duration::from_secs(4);
+/// A piped segment finishing after its input closed is killed only when its output stops
+/// growing for `stall` (a fragment is written every keyframe interval, 2 s of video), or
+/// when it is still busy after `limit`.
+#[derive(Debug, Clone, Copy)]
+struct DrainLimits {
+    stall: Duration,
+    limit: Duration,
+}
+
+/// When the recording stops (the app finishes it off the UI thread).
+const STOP_DRAIN: DrainLimits = DrainLimits {
+    stall: Duration::from_secs(10),
+    limit: Duration::from_secs(120),
+};
+/// When the recording pauses (the UI waits for it).
+const PAUSE_DRAIN: DrainLimits = DrainLimits {
+    stall: Duration::from_secs(3),
+    limit: Duration::from_secs(10),
+};
 
 /// `args` as the installed ffmpeg takes them: without the input queue sizes it rejects.
 pub(crate) fn for_this_ffmpeg(args: Vec<String>) -> Vec<String> {
@@ -108,7 +129,7 @@ pub fn warm_up() {
 pub fn wayland_restore_token() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
-        wayland_cast::restore_token()
+        wayland_cast::restore_token(false)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -118,7 +139,27 @@ pub fn wayland_restore_token() -> Option<String> {
 
 pub fn set_wayland_restore_token(token: Option<String>) {
     #[cfg(target_os = "linux")]
-    wayland_cast::set_restore_token(token);
+    wayland_cast::set_restore_token(false, token);
+    #[cfg(not(target_os = "linux"))]
+    let _ = token;
+}
+
+/// Like [`wayland_restore_token`], for window sources (the portal keeps them apart from
+/// monitor sources).
+pub fn wayland_window_restore_token() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        wayland_cast::restore_token(true)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+pub fn set_wayland_window_restore_token(token: Option<String>) {
+    #[cfg(target_os = "linux")]
+    wayland_cast::set_restore_token(true, token);
     #[cfg(not(target_os = "linux"))]
     let _ = token;
 }
@@ -231,29 +272,30 @@ pub struct Recorder {
     cast: Option<wayland_cast::Cast>,
 }
 
-impl Recorder {
-    pub fn start(config: RecordConfig) -> Result<Recorder, CaptureError> {
-        if config.fps == 0 || config.fps > 240 {
-            return Err(CaptureError::Other(format!(
-                "invalid frame rate {}",
-                config.fps
-            )));
-        }
-        if snaptern_media::ffmpeg_path().is_none() {
-            return Err(media_err(MediaError::FfmpegMissing));
-        }
-        if !crate::has_permission() {
-            return Err(CaptureError::PermissionDenied);
-        }
-        if let Some(dir) = config.output.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir).map_err(|e| CaptureError::Other(e.to_string()))?;
-        }
-        let process: SharedProcess = Arc::new(Mutex::new(None));
-        let plan = resolve(&config, &process)?;
-        let encoder = encoder::select();
+/// A recording whose source is open (portal or compositor session, stream format known) but
+/// whose encoder has not started: open it before a countdown so the recording starts on time.
+/// Dropping it closes the session.
+pub struct PreparedRecording {
+    output: PathBuf,
+    fps: u32,
+    process: SharedProcess,
+    plan: Plan,
+    encoder: &'static encoder::VideoEncoder,
+}
+
+impl PreparedRecording {
+    /// Starts capturing into the first segment.
+    pub fn start(self) -> Result<Recorder, CaptureError> {
+        let PreparedRecording {
+            output,
+            fps,
+            process,
+            plan,
+            encoder,
+        } = self;
         let mut rec = Recorder {
-            output: config.output.clone(),
-            fps: config.fps,
+            output,
+            fps,
             video: plan.video.clone(),
             audio: plan.audio.clone(),
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -322,6 +364,55 @@ impl Recorder {
         }
         rec.refresh_audio_warnings();
         Ok(rec)
+    }
+
+    /// Whether the source ended before the recording started (e.g. sharing stopped from the
+    /// system's indicator).
+    pub fn source_ended(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.plan.cast.as_ref().is_some_and(|c| c.ended())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+}
+
+impl Recorder {
+    /// [`prepare`](Self::prepare) and [`PreparedRecording::start`] in one step.
+    pub fn start(config: RecordConfig) -> Result<Recorder, CaptureError> {
+        Recorder::prepare(config)?.start()
+    }
+
+    /// Validates `config` and opens the capture source (on Wayland the screen-cast session,
+    /// which may show the portal's dialog), without starting the encoder.
+    pub fn prepare(config: RecordConfig) -> Result<PreparedRecording, CaptureError> {
+        if config.fps == 0 || config.fps > 240 {
+            return Err(CaptureError::Other(format!(
+                "invalid frame rate {}",
+                config.fps
+            )));
+        }
+        if snaptern_media::ffmpeg_path().is_none() {
+            return Err(media_err(MediaError::FfmpegMissing));
+        }
+        if !crate::has_permission() {
+            return Err(CaptureError::PermissionDenied);
+        }
+        if let Some(dir) = config.output.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| CaptureError::Other(e.to_string()))?;
+        }
+        let process: SharedProcess = Arc::new(Mutex::new(None));
+        let plan = resolve(&config, &process)?;
+        Ok(PreparedRecording {
+            output: config.output,
+            fps: config.fps,
+            process,
+            plan,
+            encoder: encoder::select(),
+        })
     }
 
     fn segment_path(&self, n: usize) -> PathBuf {
@@ -458,7 +549,7 @@ impl Recorder {
         self.process.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn stop_segment(&mut self) {
+    fn stop_segment(&mut self, limits: DrainLimits) {
         let Some(mut p) = self.lock_process().take() else {
             return;
         };
@@ -469,14 +560,7 @@ impl Recorder {
         }
         let result = if self.video.reads_stdin() {
             // Frames arrive on stdin, so end of input (not `q`) finishes the file.
-            p.close_stdin();
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while p.is_running() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(15));
-            }
-            if p.is_running() {
-                p.kill();
-            }
+            drain(&mut p, self.segments.last().map(PathBuf::as_path), limits);
             p.wait()
         } else {
             p.quit()
@@ -491,12 +575,22 @@ impl Recorder {
     }
 
     pub fn pause(&mut self) {
+        self.pause_with(PAUSE_DRAIN);
+    }
+
+    /// Ends capturing like [`pause`](Self::pause), but gives the encoder as long to finish
+    /// as [`stop`](Self::stop) does. Lets other tracks (e.g. a camera) end before `stop`.
+    pub fn end_capture(&mut self) {
+        self.pause_with(STOP_DRAIN);
+    }
+
+    fn pause_with(&mut self, limits: DrainLimits) {
         if self.paused {
             return;
         }
         // The segment stops capturing as soon as ffmpeg sees `q`, so pause the clock first.
         self.clock.pause();
-        self.stop_segment();
+        self.stop_segment(limits);
         self.paused = true;
     }
 
@@ -537,6 +631,20 @@ impl Recorder {
         }
     }
 
+    /// Whether the capture source ended on its own (Wayland: the screen-cast session was
+    /// stopped from outside, e.g. GNOME's top bar). Nothing more is recorded; call
+    /// [`stop`](Self::stop) to keep what was captured. Always `false` elsewhere.
+    pub fn source_ended(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.cast.as_ref().is_some_and(|c| c.ended())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
     /// The H.264 encoder in use (e.g. `h264_vaapi`, `libx264`).
     pub fn encoder_name(&self) -> &str {
         &self.encoder.name
@@ -545,7 +653,7 @@ impl Recorder {
     /// Ends capture threads and the current segment. Idempotent.
     fn shutdown(&mut self) -> Option<cursor::CursorTrack> {
         self.clock.pause();
-        self.stop_segment();
+        self.stop_segment(STOP_DRAIN);
         #[cfg(target_os = "linux")]
         if let Some(mut cast) = self.cast.take() {
             cast.stop();
@@ -579,6 +687,43 @@ impl Drop for Recorder {
         // Leaves playable fragmented segments behind if `stop` was never called.
         self.shutdown();
     }
+}
+
+/// Lets a segment whose stdin is closed finish encoding what it has queued. A healthy encoder
+/// keeps writing fragments; killing it would lose everything after the last one.
+fn drain(p: &mut FfmpegProcess, output: Option<&Path>, limits: DrainLimits) {
+    p.close_stdin();
+    let size = || {
+        output
+            .and_then(|o| std::fs::metadata(o).ok())
+            .map_or(0, |m| m.len())
+    };
+    let started = Instant::now();
+    let mut last = (size(), started);
+    while p.is_running() {
+        let now = Instant::now();
+        let s = size();
+        if s != last.0 {
+            last = (s, now);
+        }
+        if drain_expired(started, last.1, now, limits) {
+            log::warn!(
+                "ffmpeg did not finish the segment within {:.1} s; stopping it",
+                now.duration_since(started).as_secs_f64()
+            );
+            p.kill();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    log::debug!(
+        "segment finished {:.2} s after its input closed",
+        started.elapsed().as_secs_f64()
+    );
+}
+
+fn drain_expired(started: Instant, progress: Instant, now: Instant, limits: DrainLimits) -> bool {
+    now.duration_since(progress) > limits.stall || now.duration_since(started) > limits.limit
 }
 
 fn last_lines(s: &str, n: usize) -> String {
@@ -743,11 +888,60 @@ fn resolve_x11_with(
     Ok(plan)
 }
 
+/// GNOME without a sandbox records screens and regions through Mutter directly; everything
+/// else (and any Mutter failure) goes through the portal.
+#[cfg(target_os = "linux")]
+fn open_cast(
+    config: &RecordConfig,
+    mode: RecordCursor,
+    process: &SharedProcess,
+) -> Result<(wayland_cast::Cast, wayland_cast::CastInfo), CaptureError> {
+    let window = matches!(config.target, RecordTarget::Window(_));
+    if mutter::wanted_here(window) {
+        match open_mutter(config, mode, process) {
+            Ok(cast) => return Ok(cast),
+            Err(e @ CaptureError::Unsupported(_)) => log::debug!("{e}; using the portal"),
+            Err(e) => log::warn!("{e}; using the portal"),
+        }
+    }
+    log::info!("recording through the xdg-desktop-portal screen cast");
+    let source = wayland_cast::CastSource::Portal { window };
+    wayland_cast::Cast::start(source, mode, config.fps, Arc::clone(process))
+}
+
+#[cfg(target_os = "linux")]
+fn open_mutter(
+    config: &RecordConfig,
+    mode: RecordCursor,
+    process: &SharedProcess,
+) -> Result<(wayland_cast::Cast, wayland_cast::CastInfo), CaptureError> {
+    let (display, region) = match &config.target {
+        RecordTarget::Display(id) => (*id, None),
+        RecordTarget::Region {
+            display,
+            x,
+            y,
+            width,
+            height,
+        } => (*display, Some((*x, *y, *width, *height))),
+        RecordTarget::Window(_) => return Err(CaptureError::Unsupported("window".into())),
+    };
+    let conn = mutter::connect()?;
+    let layout = mutter::layout(&conn)?;
+    let d = crate::xcap_backend::displays()?
+        .into_iter()
+        .find(|d| d.id == display)
+        .ok_or_else(|| CaptureError::Other(format!("display {display} not found")))?;
+    let source = mutter::source_for(&layout, &d, region)?;
+    log::info!("recording {source:?} through Mutter's screen cast");
+    let source = wayland_cast::CastSource::Mutter { conn, source };
+    wayland_cast::Cast::start(source, mode, config.fps, Arc::clone(process))
+}
+
 #[cfg(target_os = "linux")]
 fn resolve_wayland(config: &RecordConfig, process: &SharedProcess) -> Result<Plan, CaptureError> {
-    let window = matches!(config.target, RecordTarget::Window(_));
     let mode = record_cursor(config);
-    let (cast, info) = wayland_cast::Cast::start(window, mode, config.fps, Arc::clone(process))?;
+    let (cast, info) = open_cast(config, mode, process)?;
     let mut crop = None;
     if let RecordTarget::Region {
         display,
@@ -756,6 +950,7 @@ fn resolve_wayland(config: &RecordConfig, process: &SharedProcess) -> Result<Pla
         width,
         height,
     } = &config.target
+        && !info.exact
     {
         let d = crate::xcap_backend::displays()?
             .into_iter()
@@ -1129,6 +1324,32 @@ mod tests {
         c.run_from(Instant::now());
         std::thread::sleep(Duration::from_millis(10));
         assert!(c.elapsed() > a);
+    }
+
+    #[test]
+    fn prepared_recording_can_move_across_threads() {
+        fn assert_send<T: Send>() {}
+        assert_send::<PreparedRecording>();
+    }
+
+    #[test]
+    fn drain_waits_while_the_encoder_makes_progress() {
+        let t0 = Instant::now();
+        let s = |secs| t0 + Duration::from_secs(secs);
+        // Busy for 30 s but writing fragments: keep waiting.
+        assert!(!drain_expired(t0, s(28), s(30), STOP_DRAIN));
+        // No new output for longer than the stall limit.
+        assert!(drain_expired(t0, s(5), s(16), STOP_DRAIN));
+        // Still writing, but past the hard limit.
+        assert!(drain_expired(
+            t0,
+            s(121),
+            s(121) + Duration::from_millis(1),
+            STOP_DRAIN
+        ));
+        // A pause gives up sooner.
+        assert!(drain_expired(t0, s(1), s(5), PAUSE_DRAIN));
+        assert!(!drain_expired(t0, s(4), s(5), PAUSE_DRAIN));
     }
 
     #[test]

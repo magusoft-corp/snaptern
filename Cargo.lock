@@ -6365,6 +6365,8 @@ dependencies = [
  "cpal",
  "dispatch2",
  "foldhash 0.2.0",
+ "futures-channel",
+ "futures-util",
  "image",
  "libc",
  "libpulse-binding",
@@ -6388,6 +6390,7 @@ dependencies = [
  "windows",
  "xcap",
  "xcb",
+ "zbus 5.19.0",
 ]
 
 [[package]]

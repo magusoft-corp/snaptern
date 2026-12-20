@@ -24,7 +24,10 @@ libc = "0.2"
 libpulse-binding = "2.30"
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "pipewire", "screencast", "screenshot"] }
 pipewire = "0.10"
+futures-channel = "0.3"
+futures-util = { version = "0.3", default-features = false }
 pollster = "1"
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

@@ -4,6 +4,16 @@
 //! Backends: X11 via xcb (RandR, XShm) on Linux/X11; xdg-desktop-portal on Wayland;
 //! `xcap` on macOS and Windows. Recording runs a bundled FFmpeg subprocess
 //! (`x11grab`, `avfoundation`, `ddagrab`/`gdigrab`, or PipeWire frames piped as rawvideo).
+//! Wayland recordings of screens and regions on GNOME (unsandboxed) use Mutter's ScreenCast
+//! D-Bus API without a dialog; windows, other compositors and sandboxes use the portal.
+//!
+//! Recording: `Recorder::start(RecordConfig) -> Result<Recorder, CaptureError>`, or in two
+//! steps `Recorder::prepare(RecordConfig) -> Result<PreparedRecording, CaptureError>` (opens
+//! the source, e.g. the portal dialog, before a countdown) then
+//! `PreparedRecording::start(self) -> Result<Recorder, CaptureError>`.
+//! `Recorder`: `pause`, `end_capture` (pause with stop's patience), `resume`, `is_paused`,
+//! `elapsed`, `warnings`, `refresh_audio_warnings`, `encoder_name`, `source_ended` (Wayland
+//! session stopped from outside), `stop -> PathBuf`.
 //!
 //! [`CursorTrack`], [`CursorSample`], [`cursor_track_path`] and [`RecordCursor`] are defined
 //! in `snaptern_core::cursor` and re-exported here; [`RecordConfig::cursor`] selects
@@ -54,8 +64,9 @@ pub use record::camera::{CAMERA_START_TIMEOUT, CameraRecorder, camera_supported}
 pub use record::cursor::{CursorSample, CursorTrack, cursor_track_path};
 pub use record::keys::{KeyRecorder, keystrokes_supported};
 pub use record::{
-    Recorder, cursor_tracking_supported, set_wayland_restore_token, system_audio_supported,
-    warm_up, wayland_restore_token,
+    PreparedRecording, Recorder, cursor_tracking_supported, set_wayland_restore_token,
+    set_wayland_window_restore_token, system_audio_supported, warm_up, wayland_restore_token,
+    wayland_window_restore_token,
 };
 pub use shadow::{ShadowPadding, add_window_shadow, shadow_padding};
 pub use snaptern_core::cursor::{CURSOR_TRACK_VERSION, RecordCursor, shape};
