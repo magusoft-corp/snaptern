@@ -164,6 +164,8 @@ fn record_config(output: PathBuf) -> RecordConfig {
         show_cursor: true,
         cursor: None,
         output,
+        click_highlights: false,
+        no_dialogs: false,
     }
 }
 

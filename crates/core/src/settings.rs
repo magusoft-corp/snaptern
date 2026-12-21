@@ -316,14 +316,59 @@ pub struct VideoPrefs {
     pub online_music: bool,
 }
 
-/// Settings › AI Agents bookkeeping (agent ids as in `snaptern-agents`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// Settings › AI Agents: bookkeeping (agent ids as in `snaptern-agents`) and what agents
+/// may capture through the running app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentPrefs {
     /// Registered from Snaptern: their path is kept current when the app moves.
     pub registered: Vec<String>,
     /// Offered once (welcome or Home banner); never suggested again.
     pub suggested: Vec<String>,
+    /// Agents may take screenshots and record through the running app.
+    pub capture: bool,
+    /// Only these targets may be captured when not empty (rules as in `deny`).
+    pub allow: Vec<String>,
+    /// Never captured: `app:NAME` (app name or id contains NAME), `window:REGEX` (title
+    /// matches) or plain text (title or app contains it), case-insensitive.
+    pub deny: Vec<String>,
+    /// Blur masked password fields (••••) in agents' screenshots.
+    pub redact_passwords: bool,
+    /// Append every agent capture to `<data_dir>/agent-audit.jsonl`.
+    pub audit_log: bool,
+}
+
+/// Password managers and banking sites agents may not capture unless the user edits the list.
+pub const DEFAULT_AGENT_DENY: &[&str] = &[
+    "app:1password",
+    "app:bitwarden",
+    "app:keepass",
+    "app:lastpass",
+    "app:dashlane",
+    "app:enpass",
+    "app:proton pass",
+    "app:nordpass",
+    "app:keeper",
+    "app:seahorse",
+    "app:passwords and keys",
+    "app:keychain access",
+    "app:org.gnome.World.Secrets",
+    "window:\\b(online|internet|net) ?banking\\b",
+    "window:\\bbank login\\b",
+];
+
+impl Default for AgentPrefs {
+    fn default() -> Self {
+        Self {
+            registered: Vec::new(),
+            suggested: Vec::new(),
+            capture: true,
+            allow: Vec::new(),
+            deny: DEFAULT_AGENT_DENY.iter().map(|s| s.to_string()).collect(),
+            redact_passwords: true,
+            audit_log: true,
+        }
+    }
 }
 
 /// The reusable look of a recording: backdrop, cursor and motion settings.

@@ -96,6 +96,8 @@ pub fn record(params: &RecordParams) -> anyhow::Result<VideoResult> {
             .map(parse_record_cursor)
             .transpose()?,
         output,
+        click_highlights: false,
+        no_dialogs: true,
     };
     let recorder =
         Recorder::start(config).map_err(|e| anyhow!("could not start recording: {e}"))?;

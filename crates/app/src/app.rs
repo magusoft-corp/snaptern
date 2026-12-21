@@ -100,6 +100,7 @@ impl App {
         std::thread::spawn(crate::notice::cleanup_cache);
         crate::update::start(self);
         crate::agents::start(self);
+        crate::agent_host::start(self);
         slint::Timer::single_shot(
             std::time::Duration::from_millis(400),
             snaptern_render::warm_up,
@@ -111,6 +112,7 @@ impl App {
             let app = self.clone();
             crate::wl_clipboard::start_early(move || app.dispatch(command));
             slint::run_event_loop_until_quit()?;
+            crate::agent_host::on_exit();
             crate::recording::wait_finishing();
             crate::image_save::wait_pending();
             crate::nearby::on_exit();
@@ -130,6 +132,7 @@ impl App {
             self.dispatch(command);
         }
         slint::run_event_loop_until_quit()?;
+        crate::agent_host::on_exit();
         crate::recording::wait_finishing();
         crate::image_save::wait_pending();
         crate::nearby::on_exit();

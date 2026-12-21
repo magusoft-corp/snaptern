@@ -133,13 +133,75 @@ Cursor reads `.cursor/mcp.json` in a project (or `~/.cursor/mcp.json`); most cli
 
 Screen capture and recording need a graphical session.
 On macOS the app that starts the server (Terminal, Claude, Cursor) needs **Screen Recording** permission in System Settings › Privacy & Security.
-On Wayland, the desktop asks for confirmation through its screenshot portal and window lists are not available.
+On Wayland, `take_screenshot` and `record_screen` go through the desktop's portal, which may ask for confirmation; agents that must never wait for a person use the commands below.
 Everything else (web pages, annotation, OCR, video editing) works headless, also over SSH and in CI.
+
+## Capture without anyone at the keyboard
+
+An agent can screenshot and record named windows with no dialog and no click, after one grant by the user.
+These commands go to the running Snaptern (started in the tray when needed) over a local socket, so no second window opens, and they answer with one JSON object.
+
+```bash
+snaptern grant                                    # once, by you (GNOME: log out and back in once)
+snaptern targets --json                           # screens and windows, each with a ready `target`
+snaptern window --target 'window:"Pull request"' --out /tmp/pr.png --no-editor --json
+snaptern record start --target app:chrome --out /tmp/demo.mp4 --fps 30 --show-clicks --max 120s --json
+snaptern record status --json
+snaptern record stop --id rec-1 --json           # → {"path", "duration", "size", …}
+snaptern evidence --steps steps.json --out ./evidence --json
+snaptern export /tmp/demo.mp4 --format gif --start 2 --end 9 --speed 1.5 --width 720 --json
+```
+
+Targets: `screen` or `screen:N`, `window:"<title regex>"` (case-insensitive), `window-id:N`, `app:<name>` and `rect:x,y,w,h` (desktop pixels).
+`screen`, `window` and `area` with `--target` (or `--json`, `--out`, `--no-editor`) never open the editor.
+
+Errors are JSON too, `{"error": {"code", "message", "hint"}}`, with a matching exit code:
+
+| Code | Exit | Meaning |
+|---|---|---|
+| `invalid_argument` | 2 | A target, path or option is wrong |
+| `permission_required` | 3 | The user must act first; `hint` is one line to show them (usually `snaptern grant`) |
+| `target_not_found` | 4 | No such screen or window; the message lists the open windows |
+| `busy` | 5 | An agent recording is already running |
+| `denied` | 6 | The user's policy forbids this window or app |
+| `not_running` | 7 | Snaptern could not be started |
+| `version_mismatch` | 8 | The running Snaptern is older than the command |
+| `failed` | 1 | Anything else |
+
+**Wayland.**
+On GNOME, `snaptern grant` installs a small GNOME Shell extension (Snaptern Capture Helper) that only Snaptern may call.
+It lists windows and takes window and screen pictures without the portal, and Mutter records windows without a dialog; GNOME loads a new extension at the next login.
+On other Wayland desktops `grant` asks the screen-sharing portal once and keeps its answer (restore token, persist mode 2).
+While an agent records, a red indicator with a **Stop** button shows who records what.
+**Settings › AI Agents › Revoke Access** (or `snaptern revoke`) takes the grant back.
+
+**Safety.**
+Agents never capture the apps and windows in the deny list (password managers and online banking by default); an allow list, when set, limits them further.
+Both live in the settings file under `agents.deny` and `agents.allow` as `app:<name>`, `window:<title regex>` or plain text; **Settings › AI Agents › Never capture › Edit…** opens it.
+Password fields are blurred in agents' screenshots and recordings (found by OCR; a recording is checked every 1.5 s and each field is blurred for as long as it was seen).
+Every agent capture is logged with client, time, target and path in `agent-audit.jsonl` in Snaptern's data folder (**Show Log**).
+Nothing is uploaded: agents write local files and people decide what to post.
+
+**Setup and health.**
+`snaptern mcp install` registers the MCP server in every Claude Code profile (also `CLAUDE_CONFIG_DIR` profiles such as `~/.claude-config/orgs/*/claude`), Codex home and other agent it finds, and prints each file it wrote.
+The registration names the version it was written for (`snaptern mcp --expect 0.15.0`); `snaptern doctor` says when an agent would start an older Snaptern and offers `snaptern update`.
+The AppImage installs `~/.local/bin/snaptern`, which runs it without FUSE (extract-and-run) where FUSE is missing, for example in sandboxes.
+Claude Code starts MCP servers outside its sandbox, so the MCP tools need nothing more.
+Its Bash sandbox on Linux blocks unix sockets, so `snaptern …` commands from a sandboxed shell fail at once with `permission_required` (never by starting a second Snaptern); to use them there, set `"sandbox": {"network": {"allowAllUnixSockets": true}}` or add `"snaptern *"` to `sandbox.excludedCommands`.
+
+**Evidence for a ticket.**
+`evidence` (CLI and MCP) takes `{"title": "…", "steps": [{"title", "screenshot" | "recording", "note"}]}` and writes `01-….png`, `02-….mp4`, `clip.mp4` (every step in one video) and `summary.md`, Markdown to paste under a Jira or GitHub issue.
 
 ## MCP tools
 
 | Tool | What it does |
 |---|---|
+| `list_targets` | Screens and windows agents may capture, each with a `target` string |
+| `screenshot` | A screen, window (title regex, app, id) or rectangle, no dialog; password fields blurred |
+| `record_start`, `record_stop`, `record_status` | Recording that returns at once with `{id, path}`; `show_clicks` rings every click; stop returns `{path, duration, size}` |
+| `annotate`, `redact` | Short names of `annotate_image` and `redact_sensitive`; `redact` also takes `rects`, regex `patterns`, `passwords` and `only_listed` |
+| `export` | MP4, WebM, GIF or animated WebP with trim, speed, width and fps |
+| `evidence` | Numbered screenshots and recordings, `clip.mp4` and `summary.md` for a ticket |
 | `list_displays`, `list_windows` | Displays and windows with ids and bounds |
 | `take_screenshot` | Screen, all displays, a window or a region; optional spec applied |
 | `capture_webpage` | URL in headless Chrome at a viewport and scale (default 2x); optional spec |
@@ -452,5 +514,8 @@ A ready-made prompt for a launch graphic is in [examples/agents/launch-graphic-p
 | `ORT_DYLIB_PATH` | ONNX Runtime library (file or folder) |
 | `SNAPTERN_BROWSER` | Chrome, Chromium, Edge or Brave executable for web page capture |
 | `SNAPTERN_ELEVENLABS_API_KEY`, `ELEVENLABS_API_KEY` | ElevenLabs API key for `list_voices` and `replace_voice`, used before the key saved in Settings › Voice |
+| `SNAPTERN_AGENT_SOCKET` | Socket (or Windows pipe) of the running Snaptern for agent commands |
+| `SNAPTERN_CLIENT` | Name of the caller in the audit log (detected for Claude Code and Codex) |
+| `SNAPTERN_NO_AUTOSTART` | Agent commands fail with `not_running` instead of starting Snaptern |
 
 The MCP server writes only protocol messages to stdout; logs go to stderr.

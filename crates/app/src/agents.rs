@@ -377,9 +377,61 @@ fn set_static(w: &SettingsWindow) {
     w.set_agents_available(command.is_some() && !in_flatpak());
 }
 
+/// "1Password, Bitwarden, KeePass and 13 more"
+fn deny_summary(deny: &[String]) -> String {
+    let names: Vec<&str> = deny
+        .iter()
+        .map(|r| r.strip_prefix("app:").unwrap_or(r))
+        .filter(|r| !r.starts_with("window:"))
+        .collect();
+    let mut text = names.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+    let rest = deny.len().saturating_sub(names.len().min(3));
+    if rest > 0 {
+        text.push_str(&format!(" and {rest} more"));
+    }
+    if text.is_empty() {
+        "Nothing excluded".into()
+    } else {
+        text
+    }
+}
+
+/// The agent capture switches from the settings.
+pub fn set_capture_prefs(w: &SettingsWindow, prefs: &snaptern_core::settings::AgentPrefs) {
+    w.set_agent_capture(prefs.capture);
+    w.set_agent_redact_passwords(prefs.redact_passwords);
+    w.set_agent_audit_log(prefs.audit_log);
+    w.set_agent_deny_summary(deny_summary(&prefs.deny).into());
+}
+
 /// Wires the AI Agents pane of a live Settings window.
 pub fn connect_settings(app: &Rc<App>, w: &SettingsWindow) {
     set_static(w);
+    set_capture_prefs(w, &app.settings.borrow().agents);
+    w.on_agent_revoke(|| {
+        crate::agent_host::revoke();
+        crate::toast::show("Agents must be granted access again (snaptern grant)");
+    });
+    w.on_agent_open_audit_log(|| {
+        let path = snaptern_tools::agent::policy::audit_path();
+        if !path.exists() {
+            crate::toast::show("No agent has captured anything yet");
+            return;
+        }
+        if let Err(e) = open::that_detached(&path) {
+            crate::toast::show_error(&format!("Couldn't open the log: {e}"));
+        }
+    });
+    {
+        let app = app.clone();
+        w.on_agent_edit_policy(move || {
+            // The lists live in the settings file ("agents": {"deny": […], "allow": […]}).
+            app.save_settings();
+            if let Err(e) = open::that_detached(snaptern_core::settings::Settings::path()) {
+                crate::toast::show_error(&format!("Couldn't open the settings file: {e}"));
+            }
+        });
+    }
     let weak = w.as_weak();
     let app2 = app.clone();
     w.on_agent_register(move |id| {
@@ -450,6 +502,7 @@ pub fn connect_settings(app: &Rc<App>, w: &SettingsWindow) {
 
 /// Demo rows for `--screenshots`.
 pub fn demo_settings(w: &SettingsWindow) {
+    set_capture_prefs(w, &snaptern_core::settings::AgentPrefs::default());
     let rows = [
         ("claude-code", "Claude Code", "Can use Snaptern", READY),
         ("codex", "Codex", "Not set up", NOT_SET_UP),

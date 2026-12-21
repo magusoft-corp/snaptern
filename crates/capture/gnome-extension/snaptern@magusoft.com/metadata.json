@@ -1,0 +1,9 @@
+{
+  "uuid": "snaptern@magusoft.com",
+  "name": "Snaptern Capture Helper",
+  "description": "Lets Snaptern list windows, capture a window or area and see mouse clicks on GNOME Wayland, so screenshots and recordings (also requested by AI agents) need no dialog. Installed and managed by Snaptern; only Snaptern itself may call it.",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51", "52"],
+  "session-modes": ["user"],
+  "url": "https://github.com/magusoft-corp/snaptern",
+  "version": 1
+}

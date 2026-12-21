@@ -6,6 +6,7 @@
 
 mod args;
 pub(crate) mod camera;
+pub(crate) mod clicks;
 pub(crate) mod cursor;
 pub(crate) mod keys;
 // Parsers for every platform are kept (and unit-tested) everywhere; each OS uses one.
@@ -13,7 +14,7 @@ pub(crate) mod keys;
 mod devices;
 mod encoder;
 #[cfg(target_os = "linux")]
-mod mutter;
+pub(crate) mod mutter;
 #[cfg(any(test, target_os = "macos", target_os = "windows"))]
 mod native_audio;
 #[cfg(target_os = "linux")]
@@ -890,23 +891,50 @@ fn resolve_x11_with(
 
 /// GNOME without a sandbox records screens and regions through Mutter directly; everything
 /// else (and any Mutter failure) goes through the portal.
+/// GNOME without a sandbox records screens, regions and (with Snaptern's Shell extension)
+/// windows through Mutter directly; everything else (and any Mutter failure) goes through the
+/// portal. Also returns the recorded stage rect when known (for click highlights).
+/// A started cast, its stream, and the recorded stage rect when known.
+#[cfg(target_os = "linux")]
+type OpenedCast = (
+    wayland_cast::Cast,
+    wayland_cast::CastInfo,
+    Option<(i32, i32, i32, i32)>,
+);
+
 #[cfg(target_os = "linux")]
 fn open_cast(
     config: &RecordConfig,
     mode: RecordCursor,
     process: &SharedProcess,
-) -> Result<(wayland_cast::Cast, wayland_cast::CastInfo), CaptureError> {
+    marks: Option<&clicks::ClickMarks>,
+) -> Result<OpenedCast, CaptureError> {
     let window = matches!(config.target, RecordTarget::Window(_));
     if mutter::wanted_here(window) {
-        match open_mutter(config, mode, process) {
+        match open_mutter(config, mode, process, marks) {
             Ok(cast) => return Ok(cast),
             Err(e @ CaptureError::Unsupported(_)) => log::debug!("{e}; using the portal"),
             Err(e) => log::warn!("{e}; using the portal"),
         }
     }
+    if config.no_dialogs && (window || wayland_cast::restore_token(false).is_none()) {
+        // The portal would ask the user to pick the source: never block on a dialog.
+        return Err(CaptureError::PermissionDenied);
+    }
     log::info!("recording through the xdg-desktop-portal screen cast");
     let source = wayland_cast::CastSource::Portal { window };
-    wayland_cast::Cast::start(source, mode, config.fps, Arc::clone(process))
+    let (cast, info) = wayland_cast::Cast::start(
+        source,
+        mode,
+        config.fps,
+        Arc::clone(process),
+        marks.cloned(),
+    )?;
+    let rect = match (info.position, info.logical_size) {
+        (Some((x, y)), Some((w, h))) if !window => Some((x, y, w, h)),
+        _ => None,
+    };
+    Ok((cast, info, rect))
 }
 
 #[cfg(target_os = "linux")]
@@ -914,34 +942,83 @@ fn open_mutter(
     config: &RecordConfig,
     mode: RecordCursor,
     process: &SharedProcess,
-) -> Result<(wayland_cast::Cast, wayland_cast::CastInfo), CaptureError> {
-    let (display, region) = match &config.target {
-        RecordTarget::Display(id) => (*id, None),
-        RecordTarget::Region {
-            display,
-            x,
-            y,
-            width,
-            height,
-        } => (*display, Some((*x, *y, *width, *height))),
-        RecordTarget::Window(_) => return Err(CaptureError::Unsupported("window".into())),
-    };
+    marks: Option<&clicks::ClickMarks>,
+) -> Result<OpenedCast, CaptureError> {
     let conn = mutter::connect()?;
-    let layout = mutter::layout(&conn)?;
-    let d = crate::xcap_backend::displays()?
-        .into_iter()
-        .find(|d| d.id == display)
-        .ok_or_else(|| CaptureError::Other(format!("display {display} not found")))?;
-    let source = mutter::source_for(&layout, &d, region)?;
+    let mut inner = None;
+    let (source, rect) = match &config.target {
+        RecordTarget::Window(id) => {
+            let w = crate::gnome_shell::list_windows()?
+                .into_iter()
+                .find(|w| w.id as u32 == *id)
+                .ok_or_else(|| CaptureError::Other(format!("window {id} not found")))?;
+            // The stream shows the window's buffer, shadows included: keep only the frame.
+            inner = w.frame_in_buffer();
+            (mutter::Source::Window(w.id), (w.x, w.y, w.width, w.height))
+        }
+        target => {
+            let (display, region) = match target {
+                RecordTarget::Display(id) => (*id, None),
+                RecordTarget::Region {
+                    display,
+                    x,
+                    y,
+                    width,
+                    height,
+                } => (*display, Some((*x, *y, *width, *height))),
+                RecordTarget::Window(_) => unreachable!(),
+            };
+            let layout = mutter::layout(&conn)?;
+            let d = crate::wayland::displays()?
+                .into_iter()
+                .find(|d| d.id == display)
+                .ok_or_else(|| CaptureError::Other(format!("display {display} not found")))?;
+            let source = mutter::source_for(&layout, &d, region)?;
+            let rect = match &source {
+                mutter::Source::Area {
+                    x,
+                    y,
+                    width,
+                    height,
+                } => (*x, *y, *width, *height),
+                mutter::Source::Monitor(c) => layout
+                    .monitors
+                    .iter()
+                    .find(|m| m.connectors.contains(c))
+                    .map(|m| (m.x, m.y, m.width as i32, m.height as i32))
+                    .unwrap_or((0, 0, 0, 0)),
+                mutter::Source::Window(_) => unreachable!(),
+            };
+            (source, rect)
+        }
+    };
     log::info!("recording {source:?} through Mutter's screen cast");
-    let source = wayland_cast::CastSource::Mutter { conn, source };
-    wayland_cast::Cast::start(source, mode, config.fps, Arc::clone(process))
+    let source = wayland_cast::CastSource::Mutter {
+        conn,
+        source,
+        inner,
+    };
+    let (cast, info) = wayland_cast::Cast::start(
+        source,
+        mode,
+        config.fps,
+        Arc::clone(process),
+        marks.cloned(),
+    )?;
+    Ok((cast, info, (rect.2 > 0).then_some(rect)))
 }
 
 #[cfg(target_os = "linux")]
 fn resolve_wayland(config: &RecordConfig, process: &SharedProcess) -> Result<Plan, CaptureError> {
     let mode = record_cursor(config);
-    let (cast, info) = open_cast(config, mode, process)?;
+    let marks = config.click_highlights.then(clicks::ClickMarks::default);
+    let (mut cast, info, stage_rect) = open_cast(config, mode, process, marks.as_ref())?;
+    if let Some(marks) = marks {
+        let map = stage_rect.map(|r| clicks::StageMap::for_rect(r, info.width, info.height));
+        cast.clicks = clicks::ClickPoller::source(map, cast.feed.as_ref())
+            .and_then(|source| clicks::ClickPoller::start(source, marks));
+    }
+    let clicks_missing = config.click_highlights && cast.clicks.is_none();
     let mut crop = None;
     if let RecordTarget::Region {
         display,
@@ -952,7 +1029,7 @@ fn resolve_wayland(config: &RecordConfig, process: &SharedProcess) -> Result<Pla
     } = &config.target
         && !info.exact
     {
-        let d = crate::xcap_backend::displays()?
+        let d = crate::wayland::displays()?
             .into_iter()
             .find(|d| d.id == *display);
         // Region offset relative to the captured monitor, in logical units.
@@ -988,6 +1065,13 @@ fn resolve_wayland(config: &RecordConfig, process: &SharedProcess) -> Result<Pla
         crop,
     });
     plan.cursor_in_video = info.cursor == wayland_cast::CastCursor::Embedded;
+    if clicks_missing {
+        plan.warnings.push(
+            "clicks are not highlighted: no click source (install Snaptern's GNOME Shell \
+             extension with `snaptern grant`, or add the user to the input group)"
+                .into(),
+        );
+    }
     if mode == RecordCursor::Editable && info.cursor != wayland_cast::CastCursor::Metadata {
         plan.warnings.push(
             "this compositor doesn't report the cursor separately; it is recorded into the video"

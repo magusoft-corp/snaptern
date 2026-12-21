@@ -371,6 +371,15 @@ export component SettingsWindow inherits Window {
     callback agent-unregister(id: string);
     callback agents-register-all();
     callback copy-agents-snippet();
+    // Agents may capture the screen (screenshots, recordings) without a dialog.
+    in-out property <bool> agent-capture: true;
+    in-out property <bool> agent-redact-passwords: true;
+    in-out property <bool> agent-audit-log: true;
+    // "Apps agents may not capture: 1Password, Bitwarden, … (+3 window rules)"
+    in property <string> agent-deny-summary;
+    callback agent-revoke();
+    callback agent-open-audit-log();
+    callback agent-edit-policy();
 
     // Voice: the ElevenLabs key. 0 checking, 1 none, 2 in the credential store, 3 for this
     // session only, 4 from the environment.
@@ -1438,6 +1447,58 @@ export component SettingsWindow inherits Window {
                                         primary: true;
                                         enabled: root.agents-available && root.agents-pending;
                                         clicked => { root.agents-register-all(); }
+                                    }
+                                }
+                            }
+
+                            if root.section == 6: Group {
+                                title: "Screen capture by agents";
+                                SwitchRow {
+                                    key: "agent-capture";
+                                    label: "Allow agents to take screenshots and record";
+                                    hint: "A red indicator with a Stop button shows while an agent records.";
+                                    checked <=> root.agent-capture;
+                                    toggled(on) => { root.set-bool("agent-capture", on); }
+                                }
+                                Sep { }
+                                SwitchRow {
+                                    key: "agent-redact-passwords";
+                                    label: "Blur password fields";
+                                    enabled: root.agent-capture;
+                                    checked <=> root.agent-redact-passwords;
+                                    toggled(on) => { root.set-bool("agent-redact-passwords", on); }
+                                }
+                                Sep { }
+                                SwitchRow {
+                                    key: "agent-audit-log";
+                                    label: "Keep a log of agent captures";
+                                    checked <=> root.agent-audit-log;
+                                    toggled(on) => { root.set-bool("agent-audit-log", on); }
+                                }
+                                Sep { }
+                                Row {
+                                    key: "agent-deny";
+                                    label: "Never capture";
+                                    hint: root.agent-deny-summary;
+                                    PushButton {
+                                        text: "Edit…";
+                                        clicked => { root.agent-edit-policy(); }
+                                    }
+                                }
+                                Sep { }
+                                Row {
+                                    key: "agent-revoke";
+                                    label: "Access granted with “snaptern grant”";
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        PushButton {
+                                            text: "Show Log";
+                                            clicked => { root.agent-open-audit-log(); }
+                                        }
+                                        PushButton {
+                                            text: "Revoke Access";
+                                            clicked => { root.agent-revoke(); }
+                                        }
                                     }
                                 }
                             }

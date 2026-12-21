@@ -52,7 +52,11 @@ pub(super) fn call_in_subprocess(exe: &Path, tool: &str, args: &Value) -> Value 
     ));
     let _ = std::fs::remove_file(&result_path);
 
-    let spawned = Command::new(exe)
+    let mut command = Command::new(exe);
+    if let Some(client) = super::server::CLIENT.get() {
+        command.env("SNAPTERN_CLIENT", client);
+    }
+    let spawned = command
         .env(WORKER_ENV, tool)
         .env(RESULT_ENV, &result_path)
         .stdin(Stdio::piped())

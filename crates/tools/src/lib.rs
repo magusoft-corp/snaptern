@@ -24,6 +24,9 @@
 //!   (the only operations that go online; they upload nothing without `confirm_upload`).
 //! * `bin/cli.rs`, `bin/mcp.rs` — thin front ends (CLI/MCP agent).
 
+pub mod agent;
+pub mod cli;
+pub mod export;
 pub mod image_ops;
 pub mod spec;
 pub mod video_ops;

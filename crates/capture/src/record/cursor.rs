@@ -345,7 +345,7 @@ impl Source {
 
 /// Mouse buttons read from the input devices: Wayland gives apps no global pointer buttons.
 #[cfg(target_os = "linux")]
-mod evdev {
+pub(crate) mod evdev {
     use super::Edge;
     use std::fs::File;
     use std::io::Read;
@@ -456,7 +456,7 @@ mod evdev {
 }
 
 #[cfg(not(target_os = "linux"))]
-mod evdev {
+pub(crate) mod evdev {
     use super::Edge;
 
     pub(crate) struct Buttons;
