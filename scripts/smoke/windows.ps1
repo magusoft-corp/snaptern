@@ -123,7 +123,7 @@ Shot '2-home'
 # --- 3. Capture: clipboard + corner card, no editor until clicked.
 [System.Windows.Forms.Clipboard]::Clear()
 & $exe screen
-$card = WaitLog 'capture card shown'
+$card = WaitLog 'notice card shown'
 Check ([bool]$card) "capture card shown ($card)"
 Start-Sleep 1
 Shot '3-capture-card'
@@ -170,17 +170,23 @@ function Agent([string[]]$a) {
     try { $body = $text | ConvertFrom-Json } catch { }
     [pscustomobject]@{ Code = $code; Body = $body; Text = $text; Secs = $t.Elapsed.TotalSeconds }
 }
-$targets = Agent @('targets', '--json')
-$win = $targets.Body.windows | Where-Object { $_.title -match 'image1' } | Select-Object -First 1
-Check ([bool]$win) "agent: targets lists the viewer ($($targets.Text))"
+# Agents never capture Snaptern's own windows: use Notepad.
+$notepad = Start-Process notepad -PassThru
+$win = $null
+for ($i = 0; $i -lt 40 -and -not $win; $i++) {
+    Start-Sleep -Milliseconds 500
+    $targets = Agent @('targets', '--json')
+    $win = $targets.Body.windows | Where-Object { $_.title -match 'Notepad' } | Select-Object -First 1
+}
+Check ([bool]$win) "agent: targets lists Notepad ($($targets.Text))"
 $shotPath = Join-Path $out 'agent-window.png'
-$r = Agent @('window', '--target', 'window:image1', '--out', $shotPath, '--no-editor', '--json')
+$r = Agent @('window', '--target', 'window:Notepad', '--out', $shotPath, '--no-editor', '--json')
 Check ($r.Code -eq 0 -and $r.Body.path -eq $shotPath -and (Test-Path $shotPath)) "agent: window screenshot ($($r.Text))"
 Check ($r.Secs -lt 2) "agent: screenshot returned in $([math]::Round($r.Secs, 2)) s"
 $r = Agent @('window', '--target', 'window:no such window 123', '--json')
 Check ($r.Code -eq 4 -and $r.Body.error.code -eq 'target_not_found') "agent: unknown window is target_not_found ($($r.Code))"
 $video = Join-Path $out 'agent.mp4'
-$r = Agent @('record', 'start', '--target', 'window:image1', '--out', $video, '--fps', '30', '--show-clicks', '--max', '8s', '--json')
+$r = Agent @('record', 'start', '--target', 'window:Notepad', '--out', $video, '--fps', '30', '--show-clicks', '--max', '8s', '--json')
 Check ($r.Code -eq 0 -and $r.Body.id -and $r.Body.path -eq $video) "agent: record start ($($r.Text))"
 Check ($r.Secs -lt 2) "agent: record start returned in $([math]::Round($r.Secs, 2)) s"
 $clicks = @()
@@ -203,7 +209,7 @@ Check ($r.Body.duration -ge 7 -and $r.Body.duration -le 9) "agent: recording is 
 $ffmpeg = Join-Path (Split-Path $exe) 'ffmpeg.exe'
 foreach ($c in $clicks) {
     $png = Join-Path $out "agent-click-$([math]::Round($c[0], 1)).png"
-    & $ffmpeg -v error -y -ss ([string]($c[0] + 0.2)) -i $video -frames:v 1 $png
+    & $ffmpeg -v error -y -ss ([string]($c[0] + 0.45)) -i $video -frames:v 1 $png
     $amber = 0
     if (Test-Path $png) {
         $img = [System.Drawing.Bitmap]::FromFile($png)
@@ -222,9 +228,29 @@ $mcpIn = @(
     '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}',
     '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 ) -join "`n"
-$mcpOut = $mcpIn | & $exe mcp 2>$null
-$tools = ($mcpOut | Select-Object -Last 1 | ConvertFrom-Json).result.tools.name
-Check (($tools -contains 'record_start') -and ($tools -contains 'list_targets')) "agent: snaptern mcp lists the agent tools ($($tools.Count))"
+# Started with pipes, as agents start MCP servers (PowerShell's own pipe doesn't feed a
+# GUI-subsystem program).
+$psi = New-Object Diagnostics.ProcessStartInfo $exe, 'mcp'
+$psi.UseShellExecute = $false
+$psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+$mcp = [Diagnostics.Process]::Start($psi)
+$errTask = $mcp.StandardError.ReadToEndAsync()
+$mcp.StandardInput.WriteLine($mcpIn)
+$tools = @(); $mcpOut = @()
+$t = [Diagnostics.Stopwatch]::StartNew()
+while ($t.Elapsed.TotalSeconds -lt 20 -and -not $tools) {
+    $lineTask = $mcp.StandardOutput.ReadLineAsync()
+    if (-not $lineTask.Wait(20000) -or $null -eq $lineTask.Result) { break }
+    $mcpOut += $lineTask.Result
+    try { $m = $lineTask.Result | ConvertFrom-Json; if ($m.id -eq 2) { $tools = $m.result.tools.name } } catch { }
+}
+$mcp.StandardInput.Close()
+if (-not $mcp.WaitForExit(10000)) { $mcp.Kill() }
+$mcpErr = $errTask.Result
+$mcpOut | Set-Content (Join-Path $out 'mcp-stdout.txt'); $mcpErr | Set-Content (Join-Path $out 'mcp-stderr.txt')
+$shown = ($mcpOut -join ' '); $shown = $shown.Substring(0, [math]::Min(300, $shown.Length))
+Check (($tools -contains 'record_start') -and ($tools -contains 'list_targets')) "agent: snaptern mcp lists the agent tools ($($tools.Count); stdout: $shown; stderr: $mcpErr)"
+Stop-Process -Id $notepad.Id -Force -ErrorAction SilentlyContinue
 $audit = Get-ChildItem -Recurse $env:SNAPTERN_DATA_DIR -Filter agent-audit.jsonl -ErrorAction SilentlyContinue | Select-Object -First 1
 Check ($audit -and (Select-String -Path $audit.FullName -Pattern 'record_start' -Quiet)) 'agent: captures are in the audit log'
 

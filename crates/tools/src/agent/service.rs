@@ -791,7 +791,7 @@ fn output(out: Option<&Path>, stem: &str, ext: &str) -> Result<PathBuf, AgentErr
 
 fn windows_listed() -> bool {
     if !snaptern_capture::is_wayland() {
-        return true;
+        return snaptern_capture::has_permission();
     }
     #[cfg(target_os = "linux")]
     {
@@ -809,6 +809,14 @@ fn prepare(
     policy: &Policy,
 ) -> Result<(Resolved, Vec<snaptern_capture::WindowInfo>), AgentError> {
     let parsed = target::parse(text)?;
+    // Without the permission macOS lists no windows and screen captures show only the
+    // wallpaper.
+    #[cfg(target_os = "macos")]
+    if !snaptern_capture::has_permission() {
+        return Err(AgentError::permission(
+            "macOS doesn't allow Snaptern to record the screen yet",
+        ));
+    }
     let displays = snaptern_capture::displays().map_err(capture_error)?;
     let windows = snaptern_capture::windows().unwrap_or_default();
     let resolved = target::resolve(&parsed, &displays, &windows, windows_listed())?;
