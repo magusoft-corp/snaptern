@@ -209,7 +209,7 @@ Check ($r.Body.duration -ge 7 -and $r.Body.duration -le 9) "agent: recording is 
 $ffmpeg = Join-Path (Split-Path $exe) 'ffmpeg.exe'
 foreach ($c in $clicks) {
     $png = Join-Path $out "agent-click-$([math]::Round($c[0], 1)).png"
-    & $ffmpeg -v error -y -ss ([string]($c[0] + 0.2)) -i $video -frames:v 1 $png
+    & $ffmpeg -v error -y -ss ([string]($c[0] + 0.45)) -i $video -frames:v 1 $png
     $amber = 0
     if (Test-Path $png) {
         $img = [System.Drawing.Bitmap]::FromFile($png)
