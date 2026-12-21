@@ -72,7 +72,7 @@ echo "windows: $(windows)"
 
 # --- 4. Capture → clipboard → card → editor.
 "$exe" screen
-if card=$(wait_log 'capture card shown' 40); then
+if card=$(wait_log 'notice card shown' 40); then
     check 0 "capture card shown ($card)"
     sleep 1; shot 4-capture-card
     osascript -e 'clipboard info' | grep -q PNGf

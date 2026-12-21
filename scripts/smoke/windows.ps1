@@ -123,7 +123,7 @@ Shot '2-home'
 # --- 3. Capture: clipboard + corner card, no editor until clicked.
 [System.Windows.Forms.Clipboard]::Clear()
 & $exe screen
-$card = WaitLog 'capture card shown'
+$card = WaitLog 'notice card shown'
 Check ([bool]$card) "capture card shown ($card)"
 Start-Sleep 1
 Shot '3-capture-card'
