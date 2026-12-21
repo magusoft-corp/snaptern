@@ -98,17 +98,19 @@ agent() {
     body=$(tail -1 "$out/agent.out")
 }
 field() { python3 -c "import json,sys; d=json.loads(sys.argv[1] or '{}'); print(eval(sys.argv[2], {}, {'d': d}))" "$body" "$1" 2>/dev/null; }
+# Agents never capture Snaptern's own windows: use a Finder window of the test folder.
+open "$out/images"; sleep 2
 agent targets --json
-bounds=$(field "next((w['bounds'] for w in d.get('windows', []) if 'image1' in w['title']), '')")
-check $([ -n "$bounds" ]; echo $?) "agent: targets lists the viewer ($body)"
-agent window --target window:image1 --out "$out/agent-window.png" --no-editor --json
+bounds=$(field "next((w['bounds'] for w in d.get('windows', []) if w['title'] == 'images'), '')")
+agent window --target 'window:^images$' --out "$out/agent-window.png" --no-editor --json
 if [ "$code" = 3 ]; then
     check $([ "$(field "d['error']['code']")" = permission_required ] && python3 -c "exit($secs >= 2)"; echo $?) \
         "agent: no screen-recording permission → permission_required in $secs s ($body)"
 else
+    check $([ -n "$bounds" ]; echo $?) "agent: targets lists the Finder window"
     check $([ "$code" = 0 ] && [ -s "$out/agent-window.png" ]; echo $?) "agent: window screenshot ($body)"
     check $(python3 -c "exit($secs >= 2)"; echo $?) "agent: screenshot returned in $secs s"
-    agent record start --target window:image1 --out "$out/agent.mp4" --fps 30 --show-clicks --max 8s --json
+    agent record start --target 'window:^images$' --out "$out/agent.mp4" --fps 30 --show-clicks --max 8s --json
     check $([ "$code" = 0 ]; echo $?) "agent: record start ($body)"
     check $(python3 -c "exit($secs >= 2)"; echo $?) "agent: record start returned in $secs s"
     if [ -n "$bounds" ]; then
