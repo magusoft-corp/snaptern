@@ -6,6 +6,7 @@
 
 mod args;
 pub(crate) mod camera;
+#[cfg(target_os = "linux")]
 pub(crate) mod clicks;
 pub(crate) mod cursor;
 pub(crate) mod keys;

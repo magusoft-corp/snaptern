@@ -350,7 +350,8 @@ impl Service {
 
     fn revoke(&self) -> Value {
         self.stop_all();
-        let mut steps = Vec::new();
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut steps: Vec<String> = Vec::new();
         #[cfg(target_os = "linux")]
         {
             if snaptern_capture::gnome_shell::install_dir().is_some_and(|d| d.exists())
