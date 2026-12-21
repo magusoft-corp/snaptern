@@ -64,7 +64,8 @@ On Windows choose **More info › Run anyway**.
 Every package also contains `snaptern-cli` and `snaptern-mcp`.
 The CLI runs captures, web page screenshots, annotations, backdrops, OCR, redaction, screen recordings and video edits from scripts (`snaptern-cli annotate shot.png --spec hero.json`).
 The MCP server lets Claude Code, Codex, Cursor, VS Code and other agents make screenshots, marketing graphics, demo videos and tutorials with captions and music.
-Set it up in one click in **Settings › AI Agents**, or with `snaptern-cli agents register --all`.
+Set it up in one click in **Settings › AI Agents**, or with `snaptern mcp install`.
+After one `snaptern grant`, agents screenshot and record named windows with click highlights without any dialog (`snaptern window --target 'window:"…"' --json`, `snaptern record start|stop`), behind a deny list, password blurring and an audit log.
 See [docs/AUTOMATION.md](docs/AUTOMATION.md) for setup, the spec format and examples.
 
 ## Build from source

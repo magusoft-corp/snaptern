@@ -22,16 +22,24 @@ const SESSION_IFACE: &str = "org.gnome.Mutter.ScreenCast.Session";
 const STREAM_IFACE: &str = "org.gnome.Mutter.ScreenCast.Stream";
 const NODE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Whether the recording of a target may use Mutter directly.
-pub(crate) fn wanted(window: bool, flatpak: bool, snap: bool, force_portal: bool) -> bool {
-    !window && !flatpak && !snap && !force_portal
+/// Whether the recording of a target may use Mutter directly. Windows need their Mutter id,
+/// which only Snaptern's GNOME Shell extension (`shell_windows`) provides.
+pub(crate) fn wanted(
+    window: bool,
+    shell_windows: bool,
+    flatpak: bool,
+    snap: bool,
+    force_portal: bool,
+) -> bool {
+    (!window || shell_windows) && !flatpak && !snap && !force_portal
 }
 
 /// [`wanted`] for this process's environment.
 pub(crate) fn wanted_here(window: bool) -> bool {
     let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
     let force_portal = std::env::var("SNAPTERN_WAYLAND_CAST").is_ok_and(|v| v == "portal");
-    wanted(window, set("FLATPAK_ID"), set("SNAP"), force_portal)
+    let shell = window && crate::gnome_shell::available();
+    wanted(window, shell, set("FLATPAK_ID"), set("SNAP"), force_portal)
 }
 
 /// Mutter's cursor mode and what it gives. Mutter offers all three modes.
@@ -54,6 +62,8 @@ pub(crate) enum Source {
         width: i32,
         height: i32,
     },
+    /// A window by its Mutter id (from the GNOME Shell extension).
+    Window(u64),
 }
 
 /// One logical monitor from `org.gnome.Mutter.DisplayConfig.GetCurrentState`, in stage
@@ -65,6 +75,8 @@ pub(crate) struct LogicalMonitor {
     pub width: u32,
     pub height: u32,
     pub connectors: Vec<String>,
+    pub scale: f64,
+    pub primary: bool,
 }
 
 /// Stage size of a monitor whose current mode is `mode` pixels: the mode in the physical
@@ -210,7 +222,7 @@ pub(crate) fn layout(conn: &Connection) -> Result<Layout, CaptureError> {
         physical,
         monitors: logical
             .into_iter()
-            .map(|(x, y, scale, transform, _, monitors, _)| {
+            .map(|(x, y, scale, transform, primary, monitors, _)| {
                 let connectors: Vec<String> = monitors.into_iter().map(|m| m.0).collect();
                 let mode = connectors
                     .iter()
@@ -223,6 +235,8 @@ pub(crate) fn layout(conn: &Connection) -> Result<Layout, CaptureError> {
                     width,
                     height,
                     connectors,
+                    scale,
+                    primary,
                 }
             })
             .collect(),
@@ -280,6 +294,10 @@ impl Session {
                 width,
                 height,
             } => proxy.call("RecordArea", &(*x, *y, *width, *height, props)),
+            Source::Window(id) => {
+                props.insert("window-id", Value::U64(*id));
+                proxy.call("RecordWindow", &(props,))
+            }
         }
         .map_err(dbus_err)?;
         // Subscribe before Start: the node is announced right after it.
@@ -398,16 +416,20 @@ mod tests {
             width,
             height,
             connectors: vec![connector.into()],
+            scale: 1.0,
+            primary: false,
         }
     }
 
     #[test]
-    fn native_only_for_unsandboxed_screens_and_regions() {
-        assert!(wanted(false, false, false, false));
-        assert!(!wanted(true, false, false, false));
-        assert!(!wanted(false, true, false, false));
-        assert!(!wanted(false, false, true, false));
-        assert!(!wanted(false, false, false, true));
+    fn native_only_for_unsandboxed_screens_regions_and_shell_windows() {
+        assert!(wanted(false, false, false, false, false));
+        assert!(!wanted(true, false, false, false, false));
+        assert!(wanted(true, true, false, false, false));
+        assert!(!wanted(true, true, true, false, false));
+        assert!(!wanted(false, false, true, false, false));
+        assert!(!wanted(false, false, false, true, false));
+        assert!(!wanted(false, false, false, false, true));
     }
 
     #[test]

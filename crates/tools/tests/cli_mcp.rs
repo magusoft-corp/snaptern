@@ -16,6 +16,11 @@ const MCP: &str = env!("CARGO_BIN_EXE_snaptern-mcp");
 const CLI: &str = env!("CARGO_BIN_EXE_snaptern-cli");
 
 const TOOL_NAMES: &[&str] = &[
+    "list_targets",
+    "screenshot",
+    "record_start",
+    "record_stop",
+    "record_status",
     "list_displays",
     "list_windows",
     "take_screenshot",
@@ -36,6 +41,10 @@ const TOOL_NAMES: &[&str] = &[
     "extract_frame",
     "list_voices",
     "replace_voice",
+    "annotate",
+    "redact",
+    "export",
+    "evidence",
 ];
 
 struct Mcp {

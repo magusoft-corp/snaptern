@@ -50,5 +50,9 @@ list_backdrop_presets, padding 48-96, radius 12-16, shadow, and aspect \"16:9\" 
 cut dead time and add timed overlays (callouts, arrows, blur); export mp4 for the web and gif \
 (fps 10-15, size 480-720) for READMEs and chat. extract_frame makes a poster image.
 
-Screen capture and recording need a graphical session and, on macOS, the Screen Recording \
-permission; on Wayland window capture is not available.";
+Capturing what is on screen (no dialogs, nobody needs to click): list_targets, then screenshot \
+or record_start / record_stop with a `target` such as `window:\"Pull request\"` or `app:chrome`. \
+They go through the running Snaptern (started in the tray when needed) and return absolute paths. \
+`permission_required` errors carry a one-line instruction for the user (usually `snaptern grant`); \
+`denied` means the user's policy forbids that window. Then annotate, redact, export, and evidence \
+to build the files for a ticket. Nothing is uploaded; humans decide what to post.";

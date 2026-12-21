@@ -1,7 +1,7 @@
 //! Wayland screenshots through xdg-desktop-portal (one non-interactive desktop screenshot,
 //! cropped per display), with xcap as a fallback for compositors without the portal.
 
-use crate::{CaptureError, DisplayCapture, DisplayInfo, xcap_backend};
+use crate::{CaptureError, DisplayCapture, DisplayInfo, gnome_shell, xcap_backend};
 use image::RgbaImage;
 use std::path::PathBuf;
 
@@ -240,11 +240,118 @@ pub(crate) fn split_desktop(desktop: &RgbaImage, displays: &[DisplayInfo]) -> Ve
         .collect()
 }
 
+/// Windows from Snaptern's GNOME Shell extension (front to back); empty without it.
+pub(crate) fn windows() -> Vec<crate::WindowInfo> {
+    if !gnome_shell::available() {
+        return Vec::new();
+    }
+    let own_pid = std::process::id() as i32;
+    match gnome_shell::list_windows() {
+        Ok(list) => list
+            .into_iter()
+            .filter(|w| !w.minimized && w.pid != own_pid && !crate::is_own_app(&w.app_name))
+            .filter(|w| !crate::is_tiny(w.width.max(0) as u32, w.height.max(0) as u32))
+            .map(|w| crate::WindowInfo {
+                id: w.id as u32,
+                title: w.title,
+                app_name: if w.app_name.is_empty() {
+                    w.wm_class
+                } else {
+                    w.app_name
+                },
+                x: w.x,
+                y: w.y,
+                width: w.width.max(0) as u32,
+                height: w.height.max(0) as u32,
+            })
+            .collect(),
+        Err(e) => {
+            log::warn!("listing windows: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// A window's content through the GNOME Shell extension, with the scale of its pixels.
+pub(crate) fn capture_window(id: u32) -> Result<(RgbaImage, f32), CaptureError> {
+    if !gnome_shell::available() {
+        return Err(CaptureError::Unsupported(
+            "window capture on Wayland needs Snaptern's GNOME Shell extension (run `snaptern grant`)"
+                .into(),
+        ));
+    }
+    let window = gnome_shell::list_windows()?
+        .into_iter()
+        .find(|w| w.id as u32 == id)
+        .ok_or_else(|| CaptureError::Other(format!("window {id} not found")))?;
+    let path = gnome_shell::temp_png();
+    gnome_shell::screenshot_window(window.id, &path)?;
+    let img = gnome_shell::read_and_remove(&path)?;
+    let scale = img.width() as f32 / window.width.max(1) as f32;
+    Ok((img, scale))
+}
+
+/// The whole desktop from the GNOME Shell extension (no permission prompt).
+/// Displays from XWayland (xcap), else from Mutter's display configuration (GNOME without
+/// XWayland, or a process started without `DISPLAY`).
+pub(crate) fn displays() -> Result<Vec<DisplayInfo>, CaptureError> {
+    match xcap_backend::displays() {
+        Ok(d) if !d.is_empty() => Ok(d),
+        other => mutter_displays().or_else(|e| {
+            log::debug!("no displays from Mutter either: {e}");
+            other
+        }),
+    }
+}
+
+fn mutter_displays() -> Result<Vec<DisplayInfo>, CaptureError> {
+    let conn = zbus::blocking::Connection::session()
+        .map_err(|e| CaptureError::Other(format!("session bus: {e}")))?;
+    let layout = crate::record::mutter::layout(&conn)?;
+    if layout.monitors.is_empty() {
+        return Err(CaptureError::Other("Mutter reports no monitors".into()));
+    }
+    let any_primary = layout.monitors.iter().any(|m| m.primary);
+    Ok(layout
+        .monitors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| DisplayInfo {
+            id: i as u32,
+            name: m
+                .connectors
+                .first()
+                .cloned()
+                .unwrap_or_else(|| format!("Display {}", i + 1)),
+            x: m.x,
+            y: m.y,
+            width: m.width,
+            height: m.height,
+            scale_factor: if layout.physical { 1.0 } else { m.scale as f32 },
+            primary: m.primary || (!any_primary && i == 0),
+        })
+        .collect())
+}
+
+fn shell_screenshot() -> Result<RgbaImage, CaptureError> {
+    let path = gnome_shell::temp_png();
+    gnome_shell::screenshot(&path)?;
+    gnome_shell::read_and_remove(&path)
+}
+
 pub(crate) fn capture_all() -> Result<Vec<DisplayCapture>, CaptureError> {
     // Display geometry comes from XWayland/wlr-output; without it the whole desktop
     // becomes a single display.
-    let displays = xcap_backend::displays().ok().filter(|d| !d.is_empty());
-    match portal_screenshot() {
+    let displays = displays().ok().filter(|d| !d.is_empty());
+    let shot = if gnome_shell::available() {
+        shell_screenshot().or_else(|e| {
+            log::warn!("GNOME Shell helper screenshot failed ({e}); using the portal");
+            portal_screenshot()
+        })
+    } else {
+        portal_screenshot()
+    };
+    match shot {
         Ok(desktop) => Ok(match displays {
             Some(displays) => split_desktop(&desktop, &displays),
             None => vec![DisplayCapture {

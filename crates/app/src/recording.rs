@@ -185,6 +185,8 @@ pub fn prepare(app: &Rc<App>, target: RecordTarget) -> Option<Prepared> {
         show_cursor: true,
         cursor: Some(settings.record_cursor),
         output: output.clone(),
+        click_highlights: false,
+        no_dialogs: false,
     };
     match Recorder::prepare(config) {
         Ok(recording) => {

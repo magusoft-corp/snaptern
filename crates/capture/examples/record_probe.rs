@@ -52,6 +52,8 @@ fn main() {
             _ => None,
         },
         output: out.clone(),
+        click_highlights: false,
+        no_dialogs: false,
     })
     .unwrap();
     println!("started in {:?} ({})", t.elapsed(), rec.encoder_name());

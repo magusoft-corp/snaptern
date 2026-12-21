@@ -225,6 +225,7 @@ pub fn render_all(dir: &Path) -> anyhow::Result<()> {
     }
     if include("other") {
         crate::recording::shots(&app, &mut shot);
+        crate::agent_host::shots(&app, &mut shot);
         crate::settings_window::shots(&app, &mut shot);
         crate::pin::shots(&app, &mut shot);
         crate::nearby::shots(&app, &mut shot);

@@ -19,6 +19,8 @@ fn screen_config(output: &Path) -> RecordConfig {
         show_cursor: false,
         cursor: Some(RecordCursor::Hidden),
         output: output.to_path_buf(),
+        click_highlights: false,
+        no_dialogs: false,
     }
 }
 

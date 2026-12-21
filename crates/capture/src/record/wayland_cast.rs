@@ -3,6 +3,7 @@
 //! segment's stdin at a steady frame rate. The session outlives pause/resume segments.
 
 use super::SharedProcess;
+use super::clicks::{self, ClickMarks, ClickPoller};
 use super::cursor::{CursorFeed, FeedState, shape_from_bitmap};
 use super::mutter;
 use crate::wayland::portal_err;
@@ -120,6 +121,8 @@ pub(crate) enum CastSource {
     Mutter {
         conn: zbus::blocking::Connection,
         source: mutter::Source,
+        /// The part of the (cropped) frames to keep, as fractions `(x, y, width, height)`.
+        inner: Option<(f64, f64, f64, f64)>,
     },
 }
 
@@ -142,6 +145,8 @@ pub(crate) struct Cast {
     ended: Arc<SourceEnd>,
     /// Cursor position and shape from the stream metadata (metadata mode only).
     pub feed: Option<CursorFeed>,
+    /// Collects the clicks drawn into the frames (click highlights only).
+    pub clicks: Option<ClickPoller>,
 }
 
 impl Cast {
@@ -154,8 +159,10 @@ impl Cast {
         cursor: RecordCursor,
         fps: u32,
         sink: SharedProcess,
+        marks: Option<ClickMarks>,
     ) -> Result<(Cast, CastInfo), CaptureError> {
         let ended = Arc::new(SourceEnd::default());
+        let mut inner = None;
         let (session, fd, node, mode, position, logical_size, exact) = match source {
             CastSource::Portal { window } => {
                 let (proxy, session, stream, fd, mode) =
@@ -178,7 +185,12 @@ impl Cast {
                     false,
                 )
             }
-            CastSource::Mutter { conn, source } => {
+            CastSource::Mutter {
+                conn,
+                source,
+                inner: keep,
+            } => {
+                inner = keep;
                 let (code, mode) = mutter::cursor_mode(cursor);
                 let (session, node) =
                     mutter::Session::open(conn, &source, code, Arc::clone(&ended))?;
@@ -203,7 +215,7 @@ impl Cast {
                     quit: quit_rx,
                     ended: Arc::clone(&pw_ended),
                 };
-                if let Err(e) = run_pipewire(fd, node, fps, channels, pw_feed) {
+                if let Err(e) = run_pipewire(fd, node, fps, channels, pw_feed, inner) {
                     log::error!("PipeWire stream failed: {e}");
                     pw_ended.end();
                 }
@@ -219,6 +231,7 @@ impl Cast {
             writer: None,
             ended: Arc::clone(&ended),
             feed,
+            clicks: None,
         };
         let (width, height, format) = match format_rx.recv_timeout(Duration::from_secs(10)) {
             Ok(f) => f,
@@ -235,10 +248,17 @@ impl Cast {
             VideoFormat::BGRA => "bgra",
             _ => "rgba",
         };
+        let overlay = marks.map(|marks| Overlay {
+            marks,
+            width: width as usize,
+            bgr: pix_fmt.starts_with("bgr"),
+        });
         cast.writer = Some(
             std::thread::Builder::new()
                 .name("cast-writer".into())
-                .spawn(move || write_frames(frame_rx, recycle_tx, sink, fps, writer_stop, ended))
+                .spawn(move || {
+                    write_frames(frame_rx, recycle_tx, sink, fps, writer_stop, ended, overlay)
+                })
                 .map_err(|e| CaptureError::Other(e.to_string()))?,
         );
         let info = CastInfo {
@@ -259,6 +279,7 @@ impl Cast {
     }
 
     pub fn stop(&mut self) {
+        self.clicks = None;
         self.writer_stop.store(true, Ordering::Relaxed);
         let _ = self.quit.send(());
         if let Some(t) = self.pw_thread.take() {
@@ -406,6 +427,8 @@ async fn open_portal(window: bool, cursor: RecordCursor) -> Result<Portal, Captu
 struct Receiving {
     info: VideoInfoRaw,
     target: Option<(u32, u32)>,
+    /// The size negotiated; the output size is fixed by the first frame (its crop region).
+    negotiated: Option<(u32, u32)>,
     format_tx: Option<mpsc::Sender<(u32, u32, VideoFormat)>>,
     frames: SyncSender<Vec<u8>>,
     recycle: Receiver<Vec<u8>>,
@@ -456,6 +479,7 @@ fn run_pipewire(
     fps: u32,
     channels: Channels,
     cursor: Option<CursorFeed>,
+    inner: Option<(f64, f64, f64, f64)>,
 ) -> Result<(), CaptureError> {
     use pipewire::context::ContextRc;
     use pipewire::keys::{MEDIA_CATEGORY, MEDIA_ROLE, MEDIA_TYPE};
@@ -486,6 +510,7 @@ fn run_pipewire(
     let state = Receiving {
         info: VideoInfoRaw::default(),
         target: None,
+        negotiated: None,
         format_tx: Some(channels.format),
         frames: channels.frames,
         recycle: channels.recycle,
@@ -519,27 +544,26 @@ fn run_pipewire(
             if st.info.parse(param).is_err() {
                 return;
             }
+            // Window streams are as large as a monitor and show the window in the crop
+            // region; the cursor comes as metadata when asked for.
+            let mut metas = vec![meta_param(spa_sys::SPA_META_VideoCrop, None)];
             if st.cursor.is_some() {
-                match cursor_meta_param() {
-                    Ok(bytes) => {
-                        if let Some(pod) = Pod::from_bytes(&bytes)
-                            && let Err(e) = stream.update_params(&mut [pod])
-                        {
-                            log::warn!("PipeWire: cursor metadata not requested: {e}");
-                        }
-                    }
-                    Err(e) => log::warn!("PipeWire: {e}"),
-                }
+                metas.push(cursor_meta_param());
+            }
+            let metas: Vec<Vec<u8>> = metas
+                .into_iter()
+                .filter_map(|m| m.map_err(|e| log::warn!("PipeWire: {e}")).ok())
+                .collect();
+            let mut pods: Vec<&Pod> = metas.iter().filter_map(|b| Pod::from_bytes(b)).collect();
+            if let Err(e) = stream.update_params(&mut pods) {
+                log::warn!("PipeWire: metadata not requested: {e}");
             }
             let size = st.info.size();
-            if st.target.is_none() && size.width > 0 && size.height > 0 {
-                st.target = Some((size.width, size.height));
-                if let Some(tx) = st.format_tx.take() {
-                    let _ = tx.send((size.width, size.height, st.info.format()));
-                }
+            if size.width > 0 && size.height > 0 {
+                st.negotiated = Some((size.width, size.height));
             }
         })
-        .process(|stream, st| {
+        .process(move |stream, st| {
             // SAFETY: the buffer is dequeued from this stream, read while dequeued and
             // queued back by the guard before the callback returns.
             let raw = unsafe { stream.dequeue_raw_buffer() };
@@ -564,7 +588,25 @@ fn run_pipewire(
                     }
                 }
             }
-            let Some((tw, th)) = st.target else { return };
+            let crop = raw_slice(buffer.metas, buffer.n_metas)
+                .iter()
+                .find(|m| m.type_ == spa_sys::SPA_META_VideoCrop)
+                .and_then(|m| parse_crop(raw_slice(m.data as *const u8, m.size)));
+            let Some((nw, nh)) = st.negotiated else {
+                return;
+            };
+            let region = crop
+                .filter(|&(x, y, w, h)| x >= 0 && y >= 0 && w > 0 && h > 0)
+                .map(|(x, y, w, h)| {
+                    let x = (x as u32).min(nw.saturating_sub(1));
+                    let y = (y as u32).min(nh.saturating_sub(1));
+                    (x, y, w.min(nw - x), h.min(nh - y))
+                })
+                .unwrap_or((0, 0, nw, nh));
+            let region = match inner {
+                Some(part) => inner_region(region, part),
+                None => region,
+            };
             // Some producers send cursor-only buffers without pixels.
             let Some(d) = raw_slice(buffer.datas, buffer.n_datas).first() else {
                 return;
@@ -576,15 +618,32 @@ fn run_pipewire(
             if chunk.size == 0 || chunk.flags & spa_sys::SPA_CHUNK_FLAG_CORRUPTED as i32 != 0 {
                 return;
             }
+            if st.target.is_none() {
+                log::debug!(
+                    "first frame: {}x{} negotiated, crop {crop:?}, metas {:?}",
+                    nw,
+                    nh,
+                    raw_slice(buffer.metas, buffer.n_metas)
+                        .iter()
+                        .map(|m| m.type_)
+                        .collect::<Vec<_>>()
+                );
+                // Even sizes for the encoder (yuv420p).
+                let (w, h) = ((region.2 & !1).max(2), (region.3 & !1).max(2));
+                st.target = Some((w, h));
+                if let Some(tx) = st.format_tx.take() {
+                    let _ = tx.send((w, h, st.info.format()));
+                }
+            }
+            let Some((tw, th)) = st.target else { return };
             let data = raw_slice(d.data as *const u8, d.maxsize);
-            let size = st.info.size();
-            let (sw, sh) = (size.width as usize, size.height as usize);
-            let offset = chunk.offset as usize;
+            let (sw, sh) = (region.2 as usize, region.3 as usize);
             let stride = if chunk.stride > 0 {
                 chunk.stride as usize
             } else {
-                sw * 4
+                st.negotiated.map_or(sw, |n| n.0 as usize) * 4
             };
+            let offset = chunk.offset as usize + region.1 as usize * stride + region.0 as usize * 4;
             let (tw, th) = (tw as usize, th as usize);
             let mut buf = st.recycle.try_recv().unwrap_or_default();
             buf.resize(tw * th * 4, 0);
@@ -701,8 +760,28 @@ const fn cursor_meta_size(w: i32, h: i32) -> i32 {
 
 /// The `SPA_PARAM_Meta` pod asking the producer for cursor metadata.
 fn cursor_meta_param() -> Result<Vec<u8>, CaptureError> {
+    meta_param(
+        spa_sys::SPA_META_Cursor,
+        Some((
+            cursor_meta_size(64, 64),
+            cursor_meta_size(1, 1),
+            cursor_meta_size(1024, 1024),
+        )),
+    )
+}
+
+/// A `SPA_PARAM_Meta` pod asking for metadata `kind`: a fixed-size block, or a size range
+/// `(default, min, max)`.
+fn meta_param(kind: u32, range: Option<(i32, i32, i32)>) -> Result<Vec<u8>, CaptureError> {
     use pipewire::spa::pod::{ChoiceValue, Property, PropertyFlags, Value};
     use pipewire::spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Id};
+    let size = match range {
+        Some((default, min, max)) => Value::Choice(ChoiceValue::Int(Choice(
+            ChoiceFlags::empty(),
+            ChoiceEnum::Range { default, min, max },
+        ))),
+        None => Value::Int(VIDEO_CROP_SIZE as i32),
+    };
     let obj = pod::Object {
         type_: SpaTypes::ObjectParamMeta.as_raw(),
         id: ParamType::Meta.as_raw(),
@@ -710,19 +789,12 @@ fn cursor_meta_param() -> Result<Vec<u8>, CaptureError> {
             Property {
                 key: spa_sys::SPA_PARAM_META_type,
                 flags: PropertyFlags::empty(),
-                value: Value::Id(Id(spa_sys::SPA_META_Cursor)),
+                value: Value::Id(Id(kind)),
             },
             Property {
                 key: spa_sys::SPA_PARAM_META_size,
                 flags: PropertyFlags::empty(),
-                value: Value::Choice(ChoiceValue::Int(Choice(
-                    ChoiceFlags::empty(),
-                    ChoiceEnum::Range {
-                        default: cursor_meta_size(64, 64),
-                        min: cursor_meta_size(1, 1),
-                        max: cursor_meta_size(1024, 1024),
-                    },
-                ))),
+                value: size,
             },
         ],
     };
@@ -732,6 +804,32 @@ fn cursor_meta_param() -> Result<Vec<u8>, CaptureError> {
             .0
             .into_inner(),
     )
+}
+
+/// The `part` (fractions of it) of `region`, clipped to it; `region` itself when empty.
+fn inner_region(region: (u32, u32, u32, u32), part: (f64, f64, f64, f64)) -> (u32, u32, u32, u32) {
+    let (x, y, w, h) = region;
+    let px = |f: f64, of: u32| (f * of as f64).round().clamp(0.0, of as f64) as u32;
+    let (ix, iy) = (px(part.0, w), px(part.1, h));
+    let (iw, ih) = (px(part.2, w).min(w - ix), px(part.3, h).min(h - iy));
+    if iw == 0 || ih == 0 {
+        return region;
+    }
+    (x + ix, y + iy, iw, ih)
+}
+
+/// `sizeof(struct spa_meta_region)`: x, y (i32), width, height (u32).
+const VIDEO_CROP_SIZE: usize = 16;
+
+/// The `SPA_META_VideoCrop` region `(x, y, width, height)`; `None` when absent or empty.
+fn parse_crop(bytes: &[u8]) -> Option<(i32, i32, u32, u32)> {
+    if bytes.len() < VIDEO_CROP_SIZE {
+        return None;
+    }
+    let i = |o: usize| i32::from_ne_bytes(bytes[o..o + 4].try_into().unwrap_or_default());
+    let u = |o: usize| u32::from_ne_bytes(bytes[o..o + 4].try_into().unwrap_or_default());
+    let (w, h) = (u(8), u(12));
+    (w > 0 && h > 0).then(|| (i(0), i(4), w, h))
 }
 
 /// `sizeof(struct spa_meta_cursor)`: id, flags, position, hotspot, bitmap_offset.
@@ -835,6 +933,13 @@ pub(crate) fn parse_cursor_meta(b: &[u8]) -> Option<CursorUpdate> {
 /// Writes the newest frame into the current ffmpeg segment `fps` times per second
 /// (repeating the last frame when the compositor sends none, e.g. a static screen).
 /// Nothing is written while no segment runs (paused, or prepared but not started).
+/// Click highlights drawn over the frames.
+struct Overlay {
+    marks: ClickMarks,
+    width: usize,
+    bgr: bool,
+}
+
 fn write_frames(
     frames: Receiver<Vec<u8>>,
     recycle: SyncSender<Vec<u8>>,
@@ -842,9 +947,11 @@ fn write_frames(
     fps: u32,
     stop: Arc<AtomicBool>,
     ended: Arc<SourceEnd>,
+    overlay: Option<Overlay>,
 ) {
     let interval = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
     let mut latest: Option<Vec<u8>> = None;
+    let mut scratch: Vec<u8> = Vec::new();
     let mut next = Instant::now();
     let keep = |frame: Vec<u8>, latest: &mut Option<Vec<u8>>| {
         if let Some(old) = latest.replace(frame) {
@@ -873,7 +980,19 @@ fn write_frames(
         if next < now {
             next = now + interval;
         }
-        let Some(frame) = &latest else { continue };
+        let Some(mut frame) = latest.as_deref() else {
+            continue;
+        };
+        if let Some(o) = &overlay {
+            let now = Instant::now();
+            let live = clicks::live(&o.marks, now);
+            if !live.is_empty() {
+                scratch.clear();
+                scratch.extend_from_slice(frame);
+                clicks::draw(&mut scratch, o.width, &live, now, o.bgr);
+                frame = &scratch;
+            }
+        }
         // Write through a duplicate of the pipe so a stalled ffmpeg never holds the process
         // lock; the segment's end of input only arrives once the duplicate is dropped.
         let pipe = {
@@ -1050,6 +1169,33 @@ mod tests {
             Some(CastCursor::Hidden)
         );
         assert_eq!(pick(RecordCursor::Baked, CursorMode::HIDDEN), None);
+    }
+
+    #[test]
+    fn keeps_the_frame_inside_the_buffer() {
+        let part = (12.0 / 1000.0, 10.0 / 640.0, 976.0 / 1000.0, 615.0 / 640.0);
+        assert_eq!(inner_region((0, 0, 1000, 640), part), (12, 10, 976, 615));
+        // HiDPI: the stream has twice the pixels.
+        assert_eq!(inner_region((0, 0, 2000, 1280), part), (24, 20, 1952, 1230));
+        assert_eq!(
+            inner_region((0, 0, 100, 100), (0.0, 0.0, 0.0, 0.0)),
+            (0, 0, 100, 100)
+        );
+    }
+
+    #[test]
+    fn crop_region_parses() {
+        let mut b = Vec::new();
+        for v in [12i32, 10] {
+            b.extend_from_slice(&v.to_ne_bytes());
+        }
+        for v in [976u32, 615] {
+            b.extend_from_slice(&v.to_ne_bytes());
+        }
+        assert_eq!(parse_crop(&b), Some((12, 10, 976, 615)));
+        assert_eq!(parse_crop(&b[..8]), None);
+        assert_eq!(parse_crop(&[0; 16]), None);
+        assert!(meta_param(spa_sys::SPA_META_VideoCrop, None).is_ok());
     }
 
     #[test]

@@ -639,6 +639,9 @@ fn connect(app: &Rc<App>, ui: &Rc<SettingsUi>) {
                     "record-keystrokes" => s.record_keystrokes = value,
                     "ocr-join-lines" => s.ocr_join_lines = value,
                     "open-received" => s.sharing.open_received = value,
+                    "agent-capture" => s.agents.capture = value,
+                    "agent-redact-passwords" => s.agents.redact_passwords = value,
+                    "agent-audit-log" => s.agents.audit_log = value,
                     other => log::warn!("unknown setting {other}"),
                 }
             }

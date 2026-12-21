@@ -845,6 +845,19 @@ pub struct RedactParams {
     /// Extra texts to hide (case-insensitive).
     #[serde(default)]
     pub texts: Vec<String>,
+    /// Regular expressions; matching text found by OCR is hidden (case-insensitive).
+    #[serde(default)]
+    pub patterns: Vec<String>,
+    /// Rectangles `[x, y, width, height]` (image pixels) to hide as they are.
+    #[serde(default)]
+    pub rects: Vec<[f32; 4]>,
+    /// Also hide password fields (masked •••• text, or the value next to a Password label).
+    #[serde(default)]
+    pub passwords: bool,
+    /// When set, only `texts`, `patterns`, `rects` and `passwords` are hidden (no automatic
+    /// emails, phone numbers…). Default false.
+    #[serde(default)]
+    pub only_listed: bool,
     /// "blur", "pixelate" or "redact" (solid box, default).
     #[serde(default)]
     pub style: Option<String>,
@@ -887,17 +900,69 @@ pub fn redact(params: &RedactParams) -> anyhow::Result<RedactResult> {
     if !matches!(style.as_str(), "blur" | "pixelate" | "redact") {
         bail!("unknown style {style:?} (blur, pixelate or redact)");
     }
-    let image = load_image(&params.input)?;
-    let lines = recognize(&image)?;
-    let mut hidden: Vec<TextBox> = snaptern_ml::find_sensitive(&lines)
-        .into_iter()
-        .filter(|m| kinds.contains(&m.kind))
-        .map(|m| TextBox {
-            text: m.text,
-            rect: xywh(m.bbox),
-            confidence: 1.0,
+    let patterns: Vec<regex::Regex> = params
+        .patterns
+        .iter()
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| {
+            regex::RegexBuilder::new(p)
+                .case_insensitive(true)
+                .build()
+                .map_err(|e| anyhow!("invalid pattern {p:?}: {e}"))
         })
-        .collect();
+        .collect::<anyhow::Result<_>>()?;
+    let image = load_image(&params.input)?;
+    let needs_ocr =
+        !params.only_listed || !params.texts.is_empty() || !patterns.is_empty() || params.passwords;
+    let lines = if needs_ocr {
+        recognize(&image)?
+    } else {
+        Vec::new()
+    };
+    let mut hidden: Vec<TextBox> = if params.only_listed {
+        Vec::new()
+    } else {
+        snaptern_ml::find_sensitive(&lines)
+            .into_iter()
+            .filter(|m| kinds.contains(&m.kind))
+            .map(|m| TextBox {
+                text: m.text,
+                rect: xywh(m.bbox),
+                confidence: 1.0,
+            })
+            .collect()
+    };
+    for re in &patterns {
+        for line in &lines {
+            for m in re.find_iter(&line.text) {
+                for rect in spec::find_text(std::slice::from_ref(line), m.as_str()) {
+                    hidden.push(TextBox {
+                        text: m.as_str().to_string(),
+                        rect: xywh(rect),
+                        confidence: line.confidence,
+                    });
+                }
+            }
+        }
+    }
+    if params.passwords {
+        for rect in crate::agent::redact::password_boxes(&lines) {
+            hidden.push(TextBox {
+                text: "password".into(),
+                rect: xywh(rect),
+                confidence: 1.0,
+            });
+        }
+    }
+    for r in &params.rects {
+        if r[2] > 0.0 && r[3] > 0.0 {
+            hidden.push(TextBox {
+                text: String::new(),
+                rect: *r,
+                confidence: 1.0,
+            });
+        }
+    }
     for query in params.texts.iter().filter(|t| !t.trim().is_empty()) {
         for line in &lines {
             for rect in spec::find_text(std::slice::from_ref(line), query) {

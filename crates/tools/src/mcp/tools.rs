@@ -1,5 +1,6 @@
 //! The MCP tools: name, description, input schema and how to run each operation.
 
+use crate::agent::{self, Op, RecordStartArgs, ScreenshotArgs};
 use crate::{image_ops, spec, video_ops, voice_ops};
 use base64::Engine;
 use schemars::JsonSchema;
@@ -185,7 +186,146 @@ fn video(result: video_ops::VideoResult) -> anyhow::Result<Output> {
     })
 }
 
+/// Sends a request to the running Snaptern (started in the tray when needed). Errors keep
+/// their stable code so agents can react (`permission_required`, `target_not_found`, `busy`…).
+fn agent_call(op: Op) -> anyhow::Result<Value> {
+    agent::client::request(op).map_err(|e| {
+        let mut message = format!("{}: {}", e.code.as_str(), e.message);
+        if let Some(hint) = &e.hint {
+            message.push_str(&format!("\nhint: {hint}"));
+        }
+        anyhow::anyhow!(message)
+    })
+}
+
+/// `screenshot` tool input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AgentScreenshotParams {
+    /// What to capture: `screen` / `screen:N`, `window:"<title regex>"`, `window-id:N`,
+    /// `app:<name>` or `rect:x,y,w,h` (see list_targets).
+    pub target: String,
+    /// Absolute output path (.png, .jpg, .webp…); default: the Snaptern output folder.
+    #[serde(default)]
+    pub out: Option<PathBuf>,
+    /// Drop shadow around window captures.
+    #[serde(default)]
+    pub shadow: bool,
+}
+
+/// `record_start` tool input.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AgentRecordParams {
+    /// Same forms as for `screenshot`.
+    pub target: String,
+    /// Absolute output path (.mp4); default: the Snaptern output folder.
+    #[serde(default)]
+    pub out: Option<PathBuf>,
+    /// Frames per second (default 30).
+    #[serde(default)]
+    pub fps: Option<u32>,
+    /// Draw a ring at every mouse click.
+    #[serde(default)]
+    pub show_clicks: bool,
+    /// Stop by itself after this many seconds (default 120, at most 3600).
+    #[serde(default)]
+    pub max_secs: Option<f64>,
+}
+
+/// `record_stop` / `record_status` input.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct AgentIdParams {
+    /// Recording id from record_start; may be omitted when only one runs.
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
 pub static TOOLS: &[Tool] = &[
+    Tool {
+        name: "list_targets",
+        title: "List capture targets",
+        description: "Screens and windows you may capture, each with a ready `target` string \
+            for screenshot and record_start (e.g. `window:\"^Pull request\"`, `app:chrome`, \
+            `screen:0`), title, app and bounds. Windows the user's policy denies are marked \
+            `allowed: false`.",
+        read_only: true,
+        open_world: false,
+        schema: schema::<NoParams>,
+        run: |a| {
+            parse::<NoParams>(a)?;
+            plain(agent_call(Op::ListTargets)?)
+        },
+    },
+    Tool {
+        name: "screenshot",
+        title: "Screenshot",
+        description: "Saves a screenshot of a screen, a window (by title regex, app or id) or \
+            a rectangle without any dialog and returns its absolute `path`. Password fields \
+            are blurred by default. Fails fast with `permission_required` (and a one-line \
+            instruction for the user) when access was never granted.",
+        read_only: false,
+        open_world: false,
+        schema: schema::<AgentScreenshotParams>,
+        run: |a| {
+            let p: AgentScreenshotParams = parse(a)?;
+            let json = agent_call(Op::Screenshot(ScreenshotArgs {
+                target: p.target,
+                out: p.out,
+                shadow: p.shadow,
+            }))?;
+            let preview = json["path"].as_str().map(PathBuf::from);
+            Ok(Output {
+                json,
+                preview: preview.map_or(Preview::None, Preview::Image),
+            })
+        },
+    },
+    Tool {
+        name: "record_start",
+        title: "Start recording",
+        description: "Starts recording a screen, window or rectangle to MP4 and returns at \
+            once with `{id, path}`; the user sees a recording indicator. Do the steps to show, \
+            then call record_stop. `show_clicks` draws a ring at each click. Stops by itself \
+            after `max_secs` (default 120).",
+        read_only: false,
+        open_world: false,
+        schema: schema::<AgentRecordParams>,
+        run: |a| {
+            let p: AgentRecordParams = parse(a)?;
+            plain(agent_call(Op::RecordStart(RecordStartArgs {
+                target: p.target,
+                out: p.out,
+                fps: p.fps,
+                show_clicks: p.show_clicks,
+                max_secs: p.max_secs,
+            }))?)
+        },
+    },
+    Tool {
+        name: "record_stop",
+        title: "Stop recording",
+        description: "Stops a recording and returns `{path, duration, size}` once the MP4 is \
+            finished.",
+        read_only: false,
+        open_world: false,
+        schema: schema::<AgentIdParams>,
+        run: |a| {
+            let p: AgentIdParams = parse(a)?;
+            plain(agent_call(Op::RecordStop { id: p.id })?)
+        },
+    },
+    Tool {
+        name: "record_status",
+        title: "Recording status",
+        description: "Running and finished agent recordings with id, state, path and elapsed \
+            seconds.",
+        read_only: true,
+        open_world: false,
+        schema: schema::<AgentIdParams>,
+        run: |a| {
+            let p: AgentIdParams = parse(a)?;
+            plain(agent_call(Op::RecordStatus { id: p.id })?)
+        },
+    },
     Tool {
         name: "list_displays",
         title: "List displays",
@@ -454,6 +594,57 @@ pub static TOOLS: &[Tool] = &[
         open_world: true,
         schema: schema::<voice_ops::ReplaceVoiceParams>,
         run: |a| plain(voice_ops::replace_voice(&parse(a)?)?),
+    },
+    Tool {
+        name: "annotate",
+        title: "Annotate",
+        description: "Same as annotate_image: draws arrows, boxes, step numbers, captions, \
+            blur… (`spec.annotations`) on an existing image and returns the new file's path.",
+        read_only: false,
+        open_world: false,
+        schema: schema::<image_ops::AnnotateParams>,
+        run: |a| image(image_ops::annotate(&parse(a)?)?),
+    },
+    Tool {
+        name: "redact",
+        title: "Redact",
+        description: "Hides parts of an image: `rects` ([x, y, width, height] px), `patterns` \
+            (regexes matched against OCR text), `texts`, `passwords` (password fields) and, \
+            unless `only_listed`, emails, phone/card/IBAN numbers and IP addresses. Returns \
+            the new path and the boxes hidden.",
+        read_only: false,
+        open_world: false,
+        schema: schema::<image_ops::RedactParams>,
+        run: |a| {
+            let result = image_ops::redact(&parse(a)?)?;
+            let path = result.image.path.clone();
+            Ok(Output {
+                json: serde_json::to_value(result)?,
+                preview: Preview::Image(path),
+            })
+        },
+    },
+    Tool {
+        name: "export",
+        title: "Export video",
+        description: "Converts a recording to mp4, webm, gif or webp with optional trim \
+            (`start`/`end` seconds), `speed` (e.g. 2 = twice as fast), `width` and `fps`. \
+            Returns the new file's absolute path.",
+        read_only: false,
+        open_world: false,
+        schema: schema::<crate::export::ExportParams>,
+        run: |a| video(crate::export::export(&parse(a)?)?),
+    },
+    Tool {
+        name: "evidence",
+        title: "Evidence for a ticket",
+        description: "Collects screenshots and recordings into a numbered set (01-….png, …), \
+            one clip.mp4 and summary.md (Markdown to paste under a Jira or GitHub issue). \
+            `steps`: [{title, screenshot | recording, note}]. Writes local files only.",
+        read_only: false,
+        open_world: false,
+        schema: schema::<agent::evidence::EvidenceParams>,
+        run: |a| plain(agent::evidence::build(&parse(a)?)?),
     },
 ];
 

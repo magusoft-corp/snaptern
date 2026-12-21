@@ -15,15 +15,18 @@ fn main() {
                 println!(
                     "snaptern-mcp {}\nSnaptern Model Context Protocol server (stdio).\n\n\
                      Usage: snaptern-mcp\n\n\
-                     Register it with your AI agents: snaptern-cli agents register --all\n\
+                     Register it with your AI agents: snaptern mcp install\n\
                      Outputs go to $SNAPTERN_OUTPUT_DIR (default: <Pictures>/Snaptern Agent).",
                     env!("CARGO_PKG_VERSION")
                 );
                 return;
             }
             _ => {
-                eprintln!("snaptern-mcp: unexpected argument {arg:?} (try --help)");
-                std::process::exit(2);
+                // `--expect VERSION`, `install …`: the same as `snaptern mcp …`.
+                let args: Vec<String> = std::iter::once("mcp".to_string())
+                    .chain(std::env::args().skip(1))
+                    .collect();
+                std::process::exit(snaptern_tools::agent::cli::run(&args));
             }
         }
     }

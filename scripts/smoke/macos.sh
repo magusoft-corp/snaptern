@@ -89,6 +89,47 @@ else
     shot 4-permission
 fi
 
+# --- 5. AI agents: CLI and MCP against the viewer window, no dialog, JSON paths. Without
+# screen-recording permission they must fail fast with permission_required instead.
+agent() {
+    local t0; t0=$(python3 -c 'import time; print(time.time())')
+    "$exe" "$@" > "$out/agent.out" 2>/dev/null; code=$?
+    secs=$(python3 -c "import time; print(round(time.time() - $t0, 2))")
+    body=$(tail -1 "$out/agent.out")
+}
+field() { python3 -c "import json,sys; d=json.loads(sys.argv[1] or '{}'); print(eval(sys.argv[2], {}, {'d': d}))" "$body" "$1" 2>/dev/null; }
+agent targets --json
+bounds=$(field "next((w['bounds'] for w in d.get('windows', []) if 'image1' in w['title']), '')")
+check $([ -n "$bounds" ]; echo $?) "agent: targets lists the viewer ($body)"
+agent window --target window:image1 --out "$out/agent-window.png" --no-editor --json
+if [ "$code" = 3 ]; then
+    check $([ "$(field "d['error']['code']")" = permission_required ] && python3 -c "exit($secs >= 2)"; echo $?) \
+        "agent: no screen-recording permission → permission_required in $secs s ($body)"
+else
+    check $([ "$code" = 0 ] && [ -s "$out/agent-window.png" ]; echo $?) "agent: window screenshot ($body)"
+    check $(python3 -c "exit($secs >= 2)"; echo $?) "agent: screenshot returned in $secs s"
+    agent record start --target window:image1 --out "$out/agent.mp4" --fps 30 --show-clicks --max 8s --json
+    check $([ "$code" = 0 ]; echo $?) "agent: record start ($body)"
+    check $(python3 -c "exit($secs >= 2)"; echo $?) "agent: record start returned in $secs s"
+    if [ -n "$bounds" ]; then
+        read -r bx by bw bh <<<"$(tr -d '[],' <<<"$bounds")"
+        sleep 2; cliclick "c:$((bx + bw * 3 / 10)),$((by + bh * 6 / 10))"
+        sleep 3; cliclick "c:$((bx + bw * 7 / 10)),$((by + bh * 6 / 10))"
+    fi
+    sleep 5
+    agent record stop --json
+    check $([ "$code" = 0 ] && [ -s "$out/agent.mp4" ]; echo $?) "agent: record stop ($body)"
+    check $(python3 -c "exit($secs >= 2)"; echo $?) "agent: record stop returned in $secs s"
+    dur=$(field "d['duration']")
+    check $(python3 -c "exit(not 7 <= $dur <= 9)"; echo $?) "agent: recording is $dur s (max 8 s)"
+fi
+agent window --target "window:no such window 123" --json
+check $([ "$code" = 4 ] || [ "$code" = 3 ]; echo $?) "agent: unknown window fails at once (exit $code)"
+tools=$(printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' | "$exe" mcp 2>/dev/null | tail -1)
+grep -q '"record_start"' <<<"$tools"; check $? "agent: snaptern mcp lists the agent tools"
+
 pkill -x snaptern
 echo "--- log"; cat "$log"
 if [ ${#failures[@]} -gt 0 ]; then printf 'FAILED: %s\n' "${failures[@]}"; exit 1; fi

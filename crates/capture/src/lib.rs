@@ -28,6 +28,8 @@ mod stitch;
 mod xcap_backend;
 
 #[cfg(target_os = "linux")]
+pub mod gnome_shell;
+#[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(target_os = "linux")]
 mod x11;
@@ -180,13 +182,14 @@ pub fn displays() -> Result<Vec<DisplayInfo>, CaptureError> {
                 .collect())
         }
         #[cfg(target_os = "linux")]
-        Backend::Wayland => xcap_backend::displays(),
+        Backend::Wayland => wayland::displays(),
         #[cfg(not(target_os = "linux"))]
         Backend::Native => xcap_backend::displays(),
     }
 }
 
-/// Windows in front-to-back order (excluding Snaptern's own windows). Empty on Wayland.
+/// Windows in front-to-back order (excluding Snaptern's own windows). On Wayland only GNOME
+/// with Snaptern's Shell extension lists windows ([`gnome_shell`]); elsewhere it is empty.
 pub fn windows() -> Result<Vec<WindowInfo>, CaptureError> {
     match backend()? {
         #[cfg(target_os = "linux")]
@@ -201,7 +204,7 @@ pub fn windows() -> Result<Vec<WindowInfo>, CaptureError> {
                 .collect())
         }),
         #[cfg(target_os = "linux")]
-        Backend::Wayland => Ok(Vec::new()),
+        Backend::Wayland => Ok(wayland::windows()),
         #[cfg(not(target_os = "linux"))]
         Backend::Native => xcap_backend::windows(),
     }
@@ -275,11 +278,7 @@ pub fn capture_window(id: u32, shadow: bool) -> Result<RgbaImage, CaptureError> 
             Ok((x.capture_window(&w)?, x.scale_factor()))
         })?,
         #[cfg(target_os = "linux")]
-        Backend::Wayland => {
-            return Err(CaptureError::Unsupported(
-                "window capture on Wayland (crop the frozen screenshot instead)".into(),
-            ));
-        }
+        Backend::Wayland => wayland::capture_window(id)?,
         #[cfg(not(target_os = "linux"))]
         Backend::Native => {
             ensure_permission()?;
@@ -325,6 +324,12 @@ pub struct RecordConfig {
     /// (`RecordCursor::from_show_cursor`), the behaviour before this field existed.
     pub cursor: Option<RecordCursor>,
     pub output: PathBuf,
+    /// Draw a ring at every click into the video (Wayland; elsewhere the cursor track keeps
+    /// the clicks for the editor).
+    pub click_highlights: bool,
+    /// Fail with [`CaptureError::PermissionDenied`] instead of showing a system dialog
+    /// (portal pickers), for callers nobody watches (AI agents, scripts).
+    pub no_dialogs: bool,
 }
 
 /// True when running under a Wayland session (portal-only capture; no global window list).

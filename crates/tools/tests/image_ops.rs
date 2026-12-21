@@ -629,6 +629,10 @@ fn ocr_targets_on_a_rendered_page() {
         input: page.path,
         kinds: None,
         texts: vec!["Acme Cloud".into()],
+        patterns: Vec::new(),
+        rects: Vec::new(),
+        passwords: false,
+        only_listed: false,
         style: None,
         output: Some(dir.path().join("redacted.png")),
     })

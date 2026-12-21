@@ -170,14 +170,31 @@ impl Server {
                 "invalid arguments: `arguments` must be a JSON object",
             ));
         }
-        Ok(match &self.runner {
+        let started = std::time::Instant::now();
+        let result = match &self.runner {
             Runner::Subprocess(exe) => worker::call_in_subprocess(exe, name, &args),
             Runner::InProcess => tools::call(name, args).unwrap_or(Value::Null),
-        })
+        };
+        eprintln!(
+            "snaptern-mcp: {name} answered in {:.2} s",
+            started.elapsed().as_secs_f64()
+        );
+        Ok(result)
     }
 }
 
+/// The MCP client's name from `initialize` (`clientInfo.name`), for the agent audit log.
+pub(super) static CLIENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 fn initialize(params: &Value) -> Value {
+    if let Some(name) = params
+        .pointer("/clientInfo/name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        let _ = CLIENT.set(name.chars().take(64).collect());
+    }
     let requested = params.get("protocolVersion").and_then(Value::as_str);
     let version = requested
         .filter(|v| PROTOCOL_VERSIONS.contains(v))

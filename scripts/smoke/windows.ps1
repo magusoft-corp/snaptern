@@ -8,6 +8,13 @@ using System; using System.Runtime.InteropServices;
 using System.Collections.Generic; using System.Text;
 public static class U {
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(int f, int x, int y, int d, IntPtr e);
+    public static void Click(int x, int y) {
+        SetCursorPos(x, y); System.Threading.Thread.Sleep(150);
+        mouse_event(2, 0, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(120);
+        mouse_event(4, 0, 0, 0, IntPtr.Zero);
+    }
     delegate bool EnumProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
@@ -152,6 +159,74 @@ Check ([bool](WaitLog 'opening 1 file\(s\)')) 'association command forwarded the
 Start-Sleep 3
 Shot '5-viewer'
 Check ((WindowTitles) -match 'image1') "viewer shows image1 (windows: $(WindowTitles))"
+
+# --- 5. AI agents: CLI and MCP against the viewer window, no dialog, JSON paths.
+function Agent([string[]]$a) {
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    $text = & $exe @a 2>$null | Select-Object -Last 1
+    $code = $LASTEXITCODE
+    $t.Stop()
+    $body = $null
+    try { $body = $text | ConvertFrom-Json } catch { }
+    [pscustomobject]@{ Code = $code; Body = $body; Text = $text; Secs = $t.Elapsed.TotalSeconds }
+}
+$targets = Agent @('targets', '--json')
+$win = $targets.Body.windows | Where-Object { $_.title -match 'image1' } | Select-Object -First 1
+Check ([bool]$win) "agent: targets lists the viewer ($($targets.Text))"
+$shotPath = Join-Path $out 'agent-window.png'
+$r = Agent @('window', '--target', 'window:image1', '--out', $shotPath, '--no-editor', '--json')
+Check ($r.Code -eq 0 -and $r.Body.path -eq $shotPath -and (Test-Path $shotPath)) "agent: window screenshot ($($r.Text))"
+Check ($r.Secs -lt 2) "agent: screenshot returned in $([math]::Round($r.Secs, 2)) s"
+$r = Agent @('window', '--target', 'window:no such window 123', '--json')
+Check ($r.Code -eq 4 -and $r.Body.error.code -eq 'target_not_found') "agent: unknown window is target_not_found ($($r.Code))"
+$video = Join-Path $out 'agent.mp4'
+$r = Agent @('record', 'start', '--target', 'window:image1', '--out', $video, '--fps', '30', '--show-clicks', '--max', '8s', '--json')
+Check ($r.Code -eq 0 -and $r.Body.id -and $r.Body.path -eq $video) "agent: record start ($($r.Text))"
+Check ($r.Secs -lt 2) "agent: record start returned in $([math]::Round($r.Secs, 2)) s"
+$clicks = @()
+if ($win -and $r.Code -eq 0) {
+    $started = [Diagnostics.Stopwatch]::StartNew()
+    $elapsed0 = (Agent @('record', 'status', '--json')).Body.recordings[0].elapsed
+    $bx, $by, $bw, $bh = $win.bounds
+    foreach ($i in 0, 1) {
+        while ($started.Elapsed.TotalSeconds -lt 2 + 3 * $i) { Start-Sleep -Milliseconds 50 }
+        $cx = [int]($bx + $bw * (0.3 + 0.4 * $i)); $cy = [int]($by + $bh * 0.6)
+        $clicks += , @(($started.Elapsed.TotalSeconds + $elapsed0), ($cx - $bx), ($cy - $by))
+        [U]::Click($cx, $cy)
+    }
+    Start-Sleep 7
+}
+$r = Agent @('record', 'stop', '--json')
+Check ($r.Code -eq 0 -and $r.Body.path -eq $video -and $r.Body.size -gt 1000) "agent: record stop ($($r.Text))"
+Check ($r.Secs -lt 2) "agent: record stop returned in $([math]::Round($r.Secs, 2)) s"
+Check ($r.Body.duration -ge 7 -and $r.Body.duration -le 9) "agent: recording is $($r.Body.duration) s (max 8 s)"
+$ffmpeg = Join-Path (Split-Path $exe) 'ffmpeg.exe'
+foreach ($c in $clicks) {
+    $png = Join-Path $out "agent-click-$([math]::Round($c[0], 1)).png"
+    & $ffmpeg -v error -y -ss ([string]($c[0] + 0.2)) -i $video -frames:v 1 $png
+    $amber = 0
+    if (Test-Path $png) {
+        $img = [System.Drawing.Bitmap]::FromFile($png)
+        $kx = $img.Width / $win.bounds[2]; $ky = $img.Height / $win.bounds[3]
+        for ($y = [math]::Max(0, [int]($c[2] * $ky) - 50); $y -lt [math]::Min($img.Height, [int]($c[2] * $ky) + 50); $y++) {
+            for ($x = [math]::Max(0, [int]($c[1] * $kx) - 50); $x -lt [math]::Min($img.Width, [int]($c[1] * $kx) + 50); $x++) {
+                $p = $img.GetPixel($x, $y)
+                if ($p.R -gt 200 -and $p.G -gt 110 -and $p.G -lt 225 -and $p.B -lt 100) { $amber++ }
+            }
+        }
+        $img.Dispose()
+    }
+    Check ($amber -gt 40) "agent: click ring at $([math]::Round($c[0], 1)) s ($amber amber pixels)"
+}
+$mcpIn = @(
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}',
+    '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+) -join "`n"
+$mcpOut = $mcpIn | & $exe mcp 2>$null
+$tools = ($mcpOut | Select-Object -Last 1 | ConvertFrom-Json).result.tools.name
+Check (($tools -contains 'record_start') -and ($tools -contains 'list_targets')) "agent: snaptern mcp lists the agent tools ($($tools.Count))"
+$audit = Get-ChildItem -Recurse $env:SNAPTERN_DATA_DIR -Filter agent-audit.jsonl -ErrorAction SilentlyContinue | Select-Object -First 1
+Check ($audit -and (Select-String -Path $audit.FullName -Pattern 'record_start' -Quiet)) 'agent: captures are in the audit log'
 
 Stop-Process -Name snaptern -Force -ErrorAction SilentlyContinue
 Write-Host '--- log'; Get-Content $log
