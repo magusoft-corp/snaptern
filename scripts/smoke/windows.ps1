@@ -228,11 +228,28 @@ $mcpIn = @(
     '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}',
     '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 ) -join "`n"
-$mcpOut = $mcpIn | & $exe mcp 2> (Join-Path $out 'mcp-stderr.txt')
-$mcpOut | Set-Content (Join-Path $out 'mcp-stdout.txt')
-$tools = @()
-foreach ($line in $mcpOut) { try { $m = $line | ConvertFrom-Json; if ($m.id -eq 2) { $tools = $m.result.tools.name } } catch { } }
-Check (($tools -contains 'record_start') -and ($tools -contains 'list_targets')) "agent: snaptern mcp lists the agent tools ($($tools.Count); stdout: $(($mcpOut | Out-String).Substring(0, [math]::Min(300, ($mcpOut | Out-String).Length))); stderr: $(Get-Content (Join-Path $out 'mcp-stderr.txt') -Raw))"
+# Started with pipes, as agents start MCP servers (PowerShell's own pipe doesn't feed a
+# GUI-subsystem program).
+$psi = New-Object Diagnostics.ProcessStartInfo $exe, 'mcp'
+$psi.UseShellExecute = $false
+$psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+$mcp = [Diagnostics.Process]::Start($psi)
+$errTask = $mcp.StandardError.ReadToEndAsync()
+$mcp.StandardInput.WriteLine($mcpIn)
+$tools = @(); $mcpOut = @()
+$t = [Diagnostics.Stopwatch]::StartNew()
+while ($t.Elapsed.TotalSeconds -lt 20 -and -not $tools) {
+    $lineTask = $mcp.StandardOutput.ReadLineAsync()
+    if (-not $lineTask.Wait(20000) -or $null -eq $lineTask.Result) { break }
+    $mcpOut += $lineTask.Result
+    try { $m = $lineTask.Result | ConvertFrom-Json; if ($m.id -eq 2) { $tools = $m.result.tools.name } } catch { }
+}
+$mcp.StandardInput.Close()
+if (-not $mcp.WaitForExit(10000)) { $mcp.Kill() }
+$mcpErr = $errTask.Result
+$mcpOut | Set-Content (Join-Path $out 'mcp-stdout.txt'); $mcpErr | Set-Content (Join-Path $out 'mcp-stderr.txt')
+$shown = ($mcpOut -join ' '); $shown = $shown.Substring(0, [math]::Min(300, $shown.Length))
+Check (($tools -contains 'record_start') -and ($tools -contains 'list_targets')) "agent: snaptern mcp lists the agent tools ($($tools.Count); stdout: $shown; stderr: $mcpErr)"
 Stop-Process -Id $notepad.Id -Force -ErrorAction SilentlyContinue
 $audit = Get-ChildItem -Recurse $env:SNAPTERN_DATA_DIR -Filter agent-audit.jsonl -ErrorAction SilentlyContinue | Select-Object -First 1
 Check ($audit -and (Select-String -Path $audit.FullName -Pattern 'record_start' -Quiet)) 'agent: captures are in the audit log'
