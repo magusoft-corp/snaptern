@@ -84,9 +84,16 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # Nothing is packaged or published unless every CI job passes for this commit, in this run.
+  ci:
+    needs: prepare
+    uses: ./.github/workflows/ci.yml
+    with:
+      commit: ${{ needs.prepare.outputs.commit }}
+
   package:
     name: Package (${{ matrix.target }})
-    needs: prepare
+    needs: [prepare, ci]
     strategy:
       fail-fast: false
       matrix:
@@ -236,8 +243,8 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: [prepare, package]
-    if: ${{ !cancelled() && needs.package.result == 'success' && (needs.prepare.outputs.tag != '' || needs.prepare.outputs.draft != '') }}
+    needs: [prepare, ci, package]
+    if: ${{ !cancelled() && needs.ci.result == 'success' && needs.package.result == 'success' && (needs.prepare.outputs.tag != '' || needs.prepare.outputs.draft != '') }}
     runs-on: ubuntu-22.04
     # Holds the signing key, see docs/RELEASE_SIGNING.md.
     environment: release-signing
