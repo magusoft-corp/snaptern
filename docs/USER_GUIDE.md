@@ -1,6 +1,10 @@
 # Snaptern — User Guide
 
-Snaptern takes screenshots and screen recordings, lets you mark them up, read text from them and edit videos — all on your computer, nothing is uploaded.
+Snaptern takes screenshots and screen recordings, lets you mark them up, read text from them and edit videos.
+All of that happens on your computer, and your screenshots are never uploaded.
+One optional feature uploads part of a recording: **Replace Voice** sends the speech to ElevenLabs when you ask for it.
+On its own, Snaptern only asks GitHub for updates and downloads them; you can turn that off in **Settings › General**.
+The speech model for captions, **Free Music** and nearby sharing use the network only when you start them or turn them on.
 
 ## Capture
 
@@ -120,6 +124,7 @@ Create the key on elevenlabs.io with access to Voice Changer and Voices, and giv
 Pick a voice from your account, check the estimate of speech and credits, and confirm that you have the rights to the voice and the speech.
 **Play Sample** converts about ten seconds first; **Convert** does the rest.
 Only the speech is uploaded: pauses, clicks and the computer's sound keep their recorded sound, and recordings with both audio sources keep the microphone on its own track so the computer's sound stays local.
+If a recording has one mixed sound track, computer sound that plays while you speak is uploaded with your voice.
 The original stays in the project: **Play the new voice** switches between the two, and cuts, speed, ducking and loudness apply to both.
 Pieces already converted are kept next to the recording, so changing a cut or trying again doesn't pay for them twice.
 ElevenLabs keeps uploaded speech under its own terms, and its free plan doesn't allow commercial use; Snaptern warns about that but doesn't add a credit for you.

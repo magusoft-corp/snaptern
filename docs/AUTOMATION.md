@@ -6,7 +6,7 @@ Snaptern ships two extra programs next to the app for scripts and AI agents:
 - **`snaptern-mcp`** is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio.
   Claude Code, Claude Desktop, Cursor and other MCP clients can use it to make screenshots, marketing graphics, product videos and tutorials on their own.
 
-Both run fully offline and never open a window.
+Neither opens a window, and both work offline apart from two things you ask for: loading a web page, and replacing a voice, which uploads the speech to ElevenLabs with your own API key.
 They read and write files; when no output path is given, results go to the Snaptern output folder: `$SNAPTERN_OUTPUT_DIR`, else `<Pictures>/Snaptern Agent`.
 
 ## Install
@@ -180,7 +180,9 @@ Agents never capture the apps and windows in the deny list (password managers an
 Both live in the settings file under `agents.deny` and `agents.allow` as `app:<name>`, `window:<title regex>` or plain text; **Settings › AI Agents › Never capture › Edit…** opens it.
 Password fields are blurred in agents' screenshots and recordings (found by OCR; a recording is checked every 1.5 s and each field is blurred for as long as it was seen).
 Every agent capture is logged with client, time, target and path in `agent-audit.jsonl` in Snaptern's data folder (**Show Log**).
-Nothing is uploaded: agents write local files and people decide what to post.
+Snaptern uploads no screenshots or videos for agents: they write local files and people decide what to post.
+Only `replace_voice` uploads anything: with `confirm_upload: true` it sends the speech in a recording to ElevenLabs.
+Results, including preview images, go to the agent, which may send them to its AI provider.
 
 **Setup and health.**
 `snaptern mcp install` registers the MCP server in every Claude Code profile (also `CLAUDE_CONFIG_DIR` profiles such as `~/.claude-config/orgs/*/claude`), Codex home and other agent it finds, and prints each file it wrote.
@@ -413,7 +415,9 @@ snaptern-cli video-edit raw.mp4 --preset sunset --padding 80 --auto-zoom \
 
 `replace_voice` (and `replace-voice`) speaks the narration of a recording in a voice from the user's own ElevenLabs account and writes the video with it (`<name>-voice.mp4`).
 Only the speech is uploaded, piece by piece; the computer's sound, clicks and pauses keep their recorded sound.
-Without `confirm_upload: true` (`--yes`) nothing is sent: the result says how many seconds of speech would be uploaded and about how many credits that costs, so an agent can ask the user first.
+If a recording has one mixed sound track, computer sound that plays during speech is uploaded with it.
+Without `confirm_upload: true` (`--yes`) no speech is sent: the result says how many seconds of speech would be uploaded and about how many credits that costs, so an agent can ask the user first.
+That estimate and `list_voices` contact ElevenLabs with the key, but send no audio.
 Converted pieces are kept in `<name>.voice/` next to the recording, so running it again only converts what is new.
 The API key is never a parameter: it comes from `SNAPTERN_ELEVENLABS_API_KEY` (or `ELEVENLABS_API_KEY`), else from the key saved in Snaptern's **Settings › Voice**.
 The result's `warning` says when the account is on the free plan, which doesn't allow commercial use.

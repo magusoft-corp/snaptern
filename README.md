@@ -5,7 +5,9 @@ Fast, private screenshots and screen recordings with a built-in editor — on ma
 ![Snaptern image editor](docs/screenshots/editor-annotated.png)
 
 Snaptern combines Shottr-level image markup, a video editor for polished demos and tutorials, and OCR in one native app.
-Everything runs offline on your device: on its own, Snaptern only checks GitHub for updates, and the speech model, the free music search and a new voice from your own ElevenLabs account go online only when you ask.
+Your captures are edited on your device, and screenshots are never uploaded.
+On its own, Snaptern only checks GitHub for updates and downloads them; the speech model download and the free music search go online only when you ask.
+A new voice from your own ElevenLabs account is the one feature that uploads part of a recording: it sends the speech, and only when you ask.
 It is free and open source under the GNU GPL v3.
 
 **[Download the latest release](https://github.com/magusoft-corp/snaptern/releases/latest)** · **[User guide](docs/USER_GUIDE.md)** ([PDF](docs/USER_GUIDE.pdf)) · **[Website and docs](website/)**
