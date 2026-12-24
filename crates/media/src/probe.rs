@@ -246,7 +246,7 @@ fn rate(v: &Value) -> Option<f64> {
     let s = v.as_str()?;
     let (n, d) = s.split_once('/').unwrap_or((s, "1"));
     let (n, d): (f64, f64) = (n.parse().ok()?, d.parse().ok()?);
-    (n > 0.0 && d > 0.0).then(|| n / d)
+    (n > 0.0 && d > 0.0).then_some(n / d)
 }
 
 pub(crate) fn parse_ffprobe_json(json: &Value) -> Option<MediaInfo> {
