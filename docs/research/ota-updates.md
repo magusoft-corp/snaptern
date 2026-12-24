@@ -2,7 +2,7 @@
 
 Snaptern updates itself from inside the app: check, download, verify, install, reopen.
 This note records how, why, and what a human has to check on macOS and Windows.
-Code: `crates/app/src/update.rs` (state, UI glue) and `crates/app/src/update/` (`release`, `kind`, `net`, `install`, `cli`).
+Code: `crates/app/src/update.rs` (state, UI glue) and `crates/app/src/update/` (`release`, `kind`, `net`, `install`, `signature`, `cli`).
 
 ## Flow
 
@@ -10,7 +10,8 @@ Code: `crates/app/src/update.rs` (state, UI glue) and `crates/app/src/update/` (
    The JSON now also gives the release notes (`body`, shown as up to 6 plain lines) and the files (`assets`: name, size, `browser_download_url`).
 2. A newer, non-skipped version shows on Home and in Settings › General, and is announced once (notification).
    With **Download updates automatically** (default on) the download starts right away and the notification says “ready” instead.
-3. The worker thread picks the package for this install kind, OS and CPU (`Snaptern-<v>-<os>-<arch>.<ext>`), fetches `Snaptern-<v>-SHA256SUMS.txt` (64 KB cap), streams the package to `<cache dir>/snaptern/updates/` through a 64 KB buffer while hashing it, and refuses it when the size or the SHA-256 differ.
+3. The worker thread picks the package for this install kind, OS and CPU (`Snaptern-<v>-<os>-<arch>.<ext>`), fetches `Snaptern-<v>-SHA256SUMS.txt` and its `.minisig` (64 KB cap each) and checks the signature against the built-in public key.
+   Without a valid signature it stops there. Then it streams the package to `<cache dir>/snaptern/updates/` through a 64 KB buffer while hashing it, and refuses it when the size or the SHA-256 differ.
    A package already in the cache with the right checksum is reused.
 4. The package is unpacked into a hidden sibling of the installation (same file system, so the switch is a rename): `.snaptern-update-<v>/` (folders, apps) or `.<name>.snaptern-update` (AppImage).
    The archive is then deleted (the MSI is kept for the installer).
@@ -43,7 +44,7 @@ Decisions:
 - **Folders keep their name** for the same reason (the tar.gz unpacks to `Snaptern-0.5.0-linux-x64/`).
   On Linux the whole folder is exchanged, so files a user put into it are not carried over; on Windows only the package's files are replaced.
 - **System tools for macOS** (`ditto`, `codesign`) because they preserve bundle metadata the zip crate would lose; Linux and Windows unpack in-process.
-- **No new heavy dependencies**: SHA-256 from `ring` (already linked by rustls), `flate2` and `zip` (already linked by image/project code), plus the small `tar` crate (no default features).
+- **No new heavy dependencies**: SHA-256 from `ring` (already linked by rustls), `flate2` and `zip` (already linked by image/project code), plus the small `tar` crate (no default features) and `minisign-verify` (no dependencies of its own).
 - **Windows helper = a copy of `snaptern.exe`** (with its VC++ runtime DLLs) in `<cache>/updates/helper/`, run as `snaptern --finish-update --wait PID [--msi FILE] [--launch EXE] --marker DIR`.
   A copy, because the MSI replaces the files in Program Files; it waits for the old process (`WaitForSingleObject`, 60 s), runs `msiexec`, writes an error into `result.json` if it failed (1602 cancelled, 1625 not allowed …) and starts Snaptern.
 - **Unix waiter = `/bin/sh`** (`kill -0` loop, at most 60 s), so the relaunch works whatever the new version's command line is.
@@ -61,15 +62,20 @@ Residual risk: on file systems without `RENAME_EXCHANGE`/`RENAME_SWAP` the fallb
 
 The same as downloading the release by hand from GitHub over HTTPS: we trust GitHub's TLS certificate (rustls with the bundled web PKI roots) and the release assets the maintainers uploaded.
 Only `https://github.com`, `https://api.github.com` and `https://*.githubusercontent.com` (port 443) are contacted; redirects are followed by hand, at most 5, and every hop is checked.
-The SHA-256 list comes from the same release, so it protects against corrupted and truncated downloads and CDN mix-ups, not against a compromised GitHub account; release signing (minisign or Sigstore) would be the next step.
+The SHA-256 list is signed with minisign and the app has the public key built in, so replacing the files of a release is not enough to reach installed copies.
+The list names the packages with their version, so the signed list of an old release can't pass for a newer one.
+Signing does not help against someone who can run a changed release workflow with access to the signing key; the `release-signing` environment and its reviewers guard that (`docs/RELEASE_SIGNING.md`).
+Versions up to 0.15.0 don't check signatures.
 macOS additionally verifies the bundle's code signature (ad-hoc today, so this is an integrity check, not an identity check).
 
 ## Testing
 
-- Unit tests (`cargo test -p snaptern update`): package choice for every OS/CPU/kind, SHA256SUMS parsing, host allow list and redirects, version compare, release notes to text, install-kind detection (temp dirs), packed GUID, folder exchange, rename-pair rollback, per-file replace with rollback after a mid-way failure, AppImage magic, tar.gz/zip unpacking, result file, helper waiting for a PID, the whole download → verify → unpack pipeline against a local HTTP server including a checksum mismatch.
+- Unit tests (`cargo test -p snaptern update`): package choice for every OS/CPU/kind, SHA256SUMS parsing, host allow list and redirects, version compare, release notes to text, install-kind detection (temp dirs), packed GUID, folder exchange, rename-pair rollback, per-file replace with rollback after a mid-way failure, AppImage magic, tar.gz/zip unpacking, result file, helper waiting for a PID, the whole download → verify → unpack pipeline against a local HTTP server including releases that must be refused (no signature, altered checksums, another key, a signed list that doesn't match the package).
+  They sign with a throwaway key.
 - `SNAPTERN_UPDATE_URL=http://127.0.0.1:PORT/latest` points the check at a test feed; packages are then also accepted from exactly that origin (for tests and mirrors).
-- `scripts/ota-e2e.sh BIN RELEASE.tar.gz RELEASE.AppImage` republishes a real release as 9.9.9 on a local feed and checks with `snaptern update`: `--check`, a checksum mismatch (refused, old binary untouched, no leftovers), a tar.gz folder update with relaunch, an AppImage update in place with relaunch, and a source build falling back.
-- `scripts/gnome-headless/scenario-update-install.sh` (with `OTA_TARBALL=…`) runs the real window in headless GNOME: background download, “ready” notification, **Restart to Update** pressed through AT-SPI, old process gone, folder swapped, new version running.
+- A build made with `SNAPTERN_TEST_UPDATE_KEY=/absolute/path/test.pub` trusts that throwaway key instead of `crates/app/update-key.pub`; release builds refuse the variable.
+- `OTA_KEY=test.key scripts/ota-e2e.sh BIN RELEASE.tar.gz RELEASE.AppImage` republishes a real release as 9.9.9 on a local feed and checks with `snaptern update`: `--check`, an altered checksum list and a checksum mismatch (refused, old binary untouched, no leftovers), a tar.gz folder update with relaunch, an AppImage update in place with relaunch, and a source build falling back.
+- `scripts/gnome-headless/scenario-update-install.sh` (with `OTA_TARBALL=…` and `OTA_KEY=…`) runs the real window in headless GNOME: background download, “ready” notification, **Restart to Update** pressed through AT-SPI, old process gone, folder swapped, new version running.
 
 ## What a human must check
 

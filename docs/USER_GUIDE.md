@@ -161,7 +161,7 @@ Snaptern checks GitHub for a new version once a day (Settings › General › **
 When one is out, Home shows “Snaptern 0.9.0 is available — you have 0.8.0” with its first change, and Settings › General offers it too.
 **Update Now** downloads it, **Later** hides the banner until the next check, and **Skip This Version** waits for the one after.
 With **Download automatically** (on by default) the download happens in the background and you are told when it is ready.
-The download is checked against the release's published SHA-256 checksums before anything is changed.
+Before anything is changed, Snaptern checks that the release's SHA-256 checksums are signed with Snaptern's own key and that the download matches them.
 **Restart to Update** then quits Snaptern (asking about unsaved work), replaces it and opens the new version; **Install on Quit** does it the next time you quit instead.
 Snaptern never restarts on its own.
 

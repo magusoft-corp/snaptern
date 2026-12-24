@@ -1,11 +1,12 @@
 //! Updates: asks GitHub for the latest release ~30 s after startup and then once a day
 //! while running. A newer version is announced once (notification) and shown on Home and
 //! in Settings › General. "Update Now" downloads the package for this kind of install on
-//! one worker thread, checks its SHA-256 against the release's checksum list, unpacks it
-//! next to the installation and, on "Restart to Update" (or when quitting, with "Install
-//! on Quit"), swaps it in and opens the new version. Installs that can't replace
-//! themselves (Flatpak, read-only folders, source builds) get the download page instead.
-//! Nothing runs at idle; failures of the background check are only logged.
+//! one worker thread, checks the signature of the release's checksum list and the package's
+//! SHA-256 against that list, unpacks it next to the installation and, on "Restart to
+//! Update" (or when quitting, with "Install on Quit"), swaps it in and opens the new
+//! version. Installs that can't replace themselves (Flatpak, read-only folders, source
+//! builds) get the download page instead. Nothing runs at idle; failures of the
+//! background check are only logged.
 //!
 //! Design notes: docs/research/ota-updates.md.
 
@@ -14,6 +15,7 @@ pub mod install;
 pub mod kind;
 pub mod net;
 pub mod release;
+pub mod signature;
 
 use crate::app::App;
 use install::Staged;
@@ -71,8 +73,10 @@ pub enum Progress {
 }
 
 /// Downloads (or reuses) the package of `release` for `install`, checks it against the
-/// published SHA-256 and unpacks it next to the installation. Blocking.
+/// published SHA-256 (in a list signed with `key`) and unpacks it next to the
+/// installation. Blocking.
 pub fn fetch_and_prepare(
+    key: &str,
     release: &Release,
     install: &Install,
     dir: &Path,
@@ -91,6 +95,11 @@ pub fn fetch_and_prepare(
     })?;
     let text = net::fetch_small(&sums.url, "text/plain", MAX_SUMS, extra)
         .map_err(|e| Failed(format!("Couldn't get the checksums: {e}")))?;
+    let signature = release::signature(release)
+        .ok_or_else(|| Failed(format!("Snaptern {} isn't signed.", release.version)))?;
+    let signature = net::fetch_small(&signature.url, "text/plain", MAX_SUMS, extra)
+        .map_err(|e| Failed(format!("Couldn't get the signature: {e}")))?;
+    signature::verify(key, &text, &signature).map_err(|e| Failed(e.into()))?;
     let expected = release::checksum_for(&String::from_utf8_lossy(&text), &asset.name)
         .ok_or_else(|| Failed(format!("The release has no checksum for {}.", asset.name)))?;
     std::fs::create_dir_all(dir).map_err(|e| Failed(e.to_string()))?;
@@ -595,6 +604,7 @@ fn start_download(auto: bool) {
         };
         let extra = extra_origin();
         let result = fetch_and_prepare(
+            signature::PUBLIC_KEY,
             &release,
             &install,
             &dir,
@@ -1114,7 +1124,8 @@ mod tests {
         assert_eq!(megabytes(137_750_072, 137_750_072), "137.8 of 137.8 MB");
     }
 
-    /// The whole pipeline against a local fake release: download, checksum, unpack.
+    /// The whole pipeline against a local fake release: download, signature,
+    /// checksum, unpack.
     #[cfg(unix)]
     #[test]
     fn fetches_and_prepares_from_a_local_release() {
@@ -1147,16 +1158,19 @@ mod tests {
         let digest = release::hex(ring::digest::digest(&ring::digest::SHA256, &package).as_ref());
         let good_sums = format!("{digest}  {name}\n");
         let bad_sums = format!("{}  {name}\n", "0".repeat(64));
+        let key = signature::tests::Key::new();
+        let other_key = signature::tests::Key::new();
+        let file = |path, body: &str| (path, "200 OK", String::new(), body.as_bytes().to_vec());
         let base = net::tests::serve(vec![
             ("/pkg", "200 OK", String::new(), package.clone()),
-            ("/sums", "200 OK", String::new(), good_sums.into_bytes()),
-            ("/bad-sums", "200 OK", String::new(), bad_sums.into_bytes()),
+            file("/sums", &good_sums),
+            file("/sums.minisig", &key.sign(&good_sums)),
+            file("/other.minisig", &other_key.sign(&good_sums)),
+            file("/bad-sums", &bad_sums),
+            file("/bad-sums.minisig", &key.sign(&bad_sums)),
         ]);
-        let release = |sums: &str| Release {
-            version: "9.0.0".into(),
-            url: String::new(),
-            notes: String::new(),
-            assets: vec![
+        let release = |sums: &str, signature: Option<&str>| {
+            let mut assets = vec![
                 release::Asset {
                     name: name.clone(),
                     url: format!("{base}/pkg"),
@@ -1167,7 +1181,18 @@ mod tests {
                     url: format!("{base}{sums}"),
                     size: 0,
                 },
-            ],
+            ];
+            assets.extend(signature.map(|path| release::Asset {
+                name: "Snaptern-9.0.0-SHA256SUMS.txt.minisig".into(),
+                url: format!("{base}{path}"),
+                size: 0,
+            }));
+            Release {
+                version: "9.0.0".into(),
+                url: String::new(),
+                notes: String::new(),
+                assets,
+            }
         };
         let extra = net::origin_of(&base);
         let install = Install::Folder {
@@ -1176,25 +1201,55 @@ mod tests {
         let downloads = tmp.path().join("cache");
         let cancel = AtomicBool::new(false);
 
-        // A checksum mismatch is refused and nothing changes.
-        let err = fetch_and_prepare(
-            &release("/bad-sums"),
-            &install,
-            &downloads,
-            extra.as_deref(),
-            &cancel,
-            &mut |_| {},
-        );
-        assert!(matches!(err, Err(net::DownloadError::Failed(m)) if m.contains("checksum")));
-        assert_eq!(
-            std::fs::read_to_string(install_dir.join("snaptern")).unwrap(),
-            "old"
-        );
-        assert!(!tmp.path().join("apps/.snaptern-update-9.0.0").exists());
+        // Refused with nothing changed. An empty key is a build without one.
+        for (key, sums, signature, why) in [
+            (key.public(), "/sums", None, "isn't signed"),
+            (key.public(), "/sums", Some("/gone"), "get the signature"),
+            (
+                key.public(),
+                "/bad-sums",
+                Some("/sums.minisig"),
+                "don't match their signature",
+            ),
+            (
+                key.public(),
+                "/sums",
+                Some("/other.minisig"),
+                "a different key",
+            ),
+            (String::new(), "/sums", Some("/sums.minisig"), "has no key"),
+            (
+                key.public(),
+                "/bad-sums",
+                Some("/bad-sums.minisig"),
+                "checksum",
+            ),
+        ] {
+            let result = fetch_and_prepare(
+                &key,
+                &release(sums, signature),
+                &install,
+                &downloads,
+                extra.as_deref(),
+                &cancel,
+                &mut |_| {},
+            );
+            let Err(net::DownloadError::Failed(message)) = result else {
+                panic!("{why}: not refused");
+            };
+            assert!(message.contains(why), "{why}: {message}");
+            assert!(!downloads.join(&name).exists(), "{why}");
+            assert_eq!(
+                std::fs::read_to_string(install_dir.join("snaptern")).unwrap(),
+                "old"
+            );
+            assert!(!tmp.path().join("apps/.snaptern-update-9.0.0").exists());
+        }
 
         let mut steps = Vec::new();
         let staged = fetch_and_prepare(
-            &release("/sums"),
+            &key.public(),
+            &release("/sums", Some("/sums.minisig")),
             &install,
             &downloads,
             extra.as_deref(),
