@@ -7,7 +7,9 @@ order: 21
 ---
 
 `snaptern-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio.
-Agents use it to make screenshots, marketing graphics, product videos and tutorials on their own, fully offline.
+Agents use it to make screenshots, marketing graphics, product videos and tutorials on their own.
+The work happens on your computer. Only `replace_voice` uploads anything: it sends the speech in a recording to ElevenLabs with your own API key.
+Results, including preview images, go to the agent, which may send them to its AI provider.
 
 ## One click: Settings › AI Agents
 

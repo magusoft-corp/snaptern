@@ -12,7 +12,7 @@ Snaptern ships two extra programs next to the app for scripts and AI agents:
 - **`snaptern-mcp`** is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio.
   Claude Code, Claude Desktop, Cursor and other MCP clients can use it to make screenshots, marketing graphics, product videos and tutorials on their own.
 
-Both run fully offline and never open a window.
+Neither opens a window, and both work offline apart from two things you ask for: loading a web page, and replacing a voice, which uploads the speech to ElevenLabs with your own API key.
 They read and write files; when no output path is given, results go to the Snaptern output folder: `$SNAPTERN_OUTPUT_DIR`, else `<Pictures>/Snaptern Agent`.
 
 ## Where to find them

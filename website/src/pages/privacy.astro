@@ -5,21 +5,23 @@ import { breadcrumbs } from '../lib/seo';
 ---
 
 <Base
-  title="Privacy: Snaptern works fully offline"
-  description="Snaptern captures, edits, recognizes text and exports on your device. No account, no telemetry, no uploads; on its own it only goes online to check for updates."
+  title="Privacy: what Snaptern sends, and when"
+  description="Snaptern captures, edits, recognizes text and exports on your device. No account, no telemetry; on its own it only checks for updates. Replacing your voice uploads speech to ElevenLabs."
   jsonLd={[breadcrumbs([{ name: 'Home', path: '/' }, { name: 'Privacy', path: '/privacy/' }], Astro.site)]}
 >
   <article class="container page">
     <span class="eyebrow">Privacy</span>
-    <h1>Your screenshots never leave your computer.</h1>
+    <h1>Snaptern never uploads your screenshots.</h1>
     <p class="lead">
-      Snaptern is built to work fully offline. There is no account, no cloud storage, no analytics and no telemetry.
+      Snaptern works offline. There is no Snaptern account, no cloud storage, no analytics and no telemetry. One optional
+      feature uploads part of a recording: <a href="#voice">replacing your voice</a> sends your speech to ElevenLabs.
     </p>
 
     <div class="prose">
       <h2>What stays on your device</h2>
       <ul>
-        <li>Screenshots, screen recordings, webcam and microphone audio.</li>
+        <li>Screenshots, screen recordings and webcam video.</li>
+        <li>Microphone and computer audio, unless you <a href="#voice">replace your voice</a>.</li>
         <li>Annotations, backdrops, projects and video edits.</li>
         <li>
           Text recognition (PaddleOCR), QR decoding, sensitive-text detection, background removal and captions (Parakeet or Whisper):
@@ -63,7 +65,47 @@ import { breadcrumbs } from '../lib/seo';
           Free Music: after you agree, a search sends your search words to Openverse (<code>api.openverse.org</code>), and a
           track you add is downloaded from the site that hosts it, such as Jamendo, Freesound or Wikimedia Commons.
         </li>
+        <li>
+          AI agents: <code>snaptern-mcp</code> gives its results, including small preview images, to the agent on your
+          computer that asked for them. That agent may send them on, for example to the company that runs its AI model.
+        </li>
       </ul>
+
+      <h2 id="voice">Replacing your voice uploads speech to ElevenLabs</h2>
+      <p>
+        <strong>Replace Voice</strong> in the video editor speaks your narration in another voice. ElevenLabs, an online
+        service, does the conversion, so this feature needs your own ElevenLabs account and API key. Without a key it
+        sends nothing.
+      </p>
+      <ul>
+        <li>
+          What is uploaded: the parts of the soundtrack where Snaptern finds speech, with a moment of sound around them,
+          and your choice of voice, model and noise removal. Parts you cut out are not uploaded, and neither are the
+          picture, the webcam video or the file name.
+        </li>
+        <li>
+          If the recording has the microphone on its own track, only that track is used. Otherwise computer sound that
+          plays while you speak is uploaded with your voice.
+        </li>
+        <li>
+          When: in the app, only after you tick <strong>I have the rights</strong> and click
+          <strong>Play Sample</strong> (about 10 seconds of speech) or <strong>Convert</strong>. In
+          <code>snaptern-cli</code>, only with <code>--yes</code>. An AI agent can also start it through
+          <code>snaptern-mcp</code> if a key is set up; its request has to confirm the upload.
+        </li>
+        <li>
+          Saving or testing your key, opening <strong>Replace Voice</strong> and listing voices or estimating the cost
+          contact ElevenLabs with your key to read your plan, credits and voices. They send no audio.
+        </li>
+        <li>
+          Requests go straight from your computer to <code>api.elevenlabs.io</code>. Your key is kept in the system's
+          credential store (Keychain, Credential Manager or Secret Service), unless you set it in an environment variable.
+        </li>
+      </ul>
+      <p>
+        For what ElevenLabs does with the speech it receives, read the
+        <a href="https://elevenlabs.io/privacy-policy" rel="noopener">ElevenLabs privacy policy</a>.
+      </p>
 
       <h2>Permissions</h2>
       <p>
