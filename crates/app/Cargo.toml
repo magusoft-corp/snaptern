@@ -26,6 +26,7 @@ snaptern-agents.workspace = true
 snaptern-share.workspace = true
 snaptern-voice.workspace = true
 snaptern-tools.workspace = true
+snaptern-ui.workspace = true
 image.workspace = true
 anyhow.workspace = true
 log.workspace = true
@@ -88,7 +89,6 @@ windows-sys = { version = "0.61", features = ["Win32_System_DataExchange", "Win3
 
 [build-dependencies]
 minisign-verify = "0.3"
-slint-build = "~1.19"
 
 [dev-dependencies]
 # Signs with throwaway keys in the update tests.

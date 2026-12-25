@@ -92,6 +92,7 @@ See [AGENTS.md](AGENTS.md) for the architecture, crate boundaries, test commands
 | `crates/media` | FFmpeg-based probing, trimming, markup burn-in, music mixing and loudness, subtitle tracks and export; AVIF, HEIC and JPEG XL codecs |
 | `crates/capture` | Screenshots, window list, scrolling stitch, screen recording with webcam, cursor track and keystrokes |
 | `crates/app` | Slint UI (Cupertino style), capture flows, hotkeys, tray |
+| `crates/ui` | The Rust code generated from the Slint files in `crates/app/ui` |
 | `crates/tools` | `snaptern-cli` and `snaptern-mcp` for scripts and AI agents |
 | `crates/agents` | Registers `snaptern-mcp` in local AI agents' settings files |
 | `crates/share` | Nearby sharing: Quick Share on the local network, QR code pages, AirDrop hand-off |

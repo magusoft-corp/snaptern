@@ -2,8 +2,6 @@ use std::env;
 
 fn main() {
     update_key();
-    let config = slint_build::CompilerConfiguration::new().with_style("cupertino".into());
-    slint_build::compile_with_config("ui/app.slint", config).expect("slint compile");
 }
 
 /// Hands the public key for updates to the app (`src/update/signature.rs`). Without a key
