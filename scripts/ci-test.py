@@ -21,7 +21,17 @@ TIMED = {
         "record::args::tests::raw_video_eof_finalizes_both_audio_sources_and_their_mix",
         "record::args::tests::raw_video_keeps_recording_after_both_audio_sources_end",
     ],
+    "capture/x11": [
+        "pause_resume_concatenates_segments",
+        "start_fails_fast_with_ffmpeg_error",
+    ],
+    "media/snaptern_media": ["process::tests::a_kill_handle_ends_a_blocked_read"],
+    "media/compose_export": [
+        "cancel_leaves_no_file",
+        "camera_feed_streams_forward_and_reopens_on_jumps",
+    ],
     "media/media": ["plain_trim_is_stream_copied", "cancel_removes_partial_output"],
+    "media/process": ["quit_with_q_and_sigint"],
 }
 
 
