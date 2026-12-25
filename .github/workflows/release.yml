@@ -162,6 +162,9 @@ jobs:
             scripts/fetch-onnxruntime.sh "$NATIVE_TARGET" runtime
             scripts/fetch-models.sh lite runtime/models
           fi
+      - name: Startup and memory budgets
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: env -u WAYLAND_DISPLAY xvfb-run -a scripts/check-startup-budget.sh target/release/snaptern 7
       - name: Stage Windows runtime and icon
         if: runner.os == 'Windows'
         shell: pwsh
