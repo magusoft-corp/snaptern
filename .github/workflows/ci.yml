@@ -139,12 +139,13 @@ jobs:
         run: |
           git init -q .
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          # Give up on a stalled connection after 10 s and try again.
+          # A fetch that hangs in the TLS handshake ignores http.lowSpeedTime, so it gets a hard
+          # limit. A killed one can leave its lock behind.
           fetch() {
-            git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 \
-              fetch -q --no-tags --depth=1 origin "$COMMIT"
+            rm -f .git/shallow.lock
+            timeout "$1" git fetch -q --no-tags --depth=1 origin "$COMMIT"
           }
-          fetch || fetch || fetch
+          fetch 20 || fetch 40 || fetch 300
           git checkout -q --detach FETCH_HEAD
       - uses: actions/checkout@v7
         if: runner.os != 'Windows'
