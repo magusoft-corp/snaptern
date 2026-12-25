@@ -50,8 +50,10 @@ ln -sf "/usr/lib/$multiarch/libpipewire-0.3.so.0" "$libdir/libpipewire-0.3.so"
 sed -i "s|^prefix=.*|prefix=$prefix/usr|" "$libdir/pkgconfig/"*.pc
 # yeslogic-fontconfig-sys rebuilds, and all of Slint with it, when a link directory that
 # pkg-config prints has changed, and apt changes the system one on every runner. The linker
-# searches that directory anyway.
-sed "s|-L\${libdir} *||" "/usr/lib/$multiarch/pkgconfig/fontconfig.pc" > "$libdir/pkgconfig/fontconfig.pc"
+# searches that directory anyway. fontconfig.pc also pulls in the flags of freetype2.pc.
+for library in fontconfig freetype2; do
+    sed "s|-L\${libdir} *||" "/usr/lib/$multiarch/pkgconfig/$library.pc" > "$libdir/pkgconfig/$library.pc"
+done
 pkg_config_path=$libdir/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}
 PKG_CONFIG_PATH=$pkg_config_path pkg-config --modversion libpipewire-0.3
 if [[ -n ${GITHUB_ENV:-} ]]; then
