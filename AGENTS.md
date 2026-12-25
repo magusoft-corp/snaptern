@@ -19,6 +19,7 @@ It runs on macOS (Apple silicon), Windows and Linux (x64 and ARM64) and looks li
 | `snaptern-tools` | `crates/tools` | `snaptern-cli` and `snaptern-mcp` for scripts and AI agents | all libraries except share |
 | `snaptern-bench` | `crates/bench` | `snaptern-bench`: time and memory of the window-free hot paths, each in its own process | core, render, ml, media, capture |
 | `snaptern-ui` | `crates/ui` | The Rust code Slint generates from `crates/app/ui`, in its own crate because it takes longer to compile than all of the app: a change to the app alone does not rebuild it, and CI caches it | nothing in-workspace |
+| `snaptern-raster` | `crates/raster` | One call into Slint's software renderer for the headless screenshots, in its own crate so that the dev profile can optimize it | nothing in-workspace |
 | `snaptern` (app) | `crates/app` | Slint UI, windows, capture flows, hotkeys, tray, clipboard | all |
 
 `render`, `ml` and `media` never depend on each other or on Slint.
