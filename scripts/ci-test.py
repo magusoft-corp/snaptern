@@ -15,7 +15,12 @@ CONFIG = ".github/ci-windows.toml" if sys.platform == "win32" else ".github/ci.t
 PACKAGES = {
     "all": ["--workspace"],
     "app": ["--package=snaptern"],
-    "libraries": ["--workspace", "--exclude=snaptern", "--exclude=snaptern-ui"],
+    "libraries": [
+        "--workspace",
+        "--exclude=snaptern",
+        "--exclude=snaptern-raster",
+        "--exclude=snaptern-ui",
+    ],
 }
 SHARD = sys.argv[1] if len(sys.argv) > 1 else "all"
 CARGO = ["cargo", "--config", CONFIG, "test", "--locked", *PACKAGES[SHARD]]

@@ -105,17 +105,9 @@ jobs:
       RUSTUP_TOOLCHAIN: stable-${{ matrix.target }}
       MACOSX_DEPLOYMENT_TARGET: '13.0'
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.commit }}
-      - name: Install system dependencies
-        if: runner.os == 'Linux'
-        run: scripts/install-linux-deps.sh
-      - name: Fetch native test runtimes
-        id: runtimes
-        background: true
-        run: scripts/ci-test-runtime.sh "$NATIVE_TARGET"
       - name: Install native Rust
+        id: rust
+        background: true
         run: |
           # Windows runners have a slow C: drive. A new toolchain on D: also installs faster
           # than the preinstalled one updates, because that one has more components.
@@ -123,18 +115,28 @@ jobs:
             export RUSTUP_HOME='D:\rustup'
             echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
           fi
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           rustc -vV | grep -Fx "host: $NATIVE_TARGET"
-      # CARGO_HOME moves only after rust-cache has read it, so the cache holds no crates.
-      # Downloading them during its restore is faster than restoring them.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit }}
+      # The crates also go to D:. Downloading them there is faster than restoring them, so
+      # rust-cache must not see this CARGO_HOME. The preinstalled Cargo is enough to download.
       - name: Fetch crates
         id: crates
         if: runner.os == 'Windows'
         background: true
         run: |
-          export CARGO_HOME='D:\cargo'
-          cargo fetch --locked --target "$NATIVE_TARGET"
-          echo "CARGO_HOME=$CARGO_HOME" >> "$GITHUB_ENV"
+          CARGO_HOME='D:\cargo' RUSTUP_HOME="$USERPROFILE\.rustup" \
+            cargo fetch --locked --target "$NATIVE_TARGET"
+      - name: Install system dependencies
+        if: runner.os == 'Linux'
+        run: scripts/install-linux-deps.sh
+      - name: Fetch native test runtimes
+        id: runtimes
+        background: true
+        run: scripts/ci-test-runtime.sh "$NATIVE_TARGET"
+      - wait: rust
       # Only master saves: a pull request reads master's caches, and saving one per pull
       # request pushes the repository past the 10 GB limit that evicts master's.
       - uses: Swatinem/rust-cache@v2
@@ -155,7 +157,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           python=python3
-          if [[ $RUNNER_OS == Windows ]]; then python=python; fi
+          if [[ $RUNNER_OS == Windows ]]; then
+            python=python
+            export CARGO_HOME='D:\cargo'
+          fi
           env -u WAYLAND_DISPLAY "$python" scripts/ci-test.py ${{ matrix.tests }}
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() && steps.test.outputs.shots == 'true' }}
