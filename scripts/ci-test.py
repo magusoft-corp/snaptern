@@ -1,5 +1,6 @@
-"""Run Windows tests as Cargo links them, then finish the doctests and screenshots."""
+"""Run each test binary as soon as Cargo links it, then finish the doctests and screenshots."""
 
+import itertools
 import json
 import os
 import subprocess
@@ -8,7 +9,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
-CARGO = ["cargo", "--config", ".github/ci-windows.toml", "test", "--locked", "--workspace"]
+CONFIG = ".github/ci-windows.toml" if sys.platform == "win32" else ".github/ci.toml"
+CARGO = ["cargo", "--config", CONFIG, "test", "--locked", "--workspace"]
+# One core stays with rustc, which is still compiling the app while the suites run.
+WORKERS = max(1, (os.cpu_count() or 1) - 1)
+DISPLAYS = itertools.count(100)
 # These tests enforce wall-clock deadlines, including FFmpeg shutdown after
 # raw video EOF. Run each alone after compilation, rendering and other tests.
 TIMED = {
@@ -24,14 +29,21 @@ def suite_name(artifact):
     return f"{Path(artifact['manifest_path']).parent.name}/{artifact['target']['name']}"
 
 
-def run_suite(artifact, *args, threads=3):
+def display():
+    """A private X server, so suites that grab the screen or send keys never meet."""
+    if sys.platform != "linux":
+        return []
+    return ["xvfb-run", f"--server-num={next(DISPLAYS)}"]
+
+
+def run_suite(artifact, *args, threads=WORKERS):
     directory = Path(artifact["manifest_path"]).parent
     name = suite_name(artifact)
     # Its process-wide allocation counter also sees libtest worker activity.
     if name == "render/compose":
         threads = 1
     result = subprocess.run(
-        [artifact["executable"], f"--test-threads={threads}", *args],
+        [*display(), artifact["executable"], f"--test-threads={threads}", *args],
         cwd=directory,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -66,7 +78,7 @@ def main():
     # The CLI integration tests can be linked before the binaries they invoke.
     required = {"snaptern-cli", "snaptern-mcp"}
     build = CARGO + ["--no-run", "--message-format=json-render-diagnostics"]
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         with subprocess.Popen(build, stdout=subprocess.PIPE) as cargo:
             for line in cargo.stdout:
                 item = json.loads(line)
@@ -96,7 +108,7 @@ def main():
         if cargo.returncode:
             return cargo.returncode
         if tools or timed.keys() != TIMED.keys() or not app:
-            sys.exit("Incomplete Windows test build. Check the Cargo artifact list.")
+            sys.exit("Incomplete test build. Check the Cargo artifact list.")
         # Cargo's --no-run excludes rustdoc. Start it only once Cargo has exited.
         pending.append(pool.submit(subprocess.call, CARGO + ["--doc"]))
         shots = render(app)

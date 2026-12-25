@@ -207,9 +207,9 @@ pub fn render_all(dir: &Path) -> anyhow::Result<()> {
             None => eprintln!("could not render {name}"),
         }
     };
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     let group = std::env::var("SNAPTERN_SHOTS_GROUP").ok();
-    #[cfg(not(all(test, windows)))]
+    #[cfg(not(test))]
     let group: Option<String> = None;
     let include = |name| group.as_deref().is_none_or(|g| g == name);
     if include("other") {
@@ -296,8 +296,7 @@ mod tests {
     #[ignore = "renders every screen; CI runs it on its own with --ignored"]
     fn screenshots() {
         // Slint's platform, clock and demo settings need process isolation.
-        // Reuse the built test binary for all three independent Windows groups.
-        #[cfg(windows)]
+        // Reuse the built test binary for all three independent groups.
         if std::env::var_os("SNAPTERN_SHOTS_GROUP").is_none()
             && std::env::var_os("SNAPTERN_SHOTS_ONLY").is_none()
             && std::env::var_os("SNAPTERN_SHOTS_DIR").is_some()
