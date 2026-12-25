@@ -33,7 +33,9 @@ def display():
     """A private X server, so suites that grab the screen or send keys never meet."""
     if sys.platform != "linux":
         return []
-    return ["xvfb-run", f"--server-num={next(DISPLAYS)}"]
+    # Xvfb resets when its last client leaves and drops whoever connects meanwhile.
+    screen = "-screen 0 1280x1024x24 -noreset"
+    return ["xvfb-run", f"--server-num={next(DISPLAYS)}", f"--server-args={screen}"]
 
 
 def run_suite(artifact, *args, threads=WORKERS):
