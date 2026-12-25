@@ -18,7 +18,11 @@ digest() {
 fetch() {
     local name=$1 sha=$2 url=$3
     if [[ -f "$dest/$name" && $(digest "$dest/$name") == "$sha" ]]; then return; fi
-    curl --fail --location --silent --show-error --retry 6 --output "$temp/$name" "$url"
+    # Eight retries wait four minutes in total.
+    if ! curl --fail --location --silent --show-error --retry 8 --output "$temp/$name" "$url"; then
+        echo "Could not download $url" >&2
+        exit 1
+    fi
     if [[ $(digest "$temp/$name") != "$sha" ]]; then echo "SHA-256 mismatch for $name" >&2; exit 1; fi
     mv -f "$temp/$name" "$dest/$name"
 }

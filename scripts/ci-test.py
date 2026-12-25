@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 CONFIG = ".github/ci-windows.toml" if sys.platform == "win32" else ".github/ci.toml"
-# Windows runs these as three jobs of about the same length.
+# Windows runs these as four jobs of about the same length.
 PACKAGES = {
     "all": ["--workspace"],
     "app": ["--package=snaptern"],
@@ -21,8 +21,10 @@ PACKAGES = {
         "--exclude=snaptern-capture",
         "--exclude=snaptern-media",
         "--exclude=snaptern-raster",
+        "--exclude=snaptern-tools",
         "--exclude=snaptern-ui",
     ],
+    "tools": ["--package=snaptern-tools"],
 }
 SHARD = sys.argv[1] if len(sys.argv) > 1 else "all"
 CARGO = ["cargo", "--config", CONFIG, "test", "--locked", *PACKAGES[SHARD]]
@@ -31,6 +33,7 @@ WORKERS = max(1, (os.cpu_count() or 1) - 1)
 DISPLAYS = itertools.count(100)
 # These tests enforce wall-clock deadlines, including FFmpeg shutdown after
 # raw video EOF. Run each alone after compilation, rendering and other tests.
+# TIMED_CRATES says which of them each job must find.
 TIMED = {
     "capture/snaptern_capture": [
         "record::args::tests::raw_video_eof_finalizes_both_audio_sources_and_their_mix",
@@ -47,6 +50,15 @@ TIMED = {
     ],
     "media/media": ["plain_trim_is_stream_copied", "cancel_removes_partial_output"],
     "media/process": ["quit_with_q_and_sigint"],
+    "core/snaptern_core": ["motion::tests::ten_minute_timelines_build_quickly"],
+    "render/references": ["backdrop_v2::timing"],
+}
+TIMED_CRATES = {
+    "all": {"capture", "core", "media", "render"},
+    "app": set(),
+    "media": {"capture", "media"},
+    "libraries": {"core", "render"},
+    "tools": set(),
 }
 
 
@@ -98,7 +110,7 @@ def render(app):
 
 
 def main():
-    expected = set(TIMED) if SHARD in ("all", "media") else set()
+    expected = {name for name in TIMED if name.split("/")[0] in TIMED_CRATES[SHARD]}
     app = None
     pending = []
     tools = []

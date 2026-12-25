@@ -6,7 +6,7 @@ incremental = false
 
 [profile.dev.package]
 "*" = { opt-level = 0 }
-snaptern-render = { opt-level = 0 }
+snaptern-render = { opt-level = 1 }
 crc32fast = { opt-level = 2 }
 fdeflate = { opt-level = 2 }
 fearless_simd = { opt-level = 2 }

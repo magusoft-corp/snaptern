@@ -89,6 +89,9 @@ jobs:
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
             tests: libraries
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            tests: tools
           - runner: windows-11-arm
             target: aarch64-pc-windows-msvc
             tests: app
@@ -98,6 +101,9 @@ jobs:
           - runner: windows-11-arm
             target: aarch64-pc-windows-msvc
             tests: libraries
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            tests: tools
           - runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
           - runner: ubuntu-22.04-arm
@@ -118,6 +124,8 @@ jobs:
           # Windows runners have a slow C: drive. A new toolchain on D: also installs faster
           # than the preinstalled one updates, because that one has more components.
           if [[ $RUNNER_OS == Windows ]]; then
+            # Fetching the crates needs the preinstalled rustc, which takes 4 s to load.
+            rustc -vV > "$RUNNER_TEMP/rustc.txt" &
             export RUSTUP_HOME='D:\rustup'
             echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
           fi
@@ -131,12 +139,24 @@ jobs:
         run: |
           git init -q .
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          git fetch -q --no-tags --depth=1 origin "$COMMIT"
+          # Give up on a stalled connection after 10 s and try again.
+          fetch() {
+            git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 \
+              fetch -q --no-tags --depth=1 origin "$COMMIT"
+          }
+          fetch || fetch || fetch
           git checkout -q --detach FETCH_HEAD
       - uses: actions/checkout@v7
         if: runner.os != 'Windows'
         with:
           ref: ${{ inputs.commit }}
+      # With the index at hand, Cargo asks crates.io only for the crates themselves.
+      - uses: actions/cache@v6
+        if: runner.os == 'Windows'
+        with:
+          path: D:\cargo\registry\index
+          key: crates-index-${{ hashFiles('Cargo.lock') }}
+          restore-keys: crates-index-
       # The crates also go to D:. Downloading them there is faster than restoring them, so
       # rust-cache must not see this CARGO_HOME. The preinstalled Cargo is enough to download.
       - name: Fetch crates
@@ -149,6 +169,13 @@ jobs:
       - name: Install system dependencies
         if: runner.os == 'Linux'
         run: scripts/install-linux-deps.sh
+      # Eight Windows jobs download these files at the same time, and the servers sometimes
+      # answer 503 for over a minute.
+      - uses: actions/cache@v6
+        if: runner.os == 'Windows'
+        with:
+          path: ${{ runner.temp }}/snaptern-runtime
+          key: test-runtime-${{ matrix.target }}-${{ hashFiles('scripts/*fetch*.sh', 'scripts/verify-ffmpeg.sh', 'scripts/download-verified.sh') }}
       - name: Fetch native test runtimes
         id: runtimes
         background: true
@@ -157,20 +184,24 @@ jobs:
       # Only master saves: a pull request reads master's caches, and saving one per pull
       # request pushes the repository past the 10 GB limit that evicts master's.
       - uses: Swatinem/rust-cache@v2
+        id: target
+        background: true
         with:
           # An exact hit is never saved again, so a new profile needs a new key.
           key: ${{ matrix.target }}${{ matrix.tests && format('-{0}-{1}', matrix.tests, hashFiles('.github/ci-windows.toml')) }}
           cache-bin: ${{ runner.os != 'Windows' }}
           save-if: ${{ github.ref == 'refs/heads/master' }}
+      - uses: ./.github/actions/ui-cache
+        id: ui
+        if: ${{ !matrix.tests || matrix.tests == 'app' }}
+        background: true
+        with:
+          key: test-${{ matrix.target }}
+      - wait: [target, ui, runtimes, crates]
       # Set only now, so that rust-cache restores to C: and saves without the crates.
       - name: Use the crates on D
         if: runner.os == 'Windows'
         run: echo 'CARGO_HOME=D:\cargo' >> "$GITHUB_ENV"
-      - uses: ./.github/actions/ui-cache
-        if: ${{ !matrix.tests || matrix.tests == 'app' }}
-        with:
-          key: test-${{ matrix.target }}
-      - wait: [runtimes, crates]
       # The app's test binary also renders the screenshots, so the app crate (the slowest one
       # to compile) is not compiled a second time as a plain binary.
       - name: Test workspace and render screenshots
