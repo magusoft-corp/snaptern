@@ -639,15 +639,16 @@ fn measure(
     (times[times.len() / 2], times[0])
 }
 
-fn hd_states() -> [(&'static str, FrameState, f64); 4] {
-    let cursor = Some(cursor_at(900.0, 600.0, shape::ARROW));
+/// `scale` is the source size relative to 1920x1080.
+fn hd_states(scale: f32) -> [(&'static str, FrameState, f64); 4] {
+    let cursor = Some(cursor_at(900.0 * scale, 600.0 * scale, shape::ARROW));
     let rest = state(Camera::IDENTITY, cursor);
     let zoomed = state(camera(2.0, 0.45, 0.55), cursor);
     let mut preview = zoomed;
     preview.fast = true;
     let mut blurred = state(camera(1.8, 0.45, 0.55), cursor);
     blurred.prev_camera = Some(camera(1.5, 0.5, 0.5));
-    blurred.prev_cursor = Some(cursor_at(860.0, 640.0, shape::ARROW));
+    blurred.prev_cursor = Some(cursor_at(860.0 * scale, 640.0 * scale, shape::ARROW));
     blurred.blur.blur = 1.0;
     // Budgets from the spec (six threads, optimised build).
     [
@@ -661,10 +662,10 @@ fn hd_states() -> [(&'static str, FrameState, f64); 4] {
 #[test]
 fn no_allocation_per_frame_after_warm_up() {
     let _guard = exclusive();
-    let source = screen(1920, 1080);
-    let mut compositor = Compositor::new(spec((1920, 1080), (1920, 1080), ClickEffect::Ripple));
-    let mut out = vec![0u8; 1920 * 1080 * 4];
-    let mut states: Vec<FrameState> = hd_states().iter().map(|s| s.1).collect();
+    let source = screen(640, 360);
+    let mut compositor = Compositor::new(spec((640, 360), (640, 360), ClickEffect::Ripple));
+    let mut out = vec![0u8; 640 * 360 * 4];
+    let mut states: Vec<FrameState> = hd_states(1.0 / 3.0).iter().map(|s| s.1).collect();
     let mut click = states[1];
     click.cursor.as_mut().unwrap().click = Some((0.4, 1));
     states.push(click);
@@ -689,7 +690,7 @@ fn timing_1080p() {
     let source = screen(1920, 1080);
     let mut compositor = Compositor::new(spec((1920, 1080), (1920, 1080), ClickEffect::None));
     let mut out = vec![0u8; 1920 * 1080 * 4];
-    for (name, frame_state, budget) in hd_states() {
+    for (name, frame_state, budget) in hd_states(1.0) {
         let (median, best) = measure(&mut compositor, &source, &frame_state, &mut out);
         println!(
             "compose 1080p {name}: median {median:.2} ms, best {best:.2} ms (budget {budget} ms)"
