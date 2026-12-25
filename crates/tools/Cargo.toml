@@ -11,10 +11,12 @@ rust-version.workspace = true
 [[bin]]
 name = "snaptern-cli"
 path = "src/bin/cli.rs"
+test = false
 
 [[bin]]
 name = "snaptern-mcp"
 path = "src/bin/mcp.rs"
+test = false
 
 [dependencies]
 snaptern-core.workspace = true

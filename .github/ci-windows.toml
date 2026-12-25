@@ -1,14 +1,27 @@
-# Windows CI only. Avoid LLVM optimization for the dependency graph except
-# the pixel loops exercised by the full headless screenshot suite.
+# Windows CI only. Skip LLVM optimization except in the crates that spend the time
+# when the tests draw, encode and decode images.
 [profile.dev]
 debug = 0
 incremental = false
 
 [profile.dev.package]
 "*" = { opt-level = 0 }
-png = { opt-level = 1 }
+snaptern-render = { opt-level = 0 }
+crc32fast = { opt-level = 1 }
 fdeflate = { opt-level = 1 }
-i-slint-renderer-software = { opt-level = 1 }
+fearless_simd = { opt-level = 1 }
+gif = { opt-level = 1 }
+half = { opt-level = 1 }
 i-slint-core = { opt-level = 1 }
+i-slint-renderer-software = { opt-level = 1 }
+image = { opt-level = 1 }
+image-webp = { opt-level = 1 }
+moxcms = { opt-level = 1 }
+png = { opt-level = 1 }
+simd-adler32 = { opt-level = 1 }
 tiny-skia = { opt-level = 1 }
+vello_common = { opt-level = 1 }
 vello_cpu = { opt-level = 1 }
+weezl = { opt-level = 1 }
+zeno = { opt-level = 1 }
+zlib-rs = { opt-level = 1 }

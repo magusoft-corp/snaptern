@@ -10,7 +10,15 @@ from pathlib import Path
 
 
 CONFIG = ".github/ci-windows.toml" if sys.platform == "win32" else ".github/ci.toml"
-CARGO = ["cargo", "--config", CONFIG, "test", "--locked", "--workspace"]
+# Windows runs these as two jobs. The app takes as long to compile and render as
+# everything else takes together.
+PACKAGES = {
+    "all": ["--workspace"],
+    "app": ["--package=snaptern"],
+    "libraries": ["--workspace", "--exclude=snaptern", "--exclude=snaptern-ui"],
+}
+SHARD = sys.argv[1] if len(sys.argv) > 1 else "all"
+CARGO = ["cargo", "--config", CONFIG, "test", "--locked", *PACKAGES[SHARD]]
 # One core stays with rustc, which is still compiling the app while the suites run.
 WORKERS = max(1, (os.cpu_count() or 1) - 1)
 DISPLAYS = itertools.count(100)
@@ -83,6 +91,7 @@ def render(app):
 
 
 def main():
+    expected = set() if SHARD == "app" else set(TIMED)
     app = None
     pending = []
     tools = []
@@ -119,14 +128,17 @@ def main():
                 pending.append(pool.submit(run_suite, item, *args))
         if cargo.returncode:
             return cargo.returncode
-        if tools or timed.keys() != TIMED.keys() or not app:
+        if tools or timed.keys() != expected or bool(app) != (SHARD != "libraries"):
             sys.exit("Incomplete test build. Check the Cargo artifact list.")
         # Cargo's --no-run excludes rustdoc. Start it only once Cargo has exited.
-        pending.append(pool.submit(subprocess.call, CARGO + ["--doc"]))
-        shots = render(app)
+        # Starting rustdoc for every crate is slow on Windows, and doctests do not
+        # depend on the platform.
+        if sys.platform != "win32":
+            pending.append(pool.submit(subprocess.call, CARGO + ["--doc"]))
+        shots = render(app) if app else 0
     results = [job.result() for job in pending]
-    for name, tests in TIMED.items():
-        results.append(run_suite(timed[name], "--exact", *tests, threads=1))
+    for name, artifact in timed.items():
+        results.append(run_suite(artifact, "--exact", *TIMED[name], threads=1))
     return int(bool(shots or any(results)))
 
 

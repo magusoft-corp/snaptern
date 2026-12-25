@@ -1,0 +1,6 @@
+# actionlint 1.7.12 does not know the keywords for steps that run in the background.
+paths:
+  .github/workflows/ci.yml:
+    ignore:
+      - 'unexpected key "(background|wait)"'
+      - 'step must run script with "run" section or run action with "uses" section'

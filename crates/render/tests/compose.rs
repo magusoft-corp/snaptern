@@ -649,7 +649,7 @@ fn hd_states() -> [(&'static str, FrameState, f64); 4] {
     blurred.prev_camera = Some(camera(1.5, 0.5, 0.5));
     blurred.prev_cursor = Some(cursor_at(860.0, 640.0, shape::ARROW));
     blurred.blur.blur = 1.0;
-    // Budgets from the spec (six threads, optimised build); debug builds only report.
+    // Budgets from the spec (six threads, optimised build).
     [
         ("rest", rest, 4.0),
         ("zoomed", zoomed, 8.0),
@@ -683,20 +683,18 @@ fn no_allocation_per_frame_after_warm_up() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "1080p frame budget, run with --release")]
 fn timing_1080p() {
     let _guard = exclusive();
     let source = screen(1920, 1080);
     let mut compositor = Compositor::new(spec((1920, 1080), (1920, 1080), ClickEffect::None));
     let mut out = vec![0u8; 1920 * 1080 * 4];
-    let optimised = !cfg!(debug_assertions);
     for (name, frame_state, budget) in hd_states() {
         let (median, best) = measure(&mut compositor, &source, &frame_state, &mut out);
         println!(
             "compose 1080p {name}: median {median:.2} ms, best {best:.2} ms (budget {budget} ms)"
         );
-        if optimised {
-            // Generous bound so a loaded CI machine does not flake; the budget is printed.
-            assert!(best < budget * 3.0, "{name}: {best:.2} ms");
-        }
+        // Generous bound so a loaded CI machine does not flake; the budget is printed.
+        assert!(best < budget * 3.0, "{name}: {best:.2} ms");
     }
 }
