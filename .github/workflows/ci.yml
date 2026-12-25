@@ -54,9 +54,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      - uses: ./.github/actions/ui-cache
-        with:
-          key: lint
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
