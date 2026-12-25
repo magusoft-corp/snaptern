@@ -85,10 +85,16 @@ jobs:
             tests: app
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
+            tests: media
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
             tests: libraries
           - runner: windows-11-arm
             target: aarch64-pc-windows-msvc
             tests: app
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            tests: media
           - runner: windows-11-arm
             target: aarch64-pc-windows-msvc
             tests: libraries
@@ -117,7 +123,18 @@ jobs:
           fi
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           rustc -vV | grep -Fx "host: $NATIVE_TARGET"
+      # On Windows a plain fetch takes 3 s and the checkout action takes 6 to 11 s.
+      - name: Check out
+        if: runner.os == 'Windows'
+        env:
+          COMMIT: ${{ inputs.commit || github.sha }}
+        run: |
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --no-tags --depth=1 origin "$COMMIT"
+          git checkout -q --detach FETCH_HEAD
       - uses: actions/checkout@v7
+        if: runner.os != 'Windows'
         with:
           ref: ${{ inputs.commit }}
       # The crates also go to D:. Downloading them there is faster than restoring them, so
@@ -145,8 +162,12 @@ jobs:
           key: ${{ matrix.target }}${{ matrix.tests && format('-{0}-{1}', matrix.tests, hashFiles('.github/ci-windows.toml')) }}
           cache-bin: ${{ runner.os != 'Windows' }}
           save-if: ${{ github.ref == 'refs/heads/master' }}
+      # Set only now, so that rust-cache restores to C: and saves without the crates.
+      - name: Use the crates on D
+        if: runner.os == 'Windows'
+        run: echo 'CARGO_HOME=D:\cargo' >> "$GITHUB_ENV"
       - uses: ./.github/actions/ui-cache
-        if: matrix.tests != 'libraries'
+        if: ${{ !matrix.tests || matrix.tests == 'app' }}
         with:
           key: test-${{ matrix.target }}
       - wait: [runtimes, crates]
@@ -157,10 +178,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           python=python3
-          if [[ $RUNNER_OS == Windows ]]; then
-            python=python
-            export CARGO_HOME='D:\cargo'
-          fi
+          [[ $RUNNER_OS != Windows ]] || python=python
           env -u WAYLAND_DISPLAY "$python" scripts/ci-test.py ${{ matrix.tests }}
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() && steps.test.outputs.shots == 'true' }}

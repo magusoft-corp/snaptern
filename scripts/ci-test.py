@@ -10,14 +10,16 @@ from pathlib import Path
 
 
 CONFIG = ".github/ci-windows.toml" if sys.platform == "win32" else ".github/ci.toml"
-# Windows runs these as two jobs. The app takes as long to compile and render as
-# everything else takes together.
+# Windows runs these as three jobs of about the same length.
 PACKAGES = {
     "all": ["--workspace"],
     "app": ["--package=snaptern"],
+    "media": ["--package=snaptern-media", "--package=snaptern-capture"],
     "libraries": [
         "--workspace",
         "--exclude=snaptern",
+        "--exclude=snaptern-capture",
+        "--exclude=snaptern-media",
         "--exclude=snaptern-raster",
         "--exclude=snaptern-ui",
     ],
@@ -96,7 +98,7 @@ def render(app):
 
 
 def main():
-    expected = set() if SHARD == "app" else set(TIMED)
+    expected = set(TIMED) if SHARD in ("all", "media") else set()
     app = None
     pending = []
     tools = []
@@ -133,7 +135,7 @@ def main():
                 pending.append(pool.submit(run_suite, item, *args))
         if cargo.returncode:
             return cargo.returncode
-        if tools or timed.keys() != expected or bool(app) != (SHARD != "libraries"):
+        if tools or timed.keys() != expected or bool(app) != (SHARD in ("all", "app")):
             sys.exit("Incomplete test build. Check the Cargo artifact list.")
         # Cargo's --no-run excludes rustdoc. Start it only once Cargo has exited.
         # Starting rustdoc for every crate is slow on Windows, and doctests do not
