@@ -8,12 +8,19 @@ on:
   pull_request:
     paths-ignore: ['website/**', '.github/workflows/website.yml']
   workflow_dispatch:
+  # release.yml runs these checks on the commit it releases.
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # Two releases started from the same branch must not cancel each other's checks.
+  group: ci-${{ github.workflow }}-${{ inputs.commit && github.run_id || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -25,6 +32,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit }}
       - name: Workflows and shell scripts
         run: |
           source scripts/download-verified.sh
@@ -89,6 +98,8 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit }}
       - name: Install system dependencies
         if: runner.os == 'Linux'
         run: scripts/install-linux-deps.sh
@@ -136,6 +147,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit }}
       - name: Install system dependencies
         run: scripts/install-linux-deps.sh
       - name: Install Rust

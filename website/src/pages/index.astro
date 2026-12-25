@@ -136,11 +136,11 @@ const websiteLd = {
 >
   <section class="hero">
     <div class="container hero-text">
-      <span class="eyebrow">Free · Open source · Fully offline</span>
+      <span class="eyebrow">Free · Open source · Works offline</span>
       <h1>Screenshots and screen recordings, edited on your device.</h1>
       <p class="lead">
         Snaptern captures, annotates, reads text from and records your screen, with a built-in image and video editor.
-        For macOS, Windows and Linux. No account, no uploads.
+        For macOS, Windows and Linux. No account, and no uploads unless you ask.
       </p>
       <DownloadButtons align="center" />
     </div>
@@ -156,7 +156,7 @@ const websiteLd = {
 
   <section class="container facts" aria-label="At a glance">
     <ul>
-      <li><Icon name="shield-check" size={22} /><span><strong>Offline</strong> Nothing leaves your computer</span></li>
+      <li><Icon name="shield-check" size={22} /><span><strong>Offline</strong> Nothing is uploaded unless you ask</span></li>
       <li><Icon name="github" size={22} /><span><strong>Open source</strong> GPLv3, free forever</span></li>
       <li><Icon name="monitor" size={22} /><span><strong>Cross-platform</strong> macOS, Windows, Linux</span></li>
       <li><Icon name="terminal" size={22} /><span><strong>Scriptable</strong> CLI and MCP server</span></li>
@@ -196,7 +196,7 @@ const websiteLd = {
         <p>
           Every package includes <code>snaptern-cli</code> and <code>snaptern-mcp</code>, a Model Context Protocol server.
           Claude Code, Claude Desktop, Cursor and other agents can take screenshots, capture web pages, annotate, add
-          backdrops, run OCR, redact and edit videos — headless and offline.
+          backdrops, run OCR, redact and edit videos, without opening a window.
         </p>
         <ul class="checks">
           <li>Point annotations at text instead of coordinates: OCR finds it</li>
@@ -228,6 +228,8 @@ const websiteLd = {
           Capturing, editing, text recognition, background removal and video export all run on your computer. There is
           no account, no telemetry and no cloud. The only request Snaptern makes on its own is an optional daily check
           for a new version — it never installs anything by itself.
+          Replacing your voice is the one feature that uploads part of a recording: when you ask, it sends your speech to
+          ElevenLabs with your own API key.
         </p>
         <ul class="checks">
           <li>Free software under the GNU GPL v3 — read, build and change the code</li>

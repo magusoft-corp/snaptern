@@ -1,9 +1,10 @@
 //! `snaptern update [--check] [--open]`: the in-app updater from a terminal (same
-//! download, checksum and install steps as "Update Now", without a window).
+//! download, signature, checksum and install steps as "Update Now", without a window).
 
 use super::install;
 use super::kind;
 use super::net::DownloadError;
+use super::signature;
 use super::{Progress, current_version, endpoint, extra_origin, fetch_and_prepare, fetch_with};
 use std::io::Write;
 use std::sync::atomic::AtomicBool;
@@ -50,6 +51,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         Progress::Preparing => eprintln!("\nChecking and unpacking…"),
     };
     let staged = fetch_and_prepare(
+        signature::PUBLIC_KEY,
         &release,
         &install,
         &install::updates_dir(),

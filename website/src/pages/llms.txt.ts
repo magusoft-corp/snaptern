@@ -16,7 +16,7 @@ export async function GET({ site: base }: APIContext) {
     `- Platforms: ${platforms.map((p) => `${p.name} (${p.requirement})`).join('; ')}`,
     `- Download: ${site.latestUrl}`,
     `- Source code: ${site.repo}`,
-    `- Privacy: everything runs on the device; on its own it only checks GitHub for updates; the speech model download and the free music search happen only when the user asks.`,
+    `- Privacy: capture, editing, OCR, captions and export run on the device; on its own it only checks GitHub for updates; the speech model download and the free music search happen only when the user asks; replacing a voice uploads the speech in a recording to ElevenLabs with the user's own API key, after they agree.`,
     '',
     ...groups.flatMap((g) => [
       `## ${g.section}`,

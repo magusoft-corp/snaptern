@@ -84,9 +84,16 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # Nothing is packaged or published unless every CI job passes for this commit, in this run.
+  ci:
+    needs: prepare
+    uses: ./.github/workflows/ci.yml
+    with:
+      commit: ${{ needs.prepare.outputs.commit }}
+
   package:
     name: Package (${{ matrix.target }})
-    needs: prepare
+    needs: [prepare, ci]
     strategy:
       fail-fast: false
       matrix:
@@ -140,6 +147,9 @@ jobs:
       # No build cache: a tag cannot read another tag's cache, so saving one only spends two
       # minutes and evicts the caches CI keeps on master.
       - name: Build release executables
+        env:
+          # Fails the build while crates/app/update-key.pub holds no key.
+          SNAPTERN_RELEASE_BUILD: 1
         run: cargo build --locked --release -p snaptern -p snaptern-tools
       - name: Fetch and verify Lite bundle
         run: |
@@ -233,12 +243,18 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: [prepare, package]
-    if: ${{ !cancelled() && needs.package.result == 'success' && (needs.prepare.outputs.tag != '' || needs.prepare.outputs.draft != '') }}
+    needs: [prepare, ci, package]
+    if: ${{ !cancelled() && needs.ci.result == 'success' && needs.package.result == 'success' && (needs.prepare.outputs.tag != '' || needs.prepare.outputs.draft != '') }}
     runs-on: ubuntu-22.04
+    # Holds the signing key, see docs/RELEASE_SIGNING.md.
+    environment: release-signing
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           pattern: packages-*
@@ -250,6 +266,22 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           sha256sum Snaptern-* | tee "Snaptern-$VERSION-SHA256SUMS.txt"
+      - name: Install minisign
+        run: |
+          source scripts/download-verified.sh
+          version=2.0.1
+          download_verified \
+            "https://github.com/jedisct1/minisign/releases/download/$version/minisign-$version-linux.tar.gz" \
+            "$RUNNER_TEMP/minisign.tar.gz" \
+            a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d
+          tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/minisign-linux/x86_64" >> "$GITHUB_PATH"
+      - name: Sign checksums
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          UPDATE_SIGNING_PASSWORD: ${{ secrets.UPDATE_SIGNING_PASSWORD }}
+        run: scripts/sign-checksums.sh "dist/Snaptern-$VERSION-SHA256SUMS.txt"
       - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.prepare.outputs.tag || needs.prepare.outputs.draft }}

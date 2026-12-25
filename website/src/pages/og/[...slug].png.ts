@@ -6,7 +6,7 @@ export const getStaticPaths = (async () => {
   const pages = [
     { slug: 'index', title: 'Screenshots and screen recordings, edited on your device', eyebrow: 'Free screenshot & screen recorder' },
     { slug: 'download', title: 'Download Snaptern', eyebrow: 'macOS · Windows · Linux' },
-    { slug: 'privacy', title: 'Your screenshots never leave your computer', eyebrow: 'Privacy' },
+    { slug: 'privacy', title: 'Snaptern never uploads your screenshots', eyebrow: 'Privacy' },
     { slug: 'releases', title: 'Releases and changelog', eyebrow: 'What’s new' },
   ];
   const docs = (await sortedDocs()).map((d) => ({

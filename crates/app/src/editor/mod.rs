@@ -2708,6 +2708,32 @@ pub(crate) fn tip_preview(key: &str) -> Option<Frames> {
     }))
 }
 
+/// What Remove, Blur or Replace Background does behind the subject of the image.
+#[derive(Debug, Clone, Copy)]
+enum BackgroundChange {
+    Remove,
+    Blur,
+    Replace(snaptern_core::Scene),
+}
+
+impl BackgroundChange {
+    fn busy(self) -> &'static str {
+        match self {
+            BackgroundChange::Remove => "Removing background…",
+            BackgroundChange::Blur => "Blurring background…",
+            BackgroundChange::Replace(_) => "Replacing background…",
+        }
+    }
+
+    fn done(self) -> &'static str {
+        match self {
+            BackgroundChange::Remove => "Background removed",
+            BackgroundChange::Blur => "Background blurred",
+            BackgroundChange::Replace(_) => "Background replaced",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2745,31 +2771,5 @@ mod tests {
             .collect();
         assert!(left.is_empty(), "{left:?}");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-/// What Remove, Blur or Replace Background does behind the subject of the image.
-#[derive(Debug, Clone, Copy)]
-enum BackgroundChange {
-    Remove,
-    Blur,
-    Replace(snaptern_core::Scene),
-}
-
-impl BackgroundChange {
-    fn busy(self) -> &'static str {
-        match self {
-            BackgroundChange::Remove => "Removing background…",
-            BackgroundChange::Blur => "Blurring background…",
-            BackgroundChange::Replace(_) => "Replacing background…",
-        }
-    }
-
-    fn done(self) -> &'static str {
-        match self {
-            BackgroundChange::Remove => "Background removed",
-            BackgroundChange::Blur => "Background blurred",
-            BackgroundChange::Replace(_) => "Background replaced",
-        }
     }
 }

@@ -1,7 +1,8 @@
 # In-app update from the window: Snaptern installed from the tar.gz finds 9.9.9 on a local
 # fake feed, downloads it in the background (the default), and "Restart to Update" on the
 # Home banner (pressed through AT-SPI) swaps the folder and opens the new version.
-# Needs OTA_TARBALL: a real release tar.gz for this CPU (republished as 9.9.9).
+# Needs OTA_TARBALL: a real release tar.gz for this CPU (republished as 9.9.9),
+# and OTA_KEY: a throwaway minisign key that the build trusts (see scripts/ota-e2e.sh).
 NEW=9.9.9
 case "$(uname -m)" in x86_64) ARCH=x64 ;; *) ARCH=arm64 ;; esac
 PKG=Snaptern-$NEW-linux-$ARCH
@@ -13,6 +14,8 @@ tar -C "$S/repack" -czf "$S/feed/$PKG.tar.gz" "$PKG"
 NEW_SHA=$(sha256sum < "$S/repack/$PKG/snaptern")
 rm -rf "$S/repack"
 (cd "$S/feed" && sha256sum "$PKG.tar.gz" > "Snaptern-$NEW-SHA256SUMS.txt")
+minisign -S -W -s "$OTA_KEY" -x "$S/feed/Snaptern-$NEW-SHA256SUMS.txt.minisig" \
+    -m "$S/feed/Snaptern-$NEW-SHA256SUMS.txt" > /dev/null || echo "FAIL not signed"
 PORT=$((20000 + RANDOM % 20000))
 /usr/bin/python3 - "$S/feed" "http://127.0.0.1:$PORT" "$NEW" <<'PY'
 import json, os, sys

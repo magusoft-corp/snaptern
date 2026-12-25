@@ -221,6 +221,12 @@ pub fn pick<'a>(
     Some((find(&name)?, find(&sums)?))
 }
 
+/// The minisign signature of the checksum list.
+pub fn signature(release: &Release) -> Option<&Asset> {
+    let name = format!("{}.minisig", sums_name(&release.version));
+    release.assets.iter().find(|a| a.name == name)
+}
+
 /// Parses `sha256sum` output (`<hex>  <name>` or `<hex> *<name>`) and returns the
 /// digest listed for `name`.
 pub fn checksum_for(sums: &str, name: &str) -> Option<[u8; 32]> {

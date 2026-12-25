@@ -4,7 +4,7 @@ export const site = {
   name: 'Snaptern',
   tagline: 'Screenshots and screen recordings, edited on your device',
   description:
-    'Free, open-source screenshot and screen-recording app with an image and video editor, OCR and redaction. Fully offline on macOS, Windows and Linux.',
+    'Free, open-source screenshot and screen-recording app with an image and video editor, OCR and redaction. Works offline on macOS, Windows and Linux.',
   repo: 'https://github.com/magusoft-corp/snaptern',
   releasesUrl: 'https://github.com/magusoft-corp/snaptern/releases',
   latestUrl: 'https://github.com/magusoft-corp/snaptern/releases/latest',

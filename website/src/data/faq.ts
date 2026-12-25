@@ -5,7 +5,7 @@ export const faq = [
   },
   {
     q: 'Does Snaptern upload my screenshots or recordings?',
-    a: 'No. Capture, editing, OCR, captions, background removal and video export all run on your computer. On its own, the app only checks GitHub once a day for a new version and downloads it, which you can turn off in Settings. The speech model for captions and the free music search go online only when you ask.',
+    a: 'Not on its own, and never your screenshots. Capture, editing, OCR, captions, background removal and video export all run on your computer. On its own, the app only checks GitHub once a day for a new version and downloads it, which you can turn off in Settings. The speech model for captions and the free music search go online only when you ask. One optional feature uploads part of a recording: Replace Voice sends the parts with speech to ElevenLabs, using your own ElevenLabs account and API key, after you agree to the upload. It never sends the picture.',
   },
   {
     q: 'Which systems does Snaptern run on?',
@@ -21,7 +21,7 @@ export const faq = [
   },
   {
     q: 'Can AI agents use Snaptern?',
-    a: 'Yes. Every package includes snaptern-cli and snaptern-mcp, a Model Context Protocol server. Claude Code, Claude Desktop, Cursor and other MCP clients can take screenshots, capture web pages, annotate images, run OCR and edit videos with it, all offline.',
+    a: 'Yes. Every package includes snaptern-cli and snaptern-mcp, a Model Context Protocol server. Claude Code, Claude Desktop, Cursor and other MCP clients can take screenshots, capture web pages, annotate images, run OCR and edit videos with it. The work happens on your computer, except replacing a voice, which uploads the speech to ElevenLabs with your own API key. Results go to the agent, which may send them to its AI provider.',
   },
   {
     q: 'Why does my system warn me when I open Snaptern?',

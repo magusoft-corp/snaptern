@@ -7,7 +7,7 @@ order: 1
 ---
 
 Snaptern takes screenshots and screen recordings, lets you mark them up, read text from them and edit videos.
-Everything happens on your computer; nothing is uploaded.
+Everything happens on your computer, except replacing your voice, which uploads the speech to ElevenLabs when you ask for it. See [Privacy](../privacy/).
 It is free and open source under the GNU GPL v3, and runs on macOS, Windows and Linux.
 
 ## Start here

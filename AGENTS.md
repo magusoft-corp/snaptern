@@ -1,6 +1,6 @@
 # AGENTS.md — Snaptern
 
-Snaptern is a GPLv3, fully offline screenshot and screen-recording tool with a built-in image and video editor.
+Snaptern is a GPLv3, offline-first screenshot and screen-recording tool with a built-in image and video editor.
 The only automatic network traffic is the update check against GitHub; anything else online (the speech model download, the free music search, a new voice through the user's own ElevenLabs key) starts only when the user asks for it.
 It runs on macOS (Apple silicon), Windows and Linux (x64 and ARM64) and looks like a native macOS app on every platform.
 

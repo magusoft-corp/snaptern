@@ -48,6 +48,8 @@ ring = "0.17"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# Signature of the release checksums (no dependencies of its own).
+minisign-verify = "0.3"
 serde.workspace = true
 serde_json.workspace = true
 cpal = "0.18"
@@ -85,7 +87,10 @@ slint = { version = "~1.19", default-features = false, features = ["renderer-fem
 windows-sys = { version = "0.61", features = ["Win32_System_DataExchange", "Win32_System_Registry", "Win32_System_Console", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Threading", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com"] }
 
 [build-dependencies]
+minisign-verify = "0.3"
 slint-build = "~1.19"
 
 [dev-dependencies]
+# Signs with throwaway keys in the update tests.
+minisign = "0.11"
 tempfile = "3"
