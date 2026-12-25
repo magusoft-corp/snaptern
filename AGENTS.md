@@ -18,6 +18,7 @@ It runs on macOS (Apple silicon), Windows and Linux (x64 and ARM64) and looks li
 | `snaptern-voice` | `crates/voice` | Voice replacement with the user's ElevenLabs account: API key in the system credential store (Keychain, Credential Manager, Secret Service), voice changer client, converting and assembling the new voice track | core, media |
 | `snaptern-tools` | `crates/tools` | `snaptern-cli` and `snaptern-mcp` for scripts and AI agents | all libraries except share |
 | `snaptern-bench` | `crates/bench` | `snaptern-bench`: time and memory of the window-free hot paths, each in its own process | core, render, ml, media, capture |
+| `snaptern-ui` | `crates/ui` | The Rust code Slint generates from `crates/app/ui`, in its own crate because it takes longer to compile than all of the app: a change to the app alone does not rebuild it, and CI caches it | nothing in-workspace |
 | `snaptern` (app) | `crates/app` | Slint UI, windows, capture flows, hotkeys, tray, clipboard | all |
 
 `render`, `ml` and `media` never depend on each other or on Slint.
@@ -40,7 +41,7 @@ Keep them stable; you may add functions and fields, but do not remove or rename 
   Lite bundle: PP-OCRv5 mobile detection + English and Latin recognition + U²-Netp. Extra models can be dropped into `<data_dir>/models`.
   The speech model for captions (Parakeet TDT 0.6B v3, about 670 MB) is not bundled: the video editor downloads it into `<data_dir>/models` when the user asks and checks every file's SHA-256 (`scripts/fetch-models.sh speech` for development).
 - **Packaging:** hand-written GitHub Actions on native runners (no cross-compiling): `.dmg` (macOS arm64), MSI + portable zip (Windows x64/arm64), AppImage + tar.gz (Linux x64/aarch64).
-- **Slint:** `~1.19`, Cupertino style set in `build.rs`, winit backend with femtovg (GL) renderer on Windows and Linux and Skia (Metal) on macOS, software renderer as fallback and for headless screenshots.
+- **Slint:** `~1.19`, Cupertino style set in `crates/ui/build.rs`, winit backend with femtovg (GL) renderer on Windows and Linux and Skia (Metal) on macOS, software renderer as fallback and for headless screenshots.
 
 ## Pinned versions and API notes
 

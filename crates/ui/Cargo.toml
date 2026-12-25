@@ -1,0 +1,19 @@
+[package]
+name = "snaptern-ui"
+description = "Rust code Slint generates from the app's windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+doctest = false
+test = false
+
+[dependencies]
+slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2"] }
+
+[build-dependencies]
+slint-build = "~1.19"

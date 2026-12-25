@@ -1,0 +1,34 @@
+name: Cache the compiled UI
+description: >
+  Reuses the compiled snaptern-ui crate while the UI sources, the lockfile and rustc stay the
+  same. Run it after rust-cache, which holds the Slint build that the crate links to.
+inputs:
+  key:
+    description: Tells apart the jobs that compile the crate with different settings.
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      run: |
+        # The modification times set below would make a leftover build of older sources look fresh.
+        rm -rf target/*/build/snaptern-ui
+        rustc=$(rustc -vV | sed -n 's/^commit-hash: //p')
+        echo "key=ui-${{ inputs.key }}-$rustc-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.github/ci*.toml', 'crates/ui/**', 'crates/app/ui/**', 'assets/icons/**') }}" >> "$GITHUB_OUTPUT"
+    # Only master saves, for the same reason as rust-cache.
+    - if: github.ref == 'refs/heads/master'
+      uses: actions/cache@v6
+      with:
+        path: target/*/build/snaptern-ui
+        key: ${{ steps.key.outputs.key }}
+    - if: github.ref != 'refs/heads/master'
+      uses: actions/cache/restore@v6
+      with:
+        path: target/*/build/snaptern-ui
+        key: ${{ steps.key.outputs.key }}
+    # Cargo compares modification times, and a checkout stamps every file with the current one.
+    # The key is a hash of these files, so whatever it restored was built from this content.
+    # Touch only what the key covers: anything else would let an outdated build pass as fresh.
+    - shell: bash
+      run: find crates/ui crates/app/ui assets/icons -exec touch -t 200001010000 {} +

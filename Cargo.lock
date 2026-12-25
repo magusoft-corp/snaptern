@@ -6387,7 +6387,6 @@ dependencies = [
  "serde",
  "serde_json",
  "slint",
- "slint-build",
  "snaptern-agents",
  "snaptern-capture",
  "snaptern-core",
@@ -6396,6 +6395,7 @@ dependencies = [
  "snaptern-render",
  "snaptern-share",
  "snaptern-tools",
+ "snaptern-ui",
  "snaptern-voice",
  "tar",
  "tempfile",
@@ -6575,6 +6575,14 @@ dependencies = [
  "snaptern-render",
  "snaptern-voice",
  "tempfile",
+]
+
+[[package]]
+name = "snaptern-ui"
+version = "0.15.0"
+dependencies = [
+ "slint",
+ "slint-build",
 ]
 
 [[package]]

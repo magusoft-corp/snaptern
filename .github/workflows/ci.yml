@@ -113,6 +113,9 @@ jobs:
         with:
           key: ${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/master' }}
+      - uses: ./.github/actions/ui-cache
+        with:
+          key: test-${{ matrix.target }}
       - name: Fetch native test runtimes
         run: scripts/ci-test-runtime.sh "$NATIVE_TARGET"
       # The app's test binary also renders the screenshots, so the app crate (the slowest one
@@ -148,6 +151,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
+      - uses: ./.github/actions/ui-cache
+        with:
+          key: release
       - name: Fetch native test runtimes
         run: scripts/ci-test-runtime.sh x86_64-unknown-linux-gnu
       - name: Build release app

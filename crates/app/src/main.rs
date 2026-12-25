@@ -1,7 +1,7 @@
 // Hide the console window on Windows release builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-slint::include_modules!();
+use snaptern_ui::*;
 
 mod agent_host;
 mod agents;
