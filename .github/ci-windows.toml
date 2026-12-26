@@ -1,14 +1,32 @@
-# Windows CI only. Avoid LLVM optimization for the dependency graph except
-# the pixel loops exercised by the full headless screenshot suite.
+# Windows CI only. Skip LLVM optimization except in the crates that spend the time
+# when the tests draw, encode and decode images, and link with the faster LLD.
 [profile.dev]
 debug = 0
 incremental = false
 
 [profile.dev.package]
 "*" = { opt-level = 0 }
-png = { opt-level = 1 }
-fdeflate = { opt-level = 1 }
-i-slint-renderer-software = { opt-level = 1 }
-i-slint-core = { opt-level = 1 }
-tiny-skia = { opt-level = 1 }
-vello_cpu = { opt-level = 1 }
+snaptern-render = { opt-level = 1 }
+crc32fast = { opt-level = 2 }
+fdeflate = { opt-level = 2 }
+fearless_simd = { opt-level = 2 }
+gif = { opt-level = 2 }
+half = { opt-level = 2 }
+i-slint-core = { opt-level = 2 }
+i-slint-renderer-software = { opt-level = 2 }
+image = { opt-level = 2 }
+image-webp = { opt-level = 2 }
+moxcms = { opt-level = 2 }
+png = { opt-level = 2 }
+simd-adler32 = { opt-level = 2 }
+tiny-skia = { opt-level = 2 }
+vello_common = { opt-level = 2 }
+vello_cpu = { opt-level = 2 }
+weezl = { opt-level = 2 }
+zeno = { opt-level = 2 }
+zlib-rs = { opt-level = 2 }
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+[target.aarch64-pc-windows-msvc]
+linker = "rust-lld"

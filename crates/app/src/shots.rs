@@ -6,7 +6,6 @@
 //! state worth showing.
 
 use crate::app::App;
-use slint::Rgb8Pixel;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter, WindowEvent};
 use slint::{LogicalSize, PlatformError};
@@ -95,12 +94,11 @@ pub fn draw(window: &slint::Window, width: u32, height: u32) -> bool {
     }
     msw.set_size(LogicalSize::new(width as f32, height as f32));
     let _ = window.show();
-    let pw = (width as f32 * SCALE) as usize;
-    let ph = (height as f32 * SCALE) as usize;
-    let mut buffer = vec![Rgb8Pixel::default(); pw * ph];
+    let pw = (width as f32 * SCALE) as u32;
+    let ph = (height as f32 * SCALE) as u32;
     msw.request_redraw();
     msw.draw_if_needed(|renderer| {
-        renderer.render(&mut buffer, pw);
+        snaptern_raster::render(renderer, pw, ph);
     });
     true
 }
@@ -142,13 +140,13 @@ pub fn render_window(window: &slint::Window, width: u32, height: u32) -> Option<
     }
     let pw = (width as f32 * SCALE) as u32;
     let ph = (height as f32 * SCALE) as u32;
-    let mut buffer = slint::SharedPixelBuffer::<Rgb8Pixel>::new(pw, ph);
+    let mut pixels = None;
     msw.request_redraw();
     msw.draw_if_needed(|renderer| {
-        renderer.render(buffer.make_mut_slice(), pw as usize);
+        pixels = Some(snaptern_raster::render(renderer, pw, ph));
     });
     let _ = window.hide();
-    image::RgbImage::from_raw(pw, ph, buffer.as_bytes().to_vec())
+    image::RgbImage::from_raw(pw, ph, pixels?.as_bytes().to_vec())
 }
 
 pub fn install_platform() -> anyhow::Result<()> {
@@ -189,7 +187,7 @@ pub fn render_all(dir: &Path) -> anyhow::Result<()> {
         _ => {}
     }
     let only = std::env::var("SNAPTERN_SHOTS_ONLY").ok();
-    let mut count = 0;
+    let mut saves = Vec::new();
     let mut shot = |name: &str, window: &slint::Window, w: u32, h: u32| {
         if only.as_deref().is_some_and(|o| !name.starts_with(o)) {
             return;
@@ -197,12 +195,14 @@ pub fn render_all(dir: &Path) -> anyhow::Result<()> {
         match render_window(window, w, h) {
             Some(img) => {
                 let path = dir.join(format!("{name}.png"));
-                if let Err(e) = img.save(&path) {
-                    eprintln!("saving {}: {e}", path.display());
-                } else {
-                    println!("{}", path.display());
-                    count += 1;
-                }
+                saves.push(std::thread::spawn(move || {
+                    let saved = img.save(&path);
+                    match &saved {
+                        Ok(()) => println!("{}", path.display()),
+                        Err(e) => eprintln!("saving {}: {e}", path.display()),
+                    }
+                    saved.is_ok()
+                }));
             }
             None => eprintln!("could not render {name}"),
         }
@@ -230,6 +230,11 @@ pub fn render_all(dir: &Path) -> anyhow::Result<()> {
         crate::pin::shots(&app, &mut shot);
         crate::nearby::shots(&app, &mut shot);
     }
+    let count = saves
+        .into_iter()
+        .filter_map(|save| save.join().ok())
+        .filter(|saved| *saved)
+        .count();
     eprintln!("{count} screenshots written to {}", dir.display());
     let _ = std::fs::remove_dir_all(tmp);
     Ok(())

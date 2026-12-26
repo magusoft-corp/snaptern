@@ -2,7 +2,11 @@
 # Sourced by the runtime fetchers and release packaging tools.
 download_verified() {
     local url=$1 output=$2 expected=$3 actual
-    curl --fail --location --silent --show-error --retry 3 "$url" --output "$output" || return
+    # Eight retries wait four minutes in total.
+    if ! curl --fail --location --silent --show-error --retry 8 "$url" --output "$output"; then
+        echo "Could not download $url" >&2
+        return 1
+    fi
     if command -v sha256sum >/dev/null 2>&1; then
         actual=$(sha256sum "$output") || return
     else

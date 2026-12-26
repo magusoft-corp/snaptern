@@ -27,8 +27,13 @@ runs:
       with:
         path: target/*/build/snaptern-ui
         key: ${{ steps.key.outputs.key }}
-    # Cargo compares modification times, and a checkout stamps every file with the current one.
-    # The key is a hash of these files, so whatever it restored was built from this content.
-    # Touch only what the key covers: anything else would let an outdated build pass as fresh.
+    # Cargo rebuilds a crate that is older than its sources or its dependencies. The checkout is
+    # always newer than a restored build, and so is a Slint build that rust-cache saved later.
+    # The key covers the sources and the lockfile, so the restored build belongs to this content.
+    # All files get the same time, because the crate also depends on its own build script.
     - shell: bash
-      run: find crates/ui crates/app/ui assets/icons -exec touch -t 200001010000 {} +
+      run: |
+        now=$(date +%Y%m%d%H%M.%S)
+        for build in target/*/build/snaptern-ui; do
+          if [ -d "$build" ]; then find "$build" -exec touch -t "$now" {} +; fi
+        done

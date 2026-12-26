@@ -462,12 +462,18 @@ fn encoder_failure_leaves_no_file() {
 }
 
 #[test]
-fn gif_of_a_60s_clip_keeps_memory_flat() {
+fn gif_of_a_long_clip_keeps_memory_flat() {
+    // Only Linux measures the memory, so only Linux needs the full length.
+    let secs = if cfg!(target_os = "linux") {
+        60_u32
+    } else {
+        10
+    };
     if !have_ffmpeg() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let src = clip(dir.path(), "src.mp4", "640x360", 60.0);
+    let src = clip(dir.path(), "src.mp4", "640x360", f64::from(secs));
     let p = project_for(&src);
     let out = dir.path().join("out.gif");
     #[cfg(target_os = "linux")]
@@ -488,10 +494,10 @@ fn gif_of_a_60s_clip_keeps_memory_flat() {
         &mut |_| true,
     )
     .unwrap();
-    assert_eq!(calls, 60 * 15);
+    assert_eq!(calls, u64::from(secs) * 15);
     let o = probe(&out).unwrap();
     assert_eq!((o.width, o.height), (640, 360));
-    assert!((o.duration - 60.0).abs() < 0.2, "{}", o.duration);
+    assert!((o.duration - f64::from(secs)).abs() < 0.2, "{}", o.duration);
     assert_eq!(files_in(dir.path()), ["out.gif", "src.mp4"]);
     #[cfg(target_os = "linux")]
     {

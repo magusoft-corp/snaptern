@@ -106,13 +106,10 @@ impl Compositor {
                     lines: Lines {
                         data: vec![0.0; geo.w * 4 * 4],
                         acc: vec![0.0; geo.w * 4],
-                        // A busy Windows worker can miss every resampled row
-                        // during warm-up. Reserve a source span for each worker
-                        // before scheduling chunks (at most four taps per column).
-                        #[cfg(windows)]
+                        // A busy worker can miss every resampled row during
+                        // warm-up. Reserve a source span for each worker before
+                        // scheduling chunks (at most four taps per column).
                         source: Vec::with_capacity((spec.source.0 as usize).min(geo.w * 4) * 4),
-                        #[cfg(not(windows))]
-                        source: Vec::new(),
                         keys: [(u64::MAX, 0); 4],
                     },
                 })

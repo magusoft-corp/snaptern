@@ -6392,6 +6392,7 @@ dependencies = [
  "snaptern-core",
  "snaptern-media",
  "snaptern-ml",
+ "snaptern-raster",
  "snaptern-render",
  "snaptern-share",
  "snaptern-tools",
@@ -6521,6 +6522,13 @@ dependencies = [
  "snaptern-core",
  "strsim",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "snaptern-raster"
+version = "0.15.0"
+dependencies = [
+ "slint",
 ]
 
 [[package]]

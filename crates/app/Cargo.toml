@@ -27,6 +27,7 @@ snaptern-share.workspace = true
 snaptern-voice.workspace = true
 snaptern-tools.workspace = true
 snaptern-ui.workspace = true
+snaptern-raster.workspace = true
 image.workspace = true
 anyhow.workspace = true
 log.workspace = true

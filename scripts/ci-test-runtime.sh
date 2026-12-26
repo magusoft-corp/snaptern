@@ -10,8 +10,11 @@ fi
 target=$1
 scripts=$(cd "$(dirname "$0")" && pwd)
 runtime="$RUNNER_TEMP/snaptern-runtime"
-if [[ $RUNNER_OS == Windows ]]; then
+if [[ -f $runtime/complete ]]; then
+    echo "Using the cached runtime"
+elif [[ $RUNNER_OS == Windows ]]; then
     bash "$scripts/fetch-windows-runtime.sh" "$target" "$runtime"
+    touch "$runtime/complete"
 else
     "$scripts/fetch-ffmpeg.sh" "$target" "$runtime"
     "$scripts/verify-ffmpeg.sh" "$target" "$runtime"
